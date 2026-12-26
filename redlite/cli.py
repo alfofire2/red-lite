@@ -756,8 +756,11 @@ def _serve_qwen4(args) -> int:
     cmd = _qwen4_cmd(args)
     # dev88: both engines hold their port while they load, so a second server is refused before it reads the model
     if not args.dry_run:
+        host, port = service.address(cmd)
+        # llama-server takes a comma-separated list, and UNIX socket paths, which hold no port; the native server one host
+        hosts = [host] if args.native else [h for h in map(str.strip, host.split(",")) if h and not h.endswith(".sock")]
         try:
-            busy = service.port_busy(*service.address(cmd))
+            busy = next(filter(None, (service.port_busy(h, port) for h in hosts)), None)
         except service.PortError as e:
             busy = str(e)
         if busy:
