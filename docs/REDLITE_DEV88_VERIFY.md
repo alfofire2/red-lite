@@ -187,9 +187,9 @@ place at a time:
 | over all positions | OK | **fails** | OK |
 | over the kept positions | fails | OK | **fails** |
 
-The first barrier was seen by no model-free check before; the second already was. Every failure came in the first round,
-within the first ten passes. Two of the three show as `a GPU-routed expert was not resident`: the next router read
-garbage activations.
+The first barrier was seen by no model-free check before; the second already was, by both calls from 12. From 250 with
+160 kept positions the first pass of the first round differs from the serial one; the other failures show as `a GPU-routed
+expert was not resident`, the next router having read garbage activations. One run each.
 
 **Checks of the code before the flip,** each with `RL_QWEN4_VERIFY_CONC=1`, against single steps, every row and state
 bit-identical:
