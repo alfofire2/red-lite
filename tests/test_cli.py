@@ -403,3 +403,23 @@ class LauncherErrorsTests(unittest.TestCase):
                 with self.subTest(why=why):
                     self.assertOneLine(self.main("delegate", "--no-start", "--port", "1", "--task-file", str(f)),
                                        f"--task-file: cannot read the task from {f}: {why}\n")
+
+    def test_coder_without_a_coder_file_names_the_coder_download(self):
+        import tempfile
+        from pathlib import Path
+        from redlite.model_catalog import resolve_variant
+        from redlite.planner import NATIVE_CODER_MODELS
+        for alias in ("coder", "coder-48gb"):   # what the message names is what --coder looks for
+            self.assertIn(resolve_variant(alias).filename, NATIVE_CODER_MODELS)
+        with tempfile.TemporaryDirectory() as d:
+            for present in (False, True):   # an empty folder, then one with an Instruct file only
+                for argv in (["serve", "--native"], ["chat"]):
+                    with self.subTest(present=present, argv=argv):
+                        r = self.main(*argv, "--coder", "--dry-run", NATIVE_MODELS_DIR=Path(d))
+                        self.assertOneLine(r, f"No Qwen3-Coder-Next file found in {d}.", "redlite download coder ", "coder-48gb")
+                        self.assertNotIn("24gb", r[2])
+                        if not present:
+                            self.assertOneLine(self.main(*argv, "--dry-run", NATIVE_MODELS_DIR=Path(d)),
+                                               f"No native model found in {d}. Download one: redlite download 24gb (and "
+                                               "redlite download mtp)\n")
+                (Path(d) / resolve_variant("24gb").filename).write_bytes(b"GGUF")

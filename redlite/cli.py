@@ -677,6 +677,14 @@ def _steer_args(args) -> list[str]:
     return out
 
 
+def _no_native_model(args) -> None:
+    """chat and serve --native found no file of the kind asked for in the models folder."""
+    if getattr(args, "coder", False):
+        _die(f"No Qwen3-Coder-Next file found in {NATIVE_MODELS_DIR}. Download one: redlite download coder (on a 48 GiB "
+             "Mac: redlite download coder-48gb)")
+    _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+
+
 def cmd_chat(args) -> int:
     hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
     _require_apple(hw)
@@ -687,7 +695,7 @@ def cmd_chat(args) -> int:
         pick = select_coder_model if getattr(args, "coder", False) else select_native_model
         picked = pick(NATIVE_MODELS_DIR, hw.ram_bytes, gpu_wired_limit_mib())
         if picked is None:
-            _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+            _no_native_model(args)
         model = picked
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
@@ -1043,7 +1051,7 @@ def _serve_native(args) -> int:
         pick = select_coder_model if getattr(args, "coder", False) else select_native_model
         model = pick(NATIVE_MODELS_DIR, hw.ram_bytes, gpu_wired_limit_mib())
         if model is None:
-            _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+            _no_native_model(args)
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model}")
