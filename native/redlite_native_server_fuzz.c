@@ -946,11 +946,10 @@ static int open_files(void) {
     return n;
 }
 
-static int live_files;   /* L9: open before the server of this round takes its port */
+static int live_files;   /* L9: open before the first server of this round takes its port; a restart does not count again */
 
 static void server_start(const fz_round *r) {
     live_round = r;
-    live_files = open_files();
     rl_server_config_default(&live_cfg);
     live_cfg.port = 0;
     live_cfg.write_timeout_s = 2;
@@ -971,7 +970,7 @@ static void server_start(const fz_round *r) {
 
 static void live_health(void);
 
-static void server_stop(void) {   /* the end of a round. L1: GET /health answers, the server stops within 5 s and rl_server_run returns 1 */
+static void server_stop(void) {   /* the end of a round, or a restart inside it. L1: GET /health answers, the server stops within 5 s and rl_server_run returns 1 */
     live_health();
     int files = 0;   /* the server closes its side after the client saw the end: 200 ms for that */
     for (int ms = 0; ms < 200 && (files = open_files()) > live_files + 4; ms += 5) fz_sleep_ms(5);
@@ -1604,6 +1603,7 @@ static void stage_live(unsigned long iterations) {
         const int stall = fz_rounds[r].stall;
         const unsigned long cases = iterations / (stall ? 400u : 8u);
         fz_tally round = {0, 0, 0, 0};
+        live_files = open_files();
         server_start(&fz_rounds[r]);
         if (!stall) live_seeds();
         for (unsigned long i = 0; i < cases; ++i) {
@@ -1675,6 +1675,7 @@ static int replay(const char *stage, const char *path) {
     if (strcmp(stage, "live") == 0) {   /* the file names no round: all of them, with a hundred chunkings of the output each */
         fz_tally t = {0, 0, 0, 0};
         for (size_t r = 0; r < FZ_ROUNDS; ++r) {
+            live_files = open_files();
             server_start(&fz_rounds[r]);
             for (unsigned long i = 0; i < (fz_rounds[r].stall ? 1u : 100u); ++i) printf("round %s: status %d\n", fz_rounds[r].name, live_case(i, p, b.len, &t));
             server_stop();
