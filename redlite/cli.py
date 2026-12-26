@@ -948,7 +948,13 @@ def cmd_delegate(args) -> int:
     from . import service, worker
     task = " ".join(args.task).strip()
     if args.task_file:
-        task = (sys.stdin.read() if args.task_file == "-" else Path(args.task_file).expanduser().read_text()).strip()
+        brief = Path(args.task_file).expanduser().absolute()
+        try:
+            task = (sys.stdin.read() if args.task_file == "-" else brief.read_text(encoding="utf-8")).strip()
+        except OSError as e:
+            _die(f"--task-file: cannot read the task from {brief}: {e.strerror}")
+        except UnicodeDecodeError:
+            _die(f"--task-file: cannot read the task from {'stdin' if args.task_file == '-' else brief}: not UTF-8 text")
     if not task:
         _die("give the task as arguments, or --task-file FILE (- reads stdin)")
     served = service.serves(args.port)   # the login service is the server: options for one delegate starts do nothing
@@ -1110,6 +1116,9 @@ def _env_number(name: str, flag: str, what: str, parse=int) -> int | None:
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
+    model = Path(args.model).expanduser()
+    if not model.exists():   # as plan_for says it, but before the table's heading
+        _die(f"Model not found: {model.absolute()}")
     return run_sweep(
         hw, args.model, args.contexts, args.prompt_tokens, args.gen_tokens,
         args.repetitions, args.output, args.max_swap_delta, args.min_free_percent,

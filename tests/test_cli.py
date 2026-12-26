@@ -381,3 +381,25 @@ class LauncherErrorsTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"REDLITE_PORT": "", "REDLITE_DELEGATE_IDLE_UNLOAD": ""}):
             args = build_parser().parse_args(["delegate", "x"])
         self.assertEqual((args.port, args.idle_unload), (8080, None))
+
+    def test_a_model_path_that_does_not_exist(self):
+        """plan, run, serve and bench printed the bare path, sweep a traceback under an empty table."""
+        from pathlib import Path
+        for argv in (["plan"], ["run", "--dry-run"], ["serve", "--dry-run"], ["bench", "--dry-run"], ["sweep", "--dry-run"]):
+            with self.subTest(argv=argv):
+                r = self.main(argv[0], "no/file.gguf", *argv[1:])
+                self.assertOneLine(r, f"Model not found: {Path('no/file.gguf').absolute()}\n")
+                self.assertEqual(r[1], "")
+        for argv in (["chat"], ["serve", "--native"]):   # they already said so
+            self.assertOneLine(self.main(*argv, "no/file.gguf", "--dry-run"), "Model not found: no/file.gguf\n")
+
+    def test_a_brief_that_cannot_be_read(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            missing, binary = Path(d) / "brief.txt", Path(d) / "image.png"
+            binary.write_bytes(b"\x89PNG\xff")
+            for f, why in ((missing, "No such file or directory"), (Path(d), "Is a directory"), (binary, "not UTF-8 text")):
+                with self.subTest(why=why):
+                    self.assertOneLine(self.main("delegate", "--no-start", "--port", "1", "--task-file", str(f)),
+                                       f"--task-file: cannot read the task from {f}: {why}\n")
