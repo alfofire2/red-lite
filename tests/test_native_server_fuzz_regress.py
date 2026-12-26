@@ -59,5 +59,14 @@ class FuzzRegressTests(unittest.TestCase):
                 self.assertEqual((choice["message"]["content"], choice["finish_reason"]), (pad, "tool_calls"))
 
 
+    def test_stop_that_ends_where_the_opening_of_a_tool_call_ends(self):
+        for pad in ("yx", "yyx", "yyyx"):
+            for stop, want in (("x<tool_call>", (pad[:-1], "stop")), ("<tool_call>", (pad, "tool_calls")),
+                               ("call>", (pad, "tool_calls"))):
+                with self.subTest(pad=pad, stop=stop):
+                    choice = self.chat(pad + CALL, [stop], tools=TOOLS)
+                    self.assertEqual((choice["message"]["content"], choice["finish_reason"]), want)
+
+
 if __name__ == "__main__":
     unittest.main()

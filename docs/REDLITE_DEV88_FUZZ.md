@@ -185,6 +185,10 @@ of a token count.
   60,600 random cases before the fix failed on it. Kept as `fz_overlaps[]`, sent in every round, and in
   `tests/test_native_server_fuzz_regress.py` against the echo server, whose three-byte tokens show it: 8 of 12 cases
   failed before the fix.
+- **The tie at the marker** (a stop that ends where `<tool_call>` ends) had no test of its own until integration:
+  L5 compares chunkings with each other, and a wrong tie rule is wrong in all of them alike. Now
+  `test_stop_that_ends_where_the_opening_of_a_tool_call_ends` pins the three cases (`x<tool_call>`: the stop;
+  `<tool_call>` and `call>`: the call); three defects planted in the condition each fail it.
 
 Accepted at integration (2026-12-26). "The stop that is complete first" is what a server gives that looks for stop
 sequences after every byte the model produces, and both APIs describe a stop sequence as something that ends
@@ -198,7 +202,7 @@ that it found no number (macOS reports it, POSIX leaves it open). RFC 9110 allow
 proxy that reads the value otherwise; every response closes its connection here, so no second request could hide in
 the first. Now a value is digits with blanks around them, or the answer is the 400 "invalid Content-Length"
 (`test_content_length_is_digits_only` in `tests/test_native_server.py`; `live_signed_length` in every round of the
-fuzz).
+fuzz but the stall one).
 
 ### Where the harness allows more than the plan's page
 
@@ -219,7 +223,9 @@ fuzz).
 ### The fuzz can fail
 
 Defects planted in a copy of `native/redlite_native_server.c` one at a time, never committed; the command is the
-default sanitized run (all stages). The first three are the plan's.
+default sanitized run (all stages). The first three are the plan's. The rows of the live stage were recorded at
+`1df0553`, before integration added two refused requests to every round, so their case numbers and counts are of that
+commit: at the tip the third row's plant fails the same way with 17 open files (the reviewer's run, 2026-12-26).
 
 | Planted defect | Exit | First line of the failure |
 | --- | ---: | --- |
