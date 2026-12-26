@@ -246,6 +246,8 @@ class Qwen4Tests(unittest.TestCase):
         self.assertIn("--context 131072", text)
         self.assertIn("--cache-mib 18432", text)
         self.assertNotIn("warning", text)
+        self.assertIn("memory: about 23 GiB after a short conversation, about 29 GiB with the whole context in use", text)
+        self.assertIn("about 23 GiB after a short conversation, about 36 GiB with the whole context", dry_run(48, "--context", "262144"))
         self.assertIn("warning: a full context of 262144 takes about 36 GiB", dry_run(48, "--context", "262144"))
         self.assertIn("or --kv f16", dry_run(48, "--context", "262144"))
         self.assertIn("--mtp", text)
