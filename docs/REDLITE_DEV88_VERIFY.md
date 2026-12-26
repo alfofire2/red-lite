@@ -67,9 +67,10 @@ S' - S. The forward half gives 4.74 ms and the reverse half 4.69, both under 5.0
 
 ## Experts side by side
 
-**What.** With `RL_QWEN4_VERIFY_CONC=1` (default 0) a verify pass of two or three rows is encoded on a concurrent Metal
-encoder. A barrier follows every dispatch, except inside three groups per layer whose members do not depend on each
-other. No kernel changed and no pipeline was added: the rows use the same kernels with other buffer offsets.
+**What.** With `RL_QWEN4_VERIFY_CONC=1` (off when this section was measured, the default since the next one) a verify
+pass of two or three rows is encoded on a concurrent Metal encoder. A barrier follows every dispatch, except inside
+three groups per layer whose members do not depend on each other. No kernel changed and no pipeline was added: the rows
+use the same kernels with other buffer offsets.
 
 | Group | Dispatches side by side | Reads | Writes |
 | --- | --- | --- | --- |
@@ -132,20 +133,105 @@ are 0.9 to 1.6 ms above it. The cause was not looked for. What the overlap gains
 every bit equal. D1 passes, and D2 (the switch on by default, judged on requests) can start. This is a time per pass of
 one request under the profiler, not a gain in tokens per second. The switch stays off here.
 
+## On by default
+
+**Verdict: kept.** `RL_QWEN4_VERIFY_CONC` is on unless it is set to 0, which gives the serial pass back. The rule was
+written before the run: at least 0.60 ms per three-row pass in the profile, a geometric mean above +2.0 % over eight
+requests, no answer different, no request of 160 tokens or more slower than -2 %.
+
+**Profile.** 2026-12-26, 20:16, Apple M4 Max 48 GiB, macOS 27.3.1, 100 W charger, ISTA IQ3_S, on the code with the
+growing state (`RL_QWEN4_GROW`, not set here) merged in. Five runs each, alternated, 300 tokens, every pass of three rows.
+
+```bash
+$GPU python3 passes_ab.py OUT A=RL_QWEN4_VERIFY_CONC=0 B=RL_QWEN4_VERIFY_CONC=1
+```
+
+| ms per pass | Wall, five runs | Median | against A | GPU busy, median | against A |
+| --- | --- | --- | --- | --- | --- |
+| A: serial encoder | 25.240 / 25.144 / 25.548 / 25.464 / 25.409 | 25.409 | | 24.702 | |
+| B: experts side by side | 24.337 / 24.901 / 24.389 / 23.846 / 24.339 | 24.339 | -1.070 | 23.369 | -1.333 |
+
+Plain decode before it gave 74.7 tok/s; the GPU clamp check said `verdict: full` before and after.
+
+**Requests.** The same evening, 20:18 to 20:27, `redlite-qwen4-server` started as `redlite serve --qwen4 --native` starts it
+(`--mtp --mtp-depth 2 --mtp-pmin1 0.7`), greedy, 400 tokens at most, context 32768. A discarded server, then three
+alternated rounds. Clamp check `verdict: full` before and after.
+
+```bash
+$GPU python3 scripts/dev/qwen4_mtp_depth_bench.py "$MODEL" --ple "$PLE" --out OUT --ab RL_QWEN4_VERIFY_CONC
+```
+
+| Request | Generated | Off, tok/s | On, tok/s | Medians | Passes (of three tokens) | Single steps |
+| --- | --- | --- | --- | --- | --- | --- |
+| code | 400 | 96.2 / 96.8 / 96.0 | 99.5 / 98.2 / 99.6 | +3.4 % | 140 (96) | 34 |
+| prose | 400 | 84.3 / 83.8 / 84.6 | 84.9 / 85.9 / 84.8 | +0.7 % | 148 (44) | 90 |
+| code, thinking | 400 | 90.0 / 91.0 / 90.4 | 92.7 / 92.1 / 93.2 | +2.5 % | 147 (72) | 54 |
+| Italian | 400 | 74.8 / 74.5 / 75.0 | 76.3 / 75.5 / 74.9 | +0.9 % | 149 (21) | 120 |
+| agent turn, two files read, thinking | 28 | 86.9 / 86.6 / 88.8 | 91.8 / 88.5 / 88.9 | +2.3 % | 10 (7) | 2 |
+| rewrite a file with type hints | 400 | 104.0 / 105.3 / 104.4 | 109.8 / 108.5 / 108.8 | +4.2 % | 133 (131) | 4 |
+| JSON extraction | 167 | 102.4 / 102.6 / 104.8 | 106.6 / 107.7 / 106.0 | +3.9 % | 57 (53) | 1 |
+| logic puzzle, thinking | 400 | 95.1 / 95.1 / 95.1 | 97.3 / 97.6 / 98.1 | +2.6 % | 140 (88) | 41 |
+
+Geometric mean **+2.58 %**, no answer differs. The gain follows the share of three-token passes: 3.4 to 4.2 % where most
+passes have three, under 1 % on prose and Italian. On Italian and on the agent turn's 28 tokens the ranges of the two
+settings overlap. The figures are in `benchmarks/m4max-dev88-qwen4-verify-conc.json`.
+
+**The test above 256 positions.** Up to 256 positions a row attends in one dispatch; above, or past the indexer's top-k, in
+a split and a merge that reads what the split wrote. `conc_check` now also starts at position 250, once with every
+position attended and once with 160 kept positions. In a scratch copy the barrier between split and merge was removed, one
+place at a time:
+
+| Barrier removed | from 12 (kept positions from 32 on) | from 250, every position | from 250, 160 kept |
+| --- | --- | --- | --- |
+| none | OK | OK | OK |
+| over all positions | OK | **fails** | OK |
+| over the kept positions | fails | OK | **fails** |
+
+The first barrier was seen by no model-free check before; the second already was. Every failure came in the first round,
+within the first ten passes. Two of the three show as `a GPU-routed expert was not resident`: the next router read
+garbage activations.
+
+**Checks of the code before the flip,** each with `RL_QWEN4_VERIFY_CONC=1`, against single steps, every row and state
+bit-identical:
+
+| Check | Passes | Layers side by side |
+| --- | --- | --- |
+| ISTA IQ3_S, 60 ids from position 0, two drafts | 29 | 1160 |
+| the same, one draft | 39 | 1560 |
+| ISTA IQ3_S, 190 ids from position 230 | 94 | 3760 |
+| ISTA IQ3_S, 200 ids from position 2345 | 100 | 4000 |
+| the same with `RL_QWEN4_GROW=1024 RL_QWEN4_GROW_LOG=1`: two grow lines (1024 to 2048 to 2545 positions) | 100 | 4000 |
+| Unsloth UD-Q4_K_XL, 60 ids from position 0 | 29 | 1160 |
+| `RL_QWEN4_GROW=8 redlite-qwen4-metal-test`, the whole model-free suite | OK | |
+
+**Checks of the code after the flip,** no variable set, commit e5fd822, 2026-12-26, 22:20 to 23:54:
+
+| Check | Result |
+| --- | --- |
+| `scripts/build_qwen4_metal.sh`: the suite as it is, on the older kernels with `RL_QWEN4_VERIFY_CONC=0`, and at `RL_QWEN4_GROW=8` | OK, three runs |
+| `qwen4_metal_check.sh MODEL --long`, ISTA IQ3_S | exit 0. Verify at depth 1 and 2 over 60 ids and at depth 2 over 2545 (1272 passes, 2544 rows): 0 not bit-identical. `--mtp` and `--mtp --mtp-depth 2` write the text of the plain decode |
+| `qwen4_server_check.py --mtp --mtp-depth 2` | `QWEN4 SERVER CHECK: YES` |
+| `qwen4_server_check.py --state --mtp` | `QWEN4 STATE CHECK: YES` |
+| `local_ci.sh` | `LOCAL CI: PASS` |
+| `regress_m4.sh --quick`, Qwen3-Next IQ2_XXS (it shares `redmetal_topk.m`) | pass=57 fail=0 skip=1 |
+
 ## Scope boundary
 
-- Implemented: `RL_QWEN4_VERIFY_CONC`, off by default, for the experts of a verify pass's rows. For llama.cpp's part:
-  nothing.
+- Implemented: the experts of a verify pass's rows side by side on a concurrent encoder, on by default;
+  `RL_QWEN4_VERIFY_CONC=0` is the way back. The one-token step, the prefill and the MTP block's steps are as before.
+  `--ab VAR[=V0,V1]` in `scripts/dev/qwen4_mtp_depth_bench.py`. For llama.cpp's part: nothing.
 - Tested without a model: concurrent passes against serial ones bit for bit, in float32 and half K/V, with a growing state,
-  and with two barriers removed to see the test fail.
-- Measured: the native pass with the switch off and on, on one Apple M4 Max 48 GiB, one model file and one request, on
-  2026-12-26. Bit-identity on the same file at three places, up to position 2545.
-- Measured: llama.cpp's passes with two of its Metal switches, on one Apple M4 Max 48 GiB, one model file and two
-  requests, on 2026-12-26. Nothing is claimed for another Mac, model file or context length.
-- Not measured: tokens per second with the switch on, any other request, two-row passes, another model file. The native
-  runtime's 6.9 ms and 5.46 ms are dev87's figures.
+  across position 256 and past the indexer's top-k, and with four barriers removed, one at a time, to see the test fail.
+- Bit-checked on the model: ISTA IQ3_S at three places up to position 2545, and UD-Q4_K_XL over 60 ids from position 0.
+- Measured: the native pass and eight greedy requests with the switch off and on, on one Apple M4 Max 48 GiB, with ISTA
+  IQ3_S only, on 2026-12-26. Nothing is claimed for another Mac, model file, sampled decoding or a long context: the
+  longest prompt had 11,951 tokens and an answer of 28.
+- Measured: llama.cpp's passes with two of its Metal switches, on the same Mac, one model file and two requests, on
+  2026-12-26. The native runtime's 6.9 ms and 5.46 ms it is compared with are dev87's figures.
+- Not measured: what a two-row pass gains by itself; tokens per second with `RL_QWEN4_GROW` set.
 - Not varied: `GGML_METAL_GRAPH_OPTIMIZE_DISABLE`, llama.cpp's reordering of the graph.
-- These are timings of one session, not a benchmark of llama.cpp: two of the settings are ones nobody would serve with.
+- llama.cpp's timings are those of one session, not a benchmark of it: two of the settings are ones nobody would serve
+  with.
 
 ## Entries for shared files
 
@@ -153,13 +239,19 @@ CHANGELOG:
 
 - dev88: where llama.cpp's cheaper third draft token comes from, measured with its concurrent encoder and its fusion
   switched off, `docs/REDLITE_DEV88_VERIFY.md`.
-- dev88: `RL_QWEN4_VERIFY_CONC=1` (off) runs the experts of an MTP verify pass's rows side by side on a concurrent Metal
-  encoder: the same bits, a three-row pass 1.0 ms shorter (25.1 to 24.1 ms, medians of ten, Apple M4 Max 48 GiB, ISTA
-  IQ3_S, 2026-12-26), `docs/REDLITE_DEV88_VERIFY.md`.
+- Qwen4 MTP: a pass of two or three tokens runs its rows' experts side by side (`RL_QWEN4_VERIFY_CONC=0` restores the old
+  pass); bit-identical; +2.6 % on eight requests on the M4 Max 48 GiB (2026-12-26, ISTA IQ3_S; from +0.7 % on prose to
+  +4.2 % on a file rewrite), `docs/REDLITE_DEV88_VERIFY.md`.
+- `scripts/dev/qwen4_mtp_depth_bench.py --ab VAR[=V0,V1]` compares two values of one environment variable at the launcher's
+  setting.
 
 CLAUDE.md, in the command list:
 
-- `RL_QWEN4_VERIFY_CONC=1 / RL_QWEN4_VERIFY_GROUPS=0 ...   # dev88 opt-in: the experts of an MTP verify pass's rows side by side on a concurrent encoder, bit-identical (default 0) / with it, no dispatches side by side (the control; docs/REDLITE_DEV88_VERIFY.md)`
+- `RL_QWEN4_VERIFY_CONC=0 ...   # dev88 A/B: MTP verify passes on a serial encoder (default: concurrent, the rows' experts side by side; RL_QWEN4_VERIFY_GROUPS=0 keeps the encoder and overlaps nothing; docs/REDLITE_DEV88_VERIFY.md)`
+- in the line of `qwen4_mtp_depth_bench.py`, after `[--bin DIR]`: `[--ab VAR[=V0,V1]]`, and at the end of its comment: `; dev88: --ab compares two values of one environment variable at the launcher's setting`
+
+docs/FINDINGS.md and the README's "Measured performance": for the integrator, the native server's Qwen4 numbers with MTP
+there are of the serial pass. New ones need their own run; the +2.6 % above is not to be multiplied into them.
 
 docs/WHAT_DID_NOT_WORK.md, a row of the table:
 
