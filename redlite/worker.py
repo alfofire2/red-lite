@@ -127,12 +127,24 @@ def read_pi_events(text: str) -> dict:
     return out
 
 
+def private_state_dir() -> Path:
+    """STATE_DIR, there and closed to other users (what is kept in it quotes tasks, source files and command output):
+    called before the first write of the event logs, the sessions and the server log."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o700)   # one made before dev88, with what is in it
+    except OSError as e:             # somebody else's folder: a run is not lost for it
+        print(f"[redlite] warning: {STATE_DIR} may be readable by other users: {e.strerror}", file=sys.stderr)
+    return STATE_DIR
+
+
 def save_log(text: str, log_dir: str | Path | None = None) -> str:
     """Keeps a run's pi event stream, so that a stopped run can be looked at afterwards. Returns the file's path."""
-    d = Path(log_dir) if log_dir else STATE_DIR / "delegate-logs"
+    d = Path(log_dir) if log_dir else private_state_dir() / "delegate-logs"
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{time.monotonic_ns() % 1000000:06d}.jsonl"
-    path.write_text(text)
+    with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+        f.write(text)
     if not log_dir:
         for old in sorted(d.glob("*.jsonl"))[:-LOG_KEEP]:
             old.unlink(missing_ok=True)
@@ -258,7 +270,7 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
                 return True
             time.sleep(2)
         return False
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    private_state_dir()
     # one lock per port, held while the server is being started. The kernel frees it when its owner dies, so the file
     # is never deleted; closing it, on every way out, frees it too
     with open(STATE_DIR / f"qwen4-server-{port}.lock", "a") as lock:
@@ -396,7 +408,8 @@ def pi_command(model_id: str, prompt: str, thinking: str | None, session: tuple[
         cmd += ["--thinking", thinking]
     if append_system:
         cmd += ["--append-system-prompt", append_system]
-    return cmd + ["-p", prompt]
+    # pi takes what follows -p as an option or a file when it starts with - or @ (and @ also after --)
+    return cmd + ["-p", "\n" + prompt if prompt.startswith(("-", "@")) else prompt]
 
 
 def descendants(pid: int) -> list[tuple[int, int]]:
@@ -562,6 +575,8 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
+    if not os.path.isdir(cwd):   # before a server is started for it
+        return {"ok": False, "error": f"--cwd {cwd}: not a directory"}
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
     def stranger() -> dict | None:
@@ -591,7 +606,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     before_git, before, head = file_state(cwd)
     sess = None
     if session:
-        sdir = STATE_DIR / "delegate-sessions"
+        sdir = private_state_dir() / "delegate-sessions"
         sdir.mkdir(parents=True, exist_ok=True)
         sess = (str(sdir), session)
     t0 = time.monotonic()
@@ -668,6 +683,9 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         verdict = (review.get("final") or "").strip()
         tampered = review.get("changed") or []
         report["reviews"].append({"verdict": verdict[:4000], "wall_s": review.get("wall_s"), "ok": review.get("ok"),
+                                  "stopped": review.get("stopped", ""),
+                                  "error": review.get("error") or ("" if review.get("ok") or review.get("stopped")
+                                                                   else f"pi exit {review.get('exit')}"),
                                   "pi_output_tokens": review.get("pi_output_tokens", 0), "changed": tampered})
         if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
             break
@@ -729,7 +747,11 @@ def format_report(r: dict) -> str:
         lines += ["", "## Last commands"]
         lines += [f"- {c['status']}: {c['command']}" for c in r["commands"]] or ["(the worker ran no command)"]
     for i, rev in enumerate(r.get("reviews", []), 1):
-        lines += ["", f"## Review {i} (a second conversation of the same model)", rev["verdict"] or "(no verdict)"]
+        lines += ["", f"## Review {i} (a second conversation of the same model)"]
+        if not rev.get("ok", True):   # its last text is not a verdict
+            why = " ".join((rev.get("stopped") or rev.get("error") or "unknown").split())
+            lines.append(f"(the review did not finish: {why}; the work is NOT reviewed; its last text follows)")
+        lines.append(rev["verdict"] or "(no verdict)")
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
               f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
               + (f", {r['tool_timeouts']} tool call(s) killed after the tool timeout" if r.get("tool_timeouts") else "")

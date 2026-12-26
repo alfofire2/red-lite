@@ -330,6 +330,11 @@ class ServiceTests(unittest.TestCase):
         with mock.patch.object(service.socket.socket, "bind", side_effect=OSError(errno.EADDRINUSE, "in use")):
             self.assertIn("may still be loading", service.port_busy("127.0.0.1", self.port))
 
+    def test_a_host_that_cannot_be_looked_up_is_a_port_error(self):
+        host = "x" * 70   # a label has at most 63 characters: Python raises UnicodeError, which is not an OSError
+        with self.assertRaisesRegex(service.PortError, f"^cannot listen on {host}:{self.port}: not a valid host name$"):
+            service.port_busy(host, self.port)
+
     def test_localhost_is_installed_as_127_0_0_1_and_ipv6_loopback_is_refused(self):
         p, text = self.dry_plist("--", *self.serve, "--host", "localhost")
         args = p["ProgramArguments"]
