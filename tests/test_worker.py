@@ -717,6 +717,24 @@ class StartedServerTests(unittest.TestCase):
             fcntl.flock(first, fcntl.LOCK_EX)
             self.assertTrue(worker.ensure_server(8099, 1024))
 
+    def test_the_lock_is_held_while_the_server_loads(self):
+        from redlite import service
+        seconds = []   # what a second caller got at each wait of the first one
+
+        def second_caller(_):
+            seconds.append(worker.ensure_server(8099, 1024, wait=0))
+
+        proc = mock.Mock(pid=4242, returncode=None, poll=lambda: None, wait=mock.Mock(return_value=0))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker, "server_ok", side_effect=lambda port: len(seconds) == 2), \
+                mock.patch.object(service, "port_busy", return_value=None), \
+                mock.patch.object(worker.subprocess, "Popen", return_value=proc) as start, \
+                mock.patch.object(worker.time, "sleep", side_effect=second_caller), \
+                mock.patch.object(worker.os, "killpg"), mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertTrue(worker.ensure_server(8099, 1024))
+        self.assertEqual(seconds, [False, False])
+        self.assertEqual(start.call_count, 1, "a second server was started while the first one loaded")
+
     def test_a_server_somebody_else_loads_is_waited_for(self):
         from redlite import service
         with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
