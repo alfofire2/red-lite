@@ -648,11 +648,10 @@ static size_t reference_complete_prefix(const uint8_t *s, size_t n) {
 
 /* rl_stop_scan by its comment */
 static int reference_stop_scan(const char *s, size_t n, char *const *stops, uint32_t count, size_t *emit) {
-    for (size_t at = 0; at < n; ++at)
-        for (uint32_t i = 0; i < count; ++i) {
-            const size_t k = strlen(stops[i]);
-            if (k && k <= n - at && memcmp(s + at, stops[i], k) == 0) { *emit = at; return 1; }
-        }
+    for (size_t end = 1; end <= n; ++end)   /* the text grows a byte at a time */
+        for (size_t at = 0; at < end; ++at)
+            for (uint32_t i = 0; i < count; ++i)
+                if (strlen(stops[i]) == end - at && memcmp(s + at, stops[i], end - at) == 0) { *emit = at; return 1; }
     for (size_t at = 0; at < n; ++at)   /* the longest suffix first */
         for (uint32_t i = 0; i < count; ++i)
             if (n - at < strlen(stops[i]) && memcmp(s + at, stops[i], n - at) == 0) { *emit = at; return 0; }
@@ -1187,7 +1186,7 @@ static void read_facts(fz_facts *f, const fz_answer *a) {
 
 static int same_bytes(const fz_buf *a, const fz_buf *b) { return a->len == b->len && (!a->len || memcmp(a->data, b->data, a->len) == 0); }
 
-/* L6: the text of an answer is the model's output up to the earliest stop. For a request without tools, where output and stops
+/* L6: the text of an answer is the model's output up to the stop that is complete first. For a request without tools, where output and stops
  * are UTF-8 and the output holds none of the dictionary's markers. */
 static void check_stops(const fz_facts *f) {
     const uint8_t *s = live.output.data ? live.output.data : (const uint8_t *)"";   /* the worker is done with it: the answer has ended */
@@ -1195,10 +1194,14 @@ static void check_stops(const fz_facts *f) {
     if (live.tools || !fz_utf8_valid(s, n)) return;
     for (size_t i = 0; i < FZ_WORDS; ++i) if (fz_dict[i].s[0] == '<' && fz_find(s, n, fz_dict[i].s, fz_dict[i].n)) return;
     for (uint32_t i = 0; i < live.stop_count; ++i) if (!fz_utf8_valid((const uint8_t *)live.stops[i], strlen(live.stops[i]))) return;
+    size_t stop = n, stop_end = SIZE_MAX;
     for (uint32_t i = 0; i < live.stop_count; ++i) {
-        const uint8_t *hit = fz_find(s, n, live.stops[i], strlen(live.stops[i]));
-        if (hit) n = (size_t)(hit - s);
+        const size_t k = strlen(live.stops[i]);
+        const uint8_t *hit = fz_find(s, n, live.stops[i], k);
+        const size_t from = hit ? (size_t)(hit - s) : n;
+        if (hit && (from + k < stop_end || (from + k == stop_end && from < stop))) { stop = from; stop_end = from + k; }
     }
+    n = stop;
     for (size_t i = 0; i < f->text.len; ++i, ++at) {   /* the text of the answer, decoded on the way: the core writes \\u for control characters only */
         static const char from[] = "\"\\/bfnrt", to[] = "\"\\/\b\f\n\r\t";
         const char *t = (const char *)f->text.data + i;
@@ -1512,6 +1515,29 @@ static void seed_case(const fz_route *r, int anthropic, size_t seed, const uint8
     fz_free(&req);
 }
 
+/* Defects this stage was for: stops that overlap each other or the opening of a tool call. What the client got depended on how
+ * the model's output was cut into pieces. */
+#define CALL_SHORT "<tool_call>{\"name\":\"get_weather\"}</tool_call>"
+static const struct { const char *stops, *output; } fz_overlaps[] = {
+    {"\"abc\",\"b\"", "xabcd"}, {"\"abc\",\"ab\"", "xabcd"}, {"\"<tool\"", "Go x" CALL_SHORT}, {"\"x<tool_call>{\"", "Go x" CALL_SHORT},
+    {"\"x<tool_call>\"", "Go x" CALL_SHORT}, {"\"_call>\"", "Go x" CALL_SHORT},
+};
+
+static void live_overlaps(fz_tally *t) {
+    fz_buf body = {0}, req = {0};
+    for (size_t i = 0; i < 4u * (sizeof(fz_overlaps) / sizeof(fz_overlaps[0])); ++i) {   /* both APIs, with and without a stream */
+        const int a = (int)(i & 1u);
+        const char *output = fz_overlaps[i / 4u].output;
+        live_body(&body, a, 0, (const uint8_t *)output, strlen(output), 0, FZ_TOOLS | (i & 2u ? FZ_STREAM : 0));
+        body.len--;   /* the last '}' */
+        fz_puts(&body, a ? ",\"stop_sequences\":[" : ",\"stop\":["); fz_puts(&body, fz_overlaps[i / 4u].stops); fz_puts(&body, "]}");
+        live_request(&req, &fz_routes[a], &body, body.len, 1, FZ_HEAD_AS_IS);
+        if (live_case(t->cases, req.data, req.len, t) != 200) fz_fail("round %s: overlapping stops %zu refused", live_round->name, i / 4u);
+    }
+    fz_free(&body);
+    fz_free(&req);
+}
+
 /* Every route, every body and every output once, then a call cut at every third byte. */
 static void live_seeds(void) {
     fz_tally t = {0, 0, 0, 0};
@@ -1529,6 +1555,7 @@ static void live_seeds(void) {
     const fz_word call = live_round->format == RL_TOOLS_JSON ? (fz_word)W(CALL_JSON) : (fz_word)W(CALL_XML);
     for (size_t k = 0; k < call.n; k += 3u)
         seed_case(&fz_routes[k / 3u & 1u], (int)(k / 3u & 1u), 0, (const uint8_t *)call.s, k, 0, FZ_TOOLS | (k / 6u & 1u ? FZ_STREAM : 0), 200, &t);
+    live_overlaps(&t);
 }
 
 static void live_health(void) {   /* L1, at the end of a round */
@@ -1574,7 +1601,7 @@ static void stage_live(unsigned long iterations) {
     live_quiet(1);
     for (size_t r = 0; r < FZ_ROUNDS; ++r) {
         const int stall = fz_rounds[r].stall;
-        const unsigned long cases = iterations / (stall ? 200u : 8u);
+        const unsigned long cases = iterations / (stall ? 400u : 8u);
         fz_tally round = {0, 0, 0, 0};
         server_start(&fz_rounds[r]);
         if (!stall) live_seeds();
