@@ -853,6 +853,8 @@ typedef struct {
     double floor_ms;   /* GPU time of an empty command buffer (profile 2) */
 } q4m_prof;
 
+enum { Q4G_EXPERTS = 1 };   /* dev88: groups of a verify pass's dispatches that do not depend on each other (RL_QWEN4_VERIFY_GROUPS) */
+
 typedef struct {
     mweight hc_di[2], hc_up[2];
     mweight qkvz, ba, ssm_out;
@@ -1781,6 +1783,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 if (!ok) { if (k) g->verify3 = 0; else g->verify = 0; }
             }
             g->verify3 = g->verify3 && g->verify;
+            const char *vc = getenv("RL_QWEN4_VERIFY_CONC"); g->vconc = vc && atoi(vc) != 0;
+            const char *vg = getenv("RL_QWEN4_VERIFY_GROUPS"); g->vgroups = vg ? (uint32_t)strtoul(vg, NULL, 0) : Q4G_EXPERTS;
             g->stats.verify = g->verify ? 1u : 0u;
             g->stats.verify3 = g->verify3 ? 1u : 0u;
         }
@@ -2171,6 +2175,12 @@ static id<MTLComputeCommandEncoder> q4m_encoder(Q4Metal *g, id<MTLCommandBuffer>
 static void q4m_after(Q4Metal *g) {
     g->n_disp++;
     if (g->enc_conc && !g->grp_open) [g->enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+}
+static void q4m_group_open(Q4Metal *g, uint32_t group) { if (g->enc_conc && (g->vgroups & group)) g->grp_open |= group; }
+static void q4m_group_close(Q4Metal *g, uint32_t group) {
+    if (!(g->grp_open & group)) return;      /* never opened, or q4m_split started a new encoder meanwhile */
+    g->grp_open &= ~group;
+    if (!g->grp_open) [g->enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 static void q4m_dispatch_groups(Q4Metal *g, MTLSize groups, MTLSize tg) {
     [g->enc dispatchThreadgroups:groups threadsPerThreadgroup:tg];
@@ -2789,6 +2799,7 @@ static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
         [enc setBuffer:t->sh_up.buf offset:t->sh_up.off atIndex:5]; [enc setBuffer:g->mixed offset:H4 atIndex:6]; [enc setBuffer:g->shact offset:F4 atIndex:7];
         if (k) { [enc setBuffer:g->mixed offset:2u * H4 atIndex:8]; [enc setBuffer:g->shact offset:2u * F4 atIndex:9]; }
         q4m_dispatch_groups(g, MTLSizeMake(t->sh_gate.rows, 1, 1), MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1));
+        q4m_group_open(g, Q4G_EXPERTS);   /* the shared down and every row's rl_route: closed in q4m_forward's row loop */
         q4m_mm(g, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
         return;
     }
@@ -2821,26 +2832,33 @@ static void q4m_ple(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uin
     q4m_1d(g, g->p_ple_ring, (NSUInteger)H * hc * MIN(ntok, hist));
 }
 
-/* GPU-routed decode: layer l's experts chosen on the GPU by the engine's rl_route (the residency table gives their
- * slots; every expert is resident) and run by the expert pool's device-plan kernels, in the open encoder. 2: the
- * residual write is done too (RL_QWEN4_FFN_FUSE), 1: g->routed holds the routed output */
-static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, uint32_t row, char *error, size_t cap) {
+/* GPU-routed decode: layer l's experts for row `row` chosen on the GPU by the engine's rl_route (the residency table gives
+ * their slots; every expert is resident), into the row's plan buffers */
+static void q4m_route_row(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, uint32_t row) {
     const uint32_t E = in->n_expert, K = in->top_k;
-    /* rows 1 and 2 of the MTP verify: their own plans, their rows of the router logits, mixed, res, inject, shared and scalar */
     id<MTLBuffer> ps = row ? g->vplan_slots[row - 1u] : g->plan_slots, pw = row ? g->vplan_weights[row - 1u] : g->plan_weights;
     id<MTLBuffer> pi = row ? g->vplan_ids[row - 1u] : g->plan_ids, pm = row ? g->vplan_miss[row - 1u] : g->plan_miss;
-    const uint64_t ro[4] = { (uint64_t)row * in->hc * in->hidden * 4u, (uint64_t)row * in->hc * 4u, (uint64_t)row * in->hidden * 4u, (uint64_t)row * 4u };
     const float bias = 0.0f;
-    const NSUInteger so = (NSUInteger)l * 512u * sizeof(uint64_t), wo = (NSUInteger)l * 512u * sizeof(float);
     id<MTLBuffer> resident = (__bridge id<MTLBuffer>)rl_native_metal_residency_table(g->experts);
     id<MTLComputeCommandEncoder> enc = g->enc;
     [enc setComputePipelineState:g->p_route];
     [enc setBuffer:g->router_logits offset:(NSUInteger)row * E * 4u atIndex:0];
     [enc setBuffer:resident offset:(NSUInteger)l * E * sizeof(uint64_t) atIndex:1];
-    [enc setBuffer:ps offset:so atIndex:2]; [enc setBuffer:pw offset:wo atIndex:3];
+    [enc setBuffer:ps offset:(NSUInteger)l * 512u * sizeof(uint64_t) atIndex:2]; [enc setBuffer:pw offset:(NSUInteger)l * 512u * sizeof(float) atIndex:3];
     [enc setBuffer:pi offset:(NSUInteger)l * 64u * sizeof(uint32_t) atIndex:4]; [enc setBuffer:pm offset:(NSUInteger)l * sizeof(uint32_t) atIndex:5];
     [enc setBytes:&E length:4 atIndex:6]; [enc setBytes:&K length:4 atIndex:7]; [enc setBytes:&bias length:4 atIndex:8];
     q4m_dispatch_groups(g, MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+}
+
+/* the experts q4m_route_row chose for the row, run by the expert pool's device-plan kernels in the open encoder. 2: the
+ * residual write is done too (RL_QWEN4_FFN_FUSE), 1: g->routed holds the routed output */
+static int q4m_experts_row(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, uint32_t row, char *error, size_t cap) {
+    const uint32_t K = in->top_k;
+    /* rows 1 and 2 of the MTP verify: their rows of mixed, res, inject, shared and scalar */
+    const uint64_t ro[4] = { (uint64_t)row * in->hc * in->hidden * 4u, (uint64_t)row * in->hc * 4u, (uint64_t)row * in->hidden * 4u, (uint64_t)row * 4u };
+    const NSUInteger so = (NSUInteger)l * 512u * sizeof(uint64_t), wo = (NSUInteger)l * 512u * sizeof(float);
+    id<MTLBuffer> ps = row ? g->vplan_slots[row - 1u] : g->plan_slots, pw = row ? g->vplan_weights[row - 1u] : g->plan_weights;
+    id<MTLComputeCommandEncoder> enc = g->enc;
     const q4m_layer *t = &g->layers[l];
     if (g->ffn_fuse) {   /* down + weighted sum + the residual write in one dispatch; -1: shape not supported, the dispatches below */
         const int r = redmetal_topk_pool_encode_device_hc(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)ps, so,
@@ -2857,6 +2875,24 @@ static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, ui
     }
     g->n_disp += 2u;
     return 1;
+}
+
+/* dev88: every row's experts in one go on the concurrent encoder of a verify pass (redmetal_topk_pool_encode_device_hc_rows).
+ * 2: done, the residual writes too; 0: error; -1: not applicable and nothing encoded (q4m_experts_row for each row) */
+static int q4m_experts_rows(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, uint32_t n, char *error, size_t cap) {
+    if (!g->ffn_fuse || !(g->vgroups & Q4G_EXPERTS)) return -1;
+    const q4m_layer *t = &g->layers[l];
+    void *const slots[3] = { (__bridge void *)g->plan_slots, (__bridge void *)g->vplan_slots[0], (__bridge void *)g->vplan_slots[1] };
+    void *const weights[3] = { (__bridge void *)g->plan_weights, (__bridge void *)g->vplan_weights[0], (__bridge void *)g->vplan_weights[1] };
+    const int r = redmetal_topk_pool_encode_device_hc_rows(rl_native_metal_pool_handle(g->experts), (__bridge void *)g->enc, n,
+                                                           slots, (uint64_t)l * 512u * sizeof(uint64_t), weights, (uint64_t)l * 512u * sizeof(float),
+                                                           in->top_k, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up, (__bridge void *)g->mixed,
+                                                           (__bridge void *)g->res, (__bridge void *)g->inject, (__bridge void *)g->sh_out, (__bridge void *)g->scalar, in->hc);
+    if (r == 0) { snprintf(error, cap, "GPU-routed expert encode failed: %s", redmetal_topk_last_error()); return 0; }
+    if (r < 0) return -1;
+    g->n_disp += 2u * n;
+    g->stats.verify_conc++;
+    return 2;
 }
 
 static int q4m_wait(Q4Metal *g, id<MTLCommandBuffer> cb, const char *what, char *error, size_t cap) {
@@ -3067,11 +3103,17 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             q4m_ffn_pre(g, in, t, n);
             if (route) {
                 q4m_split(g, Q4P_EXPERTS, -1);
-                int routed = 0;
-                for (uint32_t r = 0; r < n; ++r) {   /* one token, or the two rows of the MTP verify in turn */
-                    routed = q4m_route_experts(g, in, l, r, error, cap);
-                    if (!routed) goto out;
+                int routed = -1;
+                if (g->enc_conc) {   /* dev88: a verify pass on a concurrent encoder: every row's route, then every row's experts */
+                    for (uint32_t r = 0; r < n; ++r) q4m_route_row(g, in, l, r);
+                    q4m_group_close(g, Q4G_EXPERTS);
+                    routed = q4m_experts_rows(g, in, l, n, error, cap);
+                    if (routed < 0) for (uint32_t r = 0; routed != 0 && r < n; ++r) routed = q4m_experts_row(g, in, l, r, error, cap);
+                } else for (uint32_t r = 0; routed != 0 && r < n; ++r) {   /* one token, or the rows of the MTP verify in turn */
+                    q4m_route_row(g, in, l, r);
+                    routed = q4m_experts_row(g, in, l, r, error, cap);
                 }
+                if (!routed) goto out;
                 q4m_split(g, Q4P_HC_WRITE, -1);
                 if (routed == 1) q4m_hc_write(g, in, g->routed, g->sh_out, n);
                 if (want_layers) {

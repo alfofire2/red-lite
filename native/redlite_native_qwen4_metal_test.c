@@ -1283,6 +1283,78 @@ static int spec_check(const char *path, const rl_qwen4_fixture *fx) {
 }
 
 /*
+ * dev88: verify passes on a concurrent encoder (RL_QWEN4_VERIFY_CONC=1) against serial ones (0), bit for bit. After a prefill
+ * of `start` tokens: passes of three and two rows in turn, every third with its last row wrong and taken back, then one
+ * plain step, which reads the K/V the passes wrote. CONC_ROUNDS times, because a missing barrier shows only sometimes.
+ * fused: the experts fit the fused kernel, so every layer of every pass must have gone side by side; else none.
+ */
+enum { CONC_PASSES = 13, CONC_ROWS = 33, CONC_KEPT = 29, CONC_ROUNDS = 10, CONC_MAX_START = 250 };
+typedef struct { float log[CONC_ROWS + 1][VOCAB], res[CONC_ROWS + 1][W]; uint64_t hash[CONC_PASSES + 1]; rl_qwen4_metal_stats st; } conc_run;
+
+static int conc_once(const char *path, uint32_t start, const char *conc, const char *groups, conc_run *o, const conc_run *ref) {
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    uint32_t toks[CONC_MAX_START + CONC_KEPT + 1];
+    int rc = 1;
+    for (uint32_t i = 0; i < start + CONC_KEPT + 1u; ++i) toks[i] = test_token(i);
+    setenv("RL_QWEN4_VERIFY_CONC", conc, 1);
+    setenv("RL_QWEN4_VERIFY_GROUPS", groups, 1);
+    CHECK(rl_qwen4_open(path, NULL, start + 48u, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, 64u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+#define NFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: concurrent verify (CONC=%s GROUPS=%s, from %u): ", conc, groups, start); \
+        fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+#define SAME(row, n, h) (!ref || (memcmp(o->log[row], ref->log[row], (n) * sizeof(o->log[0])) == 0 && \
+        memcmp(o->res[row], ref->res[row], (n) * sizeof(o->res[0])) == 0 && o->hash[h] == ref->hash[h]))
+    for (uint32_t round = 0; round < (ref ? CONC_ROUNDS : 1u); ++round) {
+        rl_qwen4_metal_reset(m);
+        if (!rl_qwen4_metal_prefill(m, toks, start, NULL, NULL, err, sizeof(err))) NFAIL("prefill: %s", err);
+        for (uint32_t p = 0, i = start, row = 0; p < CONC_PASSES; ++p) {
+            const uint32_t n = p % 2u ? 2u : 3u, bad = p % 3u == 2u;
+            uint32_t v[3];
+            for (uint32_t r = 0; r < n; ++r) v[r] = bad && r + 1u == n ? (toks[i + r] + 1u) % VOCAB : toks[i + r];
+            if (rl_qwen4_metal_verify(m, v, n, o->log[row], o->res[row], err, sizeof(err)) != 1) NFAIL("pass %u: %s", p, err);
+            if (bad && !rl_qwen4_metal_take_back(m, 1u, err, sizeof(err))) NFAIL("take-back %u: %s", p, err);
+            o->hash[p] = rl_qwen4_metal_state_hash(m);
+            if (!SAME(row, n, p)) NFAIL("round %u: the pass of %u rows at position %u differs from the serial one", round, n, i);
+            i += n - bad; row += n;
+        }
+        rl_qwen4_trace t;
+        memset(&t, 0, sizeof(t)); t.residual = o->res[CONC_ROWS];
+        if (!rl_qwen4_metal_step(m, toks[start + CONC_KEPT], o->log[CONC_ROWS], &t, err, sizeof(err))) NFAIL("step: %s", err);
+        o->hash[CONC_PASSES] = rl_qwen4_metal_state_hash(m);
+        if (!SAME(CONC_ROWS, 1u, CONC_PASSES)) NFAIL("round %u: the step after the passes differs", round);
+    }
+#undef SAME
+#undef NFAIL
+    rl_qwen4_metal_get_stats(m, &o->st);
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
+static int conc_check(const char *path, const rl_qwen4_fixture *fx, uint32_t start, int fused) {
+    static conc_run ref, ctl, got;
+    const char *was = getenv("RL_QWEN4_VERIFY_CONC");
+    char keep[8] = "";
+    if (was) snprintf(keep, sizeof(keep), "%s", was);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    const int bad = conc_once(path, start, "0", "1", &ref, NULL) || conc_once(path, start, "1", "0", &ctl, &ref) ||
+                    conc_once(path, start, "1", "1", &got, &ref);
+    unsetenv("RL_QWEN4_VERIFY_GROUPS");
+    if (was) setenv("RL_QWEN4_VERIFY_CONC", keep, 1); else unsetenv("RL_QWEN4_VERIFY_CONC");
+    if (bad) return 1;
+    const uint64_t want = fused ? (uint64_t)CONC_ROUNDS * CONC_PASSES * LAYERS : 0u;
+    CHECK(ref.st.verify_conc == 0u && ctl.st.verify_conc == 0u && got.st.verify_conc == want,
+          "expert rows side by side on %llu layers (serial %llu, control %llu), expected %llu", (unsigned long long)got.st.verify_conc,
+          (unsigned long long)ref.st.verify_conc, (unsigned long long)ctl.st.verify_conc, (unsigned long long)want);
+    printf("redlite-qwen4 Metal concurrent verify test (from position %u, experts of width %u): OK (%d rounds of %d passes and a step,\n"
+           "  bit-identical to the serial encoder; expert rows side by side on %llu layers)\n", start, fx->ffn, CONC_ROUNDS, CONC_PASSES, (unsigned long long)want);
+    return 0;
+}
+
+/*
  * dev87: positions the reference cannot reach by itself in a test. The Metal prefill takes the first P ids, the reference
  * takes over its state (rl_qwen4_metal_to_cpu), and both go on over the same LONG_N ids: Metal by single steps, then (from a
  * mark at P) as one chunk. The indexer has the real files' size (512 kept blocks of 4 tokens), so the block choice, the cell
@@ -1561,7 +1633,8 @@ static int suite(void) {
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
     const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) || cycle_check(path, &fixture) ||
-                    spec_check(path, &verify_fused) || precision_check(path, &with_verify);
+                    spec_check(path, &verify_fused) || precision_check(path, &with_verify) ||
+                    conc_check(path, &verify_fused, 12u, 1) || conc_check(path, &with_verify, 12u, 0);
     const char *lp = getenv("RL_QWEN4_LONG_TEST");   /* another position for the long check, e.g. 262100 (about 1.1 GiB of K/V per backend) */
     const int rc4 = rc3 || sizes_check(path, &fixture) || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
     rl_qwen4_fixture_temp_remove(path);

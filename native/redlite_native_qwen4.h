@@ -146,6 +146,7 @@ typedef struct {
     uint32_t state_grows;                  /* dev88: times they were replaced by longer ones (the first allocation not counted) */
     uint64_t state_bytes;                  /* dev88: bytes of those buffers, the MTP block's too */
     uint64_t state_copied;                 /* dev88: bytes the grows copied (the MTP block's only once the block has run) */
+    uint64_t verify_conc;                  /* dev88: layers of verify passes whose rows' experts were encoded side by side (RL_QWEN4_VERIFY_CONC) */
 } rl_qwen4_metal_stats;
 
 /* dev87: RL_QWEN4_KV_F16=1 in the environment stores the K/V rows of every attention layer and of the MTP block in half

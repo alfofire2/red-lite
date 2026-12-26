@@ -2102,6 +2102,68 @@ int redmetal_topk_pool_encode_device_hc(
     }
 }
 
+/* dev88: the rows of a verify pass side by side; see redmetal_topk.h. Row r's gate/up writes its own top_k * ffn_size floats
+ * of _actBuffer, so no dispatch of either loop reads or writes what another one of the same loop writes. */
+int redmetal_topk_pool_encode_device_hc_rows(
+        redmetal_topk_pool_t handle, void *mtl_compute_encoder, uint32_t n_rows,
+        void *const *slot_table_buffers, uint64_t slot_table_offset, void *const *weight_buffers, uint64_t weight_offset,
+        uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size, uint64_t gate_bytes, uint64_t up_bytes,
+        void *mtl_input_buffer, void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc) {
+    @autoreleasepool {
+        RMTopKPool *p = topk_obj(handle);
+        if (!p || !p->_downHcPipeline || lanes_for_blocks(ffn_size / QK_IQ) != 8u || top_k > 64u || !hc || hc > 32u) return -1;
+        id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)mtl_compute_encoder;
+        if (n_rows < 2u || n_rows > 3u || n_rows * top_k > REDMETAL_TOPK_MAX || !enc || enc.dispatchType != MTLDispatchTypeConcurrent) return -1;
+        if (!slot_table_buffers || !weight_buffers || !mtl_input_buffer || !res_buffer || !inject_buffer || !shared_buffer || !scalar_buffer) return 0;
+        for (uint32_t r = 0; r < n_rows; ++r) if (!slot_table_buffers[r] || !weight_buffers[r]) return 0;
+        if (!top_k || !tw_ok(ggml_type) || hidden_size % QK_IQ || ffn_size % QK_IQ) { topk_set_error("invalid device-driven top-k request"); return 0; }
+        if (![p ensureScratchHidden:hidden_size ffn:ffn_size]) return 0;
+        NSArray<id<MTLComputePipelineState>> *spec = p->_spec[rm_spec_key(ggml_type, hidden_size, ffn_size)];
+        id<MTLBuffer> grid = topk_grid_for_type(p, ggml_type);
+        const uint32_t gate_lanes = gate_lanes_for(hidden_size / QK_IQ);
+        const uint64_t up_offset = gate_bytes, down_offset = gate_bytes + up_bytes;
+        const NSUInteger H4 = (NSUInteger)hidden_size * 4u, act = (NSUInteger)top_k * ffn_size * 4u;
+
+        redmetal_topk_pool_use_all_slabs(handle, (__bridge void *)enc);
+        [enc setComputePipelineState:spec ? spec[0] : p->_gateupGPipeline];   /* bound as encode_device_into_impl does */
+        [enc setBytes:&hidden_size length:sizeof(hidden_size) atIndex:1];
+        [enc setBytes:&ffn_size length:sizeof(ffn_size) atIndex:2];
+        [enc setBytes:&up_offset length:sizeof(up_offset) atIndex:3];
+        [enc setBuffer:grid offset:0 atIndex:6];
+        [enc setBytes:&top_k length:sizeof(top_k) atIndex:7];
+        [enc setBytes:&ggml_type length:sizeof(ggml_type) atIndex:8];
+        [enc setBytes:&gate_lanes length:sizeof(gate_lanes) atIndex:9];
+        for (uint32_t r = 0; r < n_rows; ++r) {
+            [enc setBuffer:(__bridge id<MTLBuffer>)slot_table_buffers[r] offset:(NSUInteger)slot_table_offset atIndex:0];
+            [enc setBuffer:(__bridge id<MTLBuffer>)mtl_input_buffer offset:r * H4 atIndex:4];
+            [enc setBuffer:p->_actBuffer offset:r * act atIndex:5];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ffn_size * gate_lanes, top_k, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        }
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        [enc setComputePipelineState:spec ? spec[1] : p->_downHcPipeline];   /* bound as redmetal_topk_pool_encode_device_hc does */
+        [enc setBytes:&ffn_size length:sizeof(ffn_size) atIndex:1];
+        [enc setBytes:&hidden_size length:sizeof(hidden_size) atIndex:2];
+        [enc setBytes:&down_offset length:sizeof(down_offset) atIndex:4];
+        [enc setBuffer:grid offset:0 atIndex:6];
+        [enc setBytes:&top_k length:sizeof(top_k) atIndex:7];
+        [enc setBytes:&ggml_type length:sizeof(ggml_type) atIndex:8];
+        [enc setBytes:&hc length:sizeof(hc) atIndex:14];
+        for (uint32_t r = 0; r < n_rows; ++r) {
+            [enc setBuffer:(__bridge id<MTLBuffer>)slot_table_buffers[r] offset:(NSUInteger)slot_table_offset atIndex:0];
+            [enc setBuffer:p->_actBuffer offset:r * act atIndex:5];
+            [enc setBuffer:(__bridge id<MTLBuffer>)weight_buffers[r] offset:(NSUInteger)weight_offset atIndex:9];
+            [enc setBuffer:(__bridge id<MTLBuffer>)res_buffer offset:r * hc * H4 atIndex:10];
+            [enc setBuffer:(__bridge id<MTLBuffer>)shared_buffer offset:r * H4 atIndex:11];
+            [enc setBuffer:(__bridge id<MTLBuffer>)scalar_buffer offset:(NSUInteger)r * 4u atIndex:12];
+            [enc setBuffer:(__bridge id<MTLBuffer>)inject_buffer offset:(NSUInteger)r * hc * 4u atIndex:13];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)hidden_size * 32u, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        }
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        return 1;
+    }
+}
+
 int redmetal_topk_pool_encode_device_into(
         redmetal_topk_pool_t handle,
         void *mtl_compute_encoder,

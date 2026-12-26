@@ -175,6 +175,16 @@ int redmetal_topk_pool_encode_device_hc(
         void *weight_buffer, uint64_t weight_offset, uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size,
         uint64_t gate_bytes, uint64_t up_bytes, void *mtl_input_buffer, uint64_t input_offset,
         void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc, const uint64_t *row_offset);
+/* dev88: redmetal_topk_pool_encode_device_hc for the n_rows (2 or 3) tokens of a verify pass on a concurrent encoder: every
+ * row's gate/up, a barrier, every row's down + residual write, a barrier. The same pipelines and arguments as n_rows calls of
+ * it with row r's offsets (r * hidden_size floats into input and shared, r * hc * hidden_size into res, r * hc into inject, r
+ * into scalar); row r's plan is slot_table_buffers[r] / weight_buffers[r]. 1 done, 0 error, -1 nothing encoded: a serial
+ * encoder, another n_rows, too many experts for the activation buffer, or a shape encode_device_hc refuses. */
+int redmetal_topk_pool_encode_device_hc_rows(
+        redmetal_topk_pool_t handle, void *mtl_compute_encoder, uint32_t n_rows,
+        void *const *slot_table_buffers, uint64_t slot_table_offset, void *const *weight_buffers, uint64_t weight_offset,
+        uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size, uint64_t gate_bytes, uint64_t up_bytes,
+        void *mtl_input_buffer, void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc);
 /* dev87: compiles the gate/up and down kernels of redmetal_topk_pool_encode_device_hc for one type word and shape (weight
  * type, columns and lanes as function constants); later calls with them use these. 0: not compiled, the general kernels stay. */
 int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size);
