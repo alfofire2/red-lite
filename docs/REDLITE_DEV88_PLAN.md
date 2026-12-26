@@ -31,6 +31,7 @@ Track pages:
 | F | [REDLITE_DEV88_PLAN_F_RELEASE.md](REDLITE_DEV88_PLAN_F_RELEASE.md) | Guarded releases, hosted CI that answers, a Homebrew bottle |
 | G | [REDLITE_DEV88_PLAN_G_PUBLIC.md](REDLITE_DEV88_PLAN_G_PUBLIC.md) | What the README and the site say, and whether it is true today |
 | H | [REDLITE_DEV88_PLAN_H_FUZZ.md](REDLITE_DEV88_PLAN_H_FUZZ.md) | Added on 2026-12-26: a fuzz of the server core under the sanitizers |
+| R | [REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md) | Added on 2026-12-26: a review of everything merged since 0.11.0, and its fixes (the page is the result; there is no plan page) |
 
 ## 1. Where the project stands
 
@@ -116,6 +117,7 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | G6 | SECURITY.md, CONTRIBUTING.md, a hardware report template | CPU | M | | `dev88/community-files` | draft pull request 111, for the owner |
 | H1 | A fuzz of the server core: the harness, the key, parse and limits stages | CPU | M | | `dev88/server-fuzz` | merged, pull request 124 |
 | H2 | The live stage: mutated requests against the whole server | CPU | H | H1 | same | merged, pull request 124 |
+| R1 | A review of everything merged since 0.11.0, and the fixes of fourteen of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request NNN (Q0 goes with C3) |
 
 Order. First wave, in parallel, one implementer per branch: A1 to A8; B3 and B4; C0 to C2; E0 to E3; F1 to F4; G1
 and G2; D0 and D4 when the machine is quiet. Second wave, after the first is merged: B1, then B2; C3; D1 to D3 only
@@ -123,7 +125,8 @@ if D0 and D1 say so; E4 when the owner has answered section 6; E5 whenever the G
 requests the owner reads before they merge. No release is cut between B3 and B1 (until B1 the server takes its port
 only after loading, so a login service on a busy port would load the model at every retry) or between C2 and C3
 (until C3 a failed allocation during a restore still deletes that checkpoint). Track H was added on 2026-12-26,
-after A and B were merged: it needs no GPU and no other track.
+after A and B were merged: it needs no GPU and no other track. Track R, the review before a release, was added
+the same day, after everything but C3 and D2 was merged.
 
 Files shared between tracks, and who goes first: `native/redlite_native_server.c` and the two server CLIs (A, then
 B1, then C3); `native/redmetal_qwen4.m` (C1 and C2, then B1, then D2); `redlite/cli.py` (B3, then B2, then C3);

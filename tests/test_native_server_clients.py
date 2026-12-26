@@ -204,7 +204,7 @@ class ClientTests(unittest.TestCase):
 
     def test_the_log_line_has_no_control_character_and_no_empty_field(self):
         srv = self.server()
-        for line in (b"GET /a\x7f\xc2\x9bb HTTP/1.1", b"nonsense"):
+        for line in (b"GET /a\x7f\xc2\x9bb HTTP/1.1", b"nonsense", b"GET /v1/models/m\x1b[31m\x7f HTTP/1.1"):
             with socket.create_connection(("127.0.0.1", srv.port), timeout=10) as sock:
                 sock.sendall(line + b"\r\n\r\n")
                 while sock.recv(4096):
@@ -212,6 +212,10 @@ class ClientTests(unittest.TestCase):
         log = self.log(srv)
         self.assertIn("refused GET /a???b 404: ", log)
         self.assertIn("refused - - 400: ", log)
+        # the message of a refusal can hold client text too (a model id)
+        self.assertIn('404: model \\"m\\u001b[31m?\\" not found', log)
+        for char in "\x1b\x7f\x9b":
+            self.assertNotIn(char, log)
 
     def test_client_and_model_text_is_escaped_in_the_log(self):
         srv = self.server("--tool-format", "qwen4")
