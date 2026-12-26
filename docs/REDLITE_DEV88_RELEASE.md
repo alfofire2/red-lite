@@ -41,8 +41,8 @@ A release is refused, with one sentence saying why, from a branch other than `ma
 is not `origin/main` after a fetch, versions that disagree, a missing changelog heading, a tag on another commit, an
 existing `dist/` file (`check`, `build`) or a missing one (`publish`), and without a successful hosted Linux and macOS
 job for that commit. `--allow-no-macos-ci` lets a macOS job that gave no result through (cancelled, still running, or
-none), with a note that names which. A macOS job that ran and failed is refused with the flag too, unless another run or
-a rerun for the same commit succeeded.
+none), with a note that names which. A macOS job that ran and failed is refused with the flag too, unless another run
+or a rerun for the same commit succeeded.
 
 `build` and `publish` then check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum
 macOS of the five binaries. The commit is the one the checks were made on, and `HEAD` must still be there: a pull or a
