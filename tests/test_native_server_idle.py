@@ -169,6 +169,22 @@ class IdleUnloadTests(unittest.TestCase):
         self.assertIn("client closed the connection while queued", log)
         self.assertNotIn("[fake] load ", log)
 
+    def test_a_sweep_of_the_full_queue_leaves_the_request_that_waits_for_the_load(self):
+        """The worker holds that request without the lock: under the sanitizers a sweep that frees it is a report."""
+        srv = self.server("--load-ms", "2000", "--queue", "1")
+        while "model unloaded" not in srv.proc.stderr.readline():
+            pass
+        first = self.open(srv, CHAT, "first")
+        while "[fake] load 1" not in srv.proc.stderr.readline():
+            pass
+        self.open(srv, CHAT, "second").close()
+        first.close()
+        self.assertEqual(self.health(srv)["queued"], 2)   # full: nothing runs during a load, so one more than --queue
+        self.assertEqual(self.echo(srv, "live")["choices"][0]["message"]["content"], "Echo: live")
+        log = self.log(srv)
+        self.assertEqual(log.count("client closed the connection while queued"), 2, log)
+        self.assertIn("shut down cleanly", log)
+
     def test_sigint_and_sigterm_while_unloaded(self):
         for sig in (signal.SIGINT, signal.SIGTERM):
             srv = self.server()

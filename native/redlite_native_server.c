@@ -2547,6 +2547,7 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     chat_job *head, *tail;
+    chat_job *held;       /* dev88, under mu: the head, while the worker uses it for a load without mu */
     uint32_t waiting;     /* queued, not yet started */
     uint32_t running;     /* workers inside a generation */
     int closing;
@@ -2586,6 +2587,43 @@ static void ping_queued(chat_queue *q) {
     pthread_mutex_unlock(&q->mu);
 }
 
+/* dev88: under mu, takes the requests whose client has left off the queue and returns them as a list; the caller frees them
+ * after unlocking (drop_left). Not the head during an idle reload: the worker holds a pointer to it without mu, so freeing
+ * it here would be a use after free. The worker looks at that client itself when the load ends. */
+static chat_job *sweep_left(chat_queue *q) {
+    chat_job *left = NULL, *last = NULL;
+    for (chat_job **at = &q->head; *at;) {
+        chat_job *job = *at;
+        if (job != q->held && (job->sink.client_gone || client_closed(job->fd))) {
+            *at = job->next;
+            job->next = left;
+            left = job;
+            q->waiting--;
+        } else {
+            last = job;
+            at = &job->next;
+        }
+    }
+    q->tail = last;
+    return left;
+}
+
+static void drop_left(chat_job *left) {
+    while (left) {
+        chat_job *job = left;
+        left = job->next;
+        fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
+        rl_chat_request_free(&job->req);
+        close_client(job->fd);
+        free(job);
+    }
+}
+
+/* under mu: queue_max may wait behind the running ones */
+static int queue_full(const chat_queue *q, uint32_t limit) {
+    return q->waiting > limit || (q->waiting == limit && q->running >= q->workers);
+}
+
 /* waits for at most ms (CLOCK_REALTIME, the only clock pthread_cond_timedwait has on macOS: a clock change makes a wait
  * shorter or longer once, so the caller looks at mono_ms() again) */
 static void cond_wait_ms(pthread_cond_t *cv, pthread_mutex_t *mu, double ms) {
@@ -2618,6 +2656,7 @@ static void *chat_worker(void *user) {
         if (!job) { pthread_mutex_unlock(&q->mu); break; }
         if (!q->loaded && !(q->stop && *q->stop) && !job->sink.client_gone && !client_closed(job->fd)) {
             /* the job stays at the head meanwhile (one worker: nobody else takes it), so ping_queued reaches its client */
+            q->held = job;
             pthread_mutex_unlock(&q->mu);
             const double t0 = mono_ms();
             const int ok = be->load(be->ctx, why, sizeof(why));
@@ -2629,6 +2668,7 @@ static void *chat_worker(void *user) {
             }
             pthread_mutex_lock(&q->mu);
             q->loaded = ok;
+            q->held = NULL;
         }
         const int loaded = q->loaded;
         q->head = job->next;
@@ -2839,9 +2879,11 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         job->queued_ms = mono_ms();
         pthread_mutex_lock(&q->mu);
         const uint32_t limit = cfg->queue_max;
-        if (q->waiting > limit || (q->waiting == limit && q->running >= q->workers)) {   /* queue_max may wait behind the running ones */
+        chat_job *left = queue_full(q, limit) ? sweep_left(q) : NULL;   /* dev88: a client that left holds no place */
+        if (queue_full(q, limit)) {
             const uint32_t waiting = q->waiting;
             pthread_mutex_unlock(&q->mu);
+            drop_left(left);
             char busy[128];
             snprintf(busy, sizeof(busy), "server busy: %u requests already waiting (--queue %u)", waiting, limit);
             refuse(fd, &req, 503, busy, anth);
@@ -2856,6 +2898,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         q->waiting++;
         pthread_cond_signal(&q->cv);
         pthread_mutex_unlock(&q->mu);
+        drop_left(left);
         if (ahead) fprintf(stderr, "[redlite-server] request %lu queued behind %u\n", request_no, ahead);
         return; /* the worker answers and closes fd */
     } else {

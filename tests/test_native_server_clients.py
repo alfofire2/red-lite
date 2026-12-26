@@ -597,6 +597,16 @@ class ClientTests(unittest.TestCase):
             self.assertFalse(running(), path)
         self.assertEqual(self.log(srv).count("client disconnected after"), 2)
 
+    def test_clients_that_left_give_their_queue_places_back(self):
+        srv = self.server("--queue", "2", "--token-delay-ms", "200")
+        self.open(srv, CHAT, "x" * 60)   # 22 tokens, 4.4 s
+        for path in (CHAT, MESSAGES):
+            self.open(srv, path, "gone").close()
+        resp, data = self.post(srv, CHAT, "live")
+        self.assertEqual(resp.status, 200, data)
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: live")
+        self.assertEqual(self.log(srv).count("client closed the connection while queued"), 2)
+
     def test_a_client_that_stops_reading_is_dropped(self):
         srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
