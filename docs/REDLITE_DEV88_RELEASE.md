@@ -12,6 +12,9 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   temporary repository with a bare origin, a fake `gh`, a fake `package_release.sh` and a fake `vtool`
   (`tests/test_release_script.py`, 21 tests). The line that reads `vtool -show-build` was also run once with the real
   `vtool` on throwaway binaries built for macOS 14.0 and 15.0, and on a missing file.
+- After the final review, on 2026-12-26 on the same Mac: 5 more tests in that file, two of them on the real
+  `package_release.sh --no-build` with stub binaries. On a clean clone with the same stubs, the list, the modes and
+  the checksums of the staged `python/` files are the same as before the change to tracked files.
 - F2, on the same Mac and day: `tests/test_workflows.py` (4 tests, the workflow read as text), a YAML load with
   PyYAML 6.0.1 and `make test` with jinja2 3.1.6 and markdown-it-py 4.2.0 installed (CI installs 3.0.0).
 - Not checked: the new `ci.yml` had not run on GitHub when this was written (it has since: see "First runs on GitHub"), so its expressions, the Linux job's skip guard, the tests on
@@ -45,6 +48,11 @@ a rerun for the same commit succeeded.
 macOS of the five binaries. The commit is the one the checks were made on, and `HEAD` must still be there: a pull or a
 commit during the build makes `build` fail and remove its tarball. `publish` prints its commands and runs them only
 with `--yes`.
+
+The Python part of the tarball (`python/redlite` and the `redlite-worker` skill) holds only files git tracks, with the
+content of the working tree. Ignored and untracked files, which the clean-tree check does not all see, stay out. When
+`scripts/package_release.sh` is run by hand with a tracked file deleted, it fails until the deletion is staged. In a
+source tree without `.git` it copies the two folders whole, without `__pycache__`; nothing runs it that way today.
 
 Limits and traps:
 
