@@ -65,14 +65,84 @@ S' - S. The forward half gives 4.74 ms and the reverse half 4.69, both under 5.0
 - **D1** goes on. llama.cpp puts the experts of all rows into one dispatch under every setting above, so this run could
   not switch that overlap off. That it is the cause is what is left to test, not a result of this page.
 
+## Experts side by side
+
+**What.** With `RL_QWEN4_VERIFY_CONC=1` (default 0) a verify pass of two or three rows is encoded on a concurrent Metal
+encoder. A barrier follows every dispatch, except inside three groups per layer whose members do not depend on each
+other. No kernel changed and no pipeline was added: the rows use the same kernels with other buffer offsets.
+
+| Group | Dispatches side by side | Reads | Writes |
+| --- | --- | --- | --- |
+| 1 | the shared expert's down (all rows in one), `rl_route` of each row | the shared activations; the row's router logits, the residency table | the shared output; the row's plan |
+| 2 | gate/up of each row | the row's plan and FFN input, the expert slabs | the row's part of the activation buffer |
+| 3 | down, weighted sum and residual write of each row | the row's plan, activations, shared output, gate and write weights, the slabs | the row's streams |
+
+Ten dependent dispatches per layer become three. Groups 2 and 3 are one new function,
+`redmetal_topk_pool_encode_device_hc_rows`. The one-token step, the prefill and the MTP block's steps stay on the serial
+encoder. `RL_QWEN4_VERIFY_GROUPS=0` keeps the concurrent encoder but opens no group: the control C below.
+
+**Same bits, without a model.** `conc_check` in `redlite-qwen4-metal-test` runs thirteen passes and a step ten times and
+compares logits, streams and the state after each pass with the serial encoder's. A file whose experts do not fit the
+fused kernel takes the old path inside the concurrent encoder and is checked too. The suite's second run has the switch
+on for every other check. Two barriers were removed on purpose, one at a time: the one between gate/up and down, and the
+one after the routes. Both times the test failed at the first pass of the first round.
+
+**Same bits, on the model.** ISTA-DASLab IQ3_S, `metal-parity --verify`, expert cache 18432 MiB, against single steps:
+
+| Ids | Depth | Passes | Rows and states compared | Not bit-identical | Layers side by side |
+| --- | --- | --- | --- | --- | --- |
+| 60 from position 0 | 2 | 29 | 59 and 29 | 0 | 1160 |
+| 60 from position 0 | 1 | 39 | 59 and 39 | 0 | 1560 |
+| 190 from position 230 | 2 | 94 | 189 and 94 | 0 | 3760 |
+| 200 from position 2345 (past the indexer's top-k) | 2 | 100 | 199 and 100 | 0 | 4000 |
+
+**Time.** 2026-12-26, Apple M4 Max 48 GiB, macOS 27.3.1, 100 W charger, the same file. `RL_QWEN4_PROFILE=1` of
+`redlite-qwen4 generate`, a code request, 300 tokens, every pass of three rows, five runs of each variant alternated
+(A B C, C B A, ...). The rule asks for a second series when the gain is smaller than A's spread, as it was in the first
+one (0.85 ms against 1.33), and then judges by all ten runs.
+
+```bash
+$GPU python3 passes_ab.py OUT A=RL_QWEN4_VERIFY_CONC=0 \
+  B=RL_QWEN4_VERIFY_CONC=1,RL_QWEN4_VERIFY_GROUPS=1 C=RL_QWEN4_VERIFY_CONC=1,RL_QWEN4_VERIFY_GROUPS=0
+```
+
+| Wall ms per pass | Series 1, 15:03 | Series 2, 15:26 |
+| --- | --- | --- |
+| A: serial encoder | 24.061 / 24.886 / 24.652 / 25.016 / 25.395 | 25.505 / 24.990 / 25.403 / 25.583 / 25.204 |
+| B: experts side by side | 24.039 / 23.922 / 24.002 / 24.332 / 24.820 | 24.120 / 23.960 / 24.192 / 24.079 / 24.415 |
+| C: concurrent encoder, a barrier after every dispatch | 24.614 / 24.459 / 26.041 / 26.507 / 26.291 | 26.690 / 26.707 / 26.704 / 26.517 / 24.770 |
+
+| Median of ten, ms | Wall | against A | GPU busy | against A |
+| --- | --- | --- | --- | --- |
+| A | 25.110 | | 24.398 | |
+| B | 24.099 | -1.011 | 23.127 | -1.270 |
+| C | 26.399 | +1.289 | 25.337 | +0.939 |
+
+By series B's median wall is 0.85 and 1.28 ms under A's, its GPU busy 1.11 and 1.49 ms. The GPU clamp check said
+`verdict: full` before and after both series, and a plain decode before them gave 78.2 and 75.6 tok/s. Every run wrote the
+ids of the plain decode. An earlier start at 14:44, right after the model checks, stopped before measuring anything: its
+plain decode was 69.8 tok/s and the script asks for 70.
+
+C says that the concurrent encoder with its barriers costs about 1.3 ms per pass by itself; the overlap gains about
+2.3 ms over C. C is also the least steady: three of its ten runs are under A's median and seven are 0.9 to 1.6 ms
+above it, for a reason not looked for.
+
+**Verdict.** The rule, written before the run: B at least 0.40 ms under A in wall time and 0.20 ms in GPU busy time, with
+every bit equal. D1 passes, and D2 (the switch on by default, judged on requests) can start. This is a time per pass of
+one request under the profiler, not a gain in tokens per second. The switch stays off here.
+
 ## Scope boundary
 
-- Implemented: nothing. No file of the runtime changed.
-- Tested without a model: nothing.
+- Implemented: `RL_QWEN4_VERIFY_CONC`, off by default, for the experts of a verify pass's rows. For llama.cpp's part:
+  nothing.
+- Tested without a model: concurrent passes against serial ones bit for bit, in float32 and half K/V, with a growing state,
+  and with two barriers removed to see the test fail.
+- Measured: the native pass with the switch off and on, on one Apple M4 Max 48 GiB, one model file and one request, on
+  2026-12-26. Bit-identity on the same file at three places, up to position 2545.
 - Measured: llama.cpp's passes with two of its Metal switches, on one Apple M4 Max 48 GiB, one model file and two
   requests, on 2026-12-26. Nothing is claimed for another Mac, model file or context length.
-- Not measured here: the native runtime's 6.9 ms and 5.46 ms are dev87's figures. Of the native server only the plain
-  step was run again.
+- Not measured: tokens per second with the switch on, any other request, two-row passes, another model file. The native
+  runtime's 6.9 ms and 5.46 ms are dev87's figures.
 - Not varied: `GGML_METAL_GRAPH_OPTIMIZE_DISABLE`, llama.cpp's reordering of the graph.
 - These are timings of one session, not a benchmark of llama.cpp: two of the settings are ones nobody would serve with.
 
@@ -82,3 +152,14 @@ CHANGELOG:
 
 - dev88: where llama.cpp's cheaper third draft token comes from, measured with its concurrent encoder and its fusion
   switched off, `docs/REDLITE_DEV88_VERIFY.md`.
+- dev88: `RL_QWEN4_VERIFY_CONC=1` (off) runs the experts of an MTP verify pass's rows side by side on a concurrent Metal
+  encoder: the same bits, a three-row pass 1.0 ms shorter (25.1 to 24.1 ms, medians of ten, Apple M4 Max 48 GiB, ISTA
+  IQ3_S, 2026-12-26), `docs/REDLITE_DEV88_VERIFY.md`.
+
+CLAUDE.md, in the command list:
+
+- `RL_QWEN4_VERIFY_CONC=1 / RL_QWEN4_VERIFY_GROUPS=0 ...   # dev88 opt-in: the experts of an MTP verify pass's rows side by side on a concurrent encoder, bit-identical (default 0) / with it, no dispatches side by side (the control; docs/REDLITE_DEV88_VERIFY.md)`
+
+docs/WHAT_DID_NOT_WORK.md, a row of the table:
+
+| dev88 | Qwen4 MTP verify pass on a concurrent encoder with a barrier after every dispatch (`RL_QWEN4_VERIFY_CONC=1 RL_QWEN4_VERIFY_GROUPS=0`, the control of the experts side by side) | M4 Max 48 GiB, ISTA IQ3_S, three-row passes, 2026-12-26: 26.40 ms against 25.11 on the serial encoder, medians of ten | the encoder type with its barriers costs about 1.3 ms per pass; it pays only where dispatches overlap (24.10 ms with the experts side by side) |
