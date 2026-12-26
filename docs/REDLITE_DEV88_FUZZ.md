@@ -32,7 +32,9 @@ JSON, half are changed as bytes. For every body, with an error buffer of 256 byt
   failed parse shows where leaks are detected;
 - accepted: the request is within the core's limits; the three prompt formats render, the spans cover the text without a
   gap, the marker never lies in a control span of the Qwen4 prompt, and a second parse renders the same three texts;
-- no case takes more than 10 s.
+- no case takes more than 10 s;
+- at least 20 % of the mutants of each parser are accepted, or the run fails (not checked below 100 iterations, where the
+  share is noise).
 
 `rl_utf8_complete_prefix`, `rl_stop_scan` and `rl_prefix_reuse` are compared with references written from the header's
 comments.
@@ -57,6 +59,10 @@ under both sanitizers without a report and without a violated invariant. **No de
 not changed.
 
 The default run of all stages takes 1.7 s under the sanitizers and 0.5 s plain on the same Mac.
+
+Leaks, same Mac and day, with macOS's own tool on a build without the sanitizers (`-O1 -g`), `leaks --atExit -- redlite-server-fuzz`:
+0 leaks for the default run and for `--iterations 20000 --seed 11`. The same command on a core that forgets one content
+part's type when the part is malformed (planted, not committed) reports 188 leaks, so the tool sees them here.
 
 What the default run reaches (`llvm-cov`, same day): every line of the two parsers, the three renderers and the key reader
 but the refusal of a tool call's argument string with more than a million values, the refusal of a conversation that
@@ -90,8 +96,8 @@ at most 6, so no body reaches them: removing one of them changes nothing the fuz
 
 - Implemented: the harness and its stages `key`, `parse` and `limits`. The stage that runs the whole server is H2.
 - Run without a model, under the sanitizers and plain, on one Apple M4 Max with 48 GiB. Linux was **not** run locally: the
-  Linux job of the hosted CI builds and runs the fuzz with leak detection, which macOS does not have. Until that job
-  has run, nothing here says that the core or the harness does not leak.
+  Linux job of the hosted CI builds and runs the fuzz with leak detection in the sanitizer, which macOS does not have. The
+  only leak check so far is the `leaks` run above, on 22,000 iterations.
 - Not looked at: HTTP, the streamed answer and the model's tool calls (H2), the model backends and the tokenizer, the Python
   launcher, many connections at once, timing beyond the 10 s of one case, failed allocations.
 - Each mutant differs from a seed by one change. A defect that needs two unrelated changes at once is only found by luck.
