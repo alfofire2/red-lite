@@ -851,6 +851,34 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(srv.proc.returncode, 0, out[-3000:])
         self.assertIn("shut down cleanly", out)
 
+    def test_without_a_key_a_request_of_a_web_page_is_refused(self):
+        srv = self.server()
+        for origin in ("https://evil.example", "null", "http://localhost.evil.example", "http://127.0.0.1.evil.example",
+                       "http://localhost@evil.example", "http://localhost:80@evil.example", "HTTPS://evil.example:8080",
+                       "http://[::1].evil.example", "http://"):
+            resp, data = self.post(srv, CHAT, "hi", headers={"Origin": origin, "Content-Type": "text/plain"})
+            self.assertEqual((resp.status, json.loads(data)["error"]["message"]),
+                             (403, "cross-origin request refused: start the server with --api-key-file to allow it"), origin)
+        evil = {"Origin": "https://evil.example"}
+        resp, data = self.post(srv, MESSAGES, "hi", headers=evil)
+        self.assertEqual((resp.status, json.loads(data)["type"], json.loads(data)["error"]["type"]), (403, "error", "permission_error"))
+        resp, _ = srv.request("POST", CHAT, raw=b"not JSON", headers=evil)
+        self.assertEqual(resp.status, 403)   # before the body is parsed
+        self.assertEqual(srv.request("GET", "/health", headers=evil)[0].status, 200)
+        log = self.log(srv)
+        self.assertIn(f"refused POST {CHAT} 403: cross-origin", log)
+        self.assertNotIn("finish=", log)
+
+    def test_other_origins_and_a_key_pass(self):
+        srv = self.server()
+        for origin in (None, "http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:8080", "HTTP://LOCALHOST:3000",
+                       "https://localhost", "app://obsidian.md", "vscode-webview://abc"):
+            self.assertEqual(self.post(srv, CHAT, "hi", headers={"Origin": origin} if origin else None)[0].status, 200, origin)
+        srv = self.server("--api-key-file", self.keyed())
+        evil = {"Origin": "https://evil.example"}
+        self.assertEqual(self.post(srv, CHAT, "hi", headers={**evil, "Authorization": "Bearer sk-test-key"})[0].status, 200)
+        self.assertEqual(self.post(srv, CHAT, "hi", headers=evil)[0].status, 401)
+
     def test_the_body_of_a_refused_request_is_waited_for_less_without_a_key(self):
         with mock.patch.dict(os.environ, {"REDLITE_FAKE_DEADLINES_MS": "1000,1000,500,4000"}):
             srv = self.server("--api-key-file", self.keyed())

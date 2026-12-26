@@ -1571,6 +1571,7 @@ static const char *status_text(int status) {
         case 200: return "OK";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
+        case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 408: return "Request Timeout";
@@ -1607,7 +1608,7 @@ static void send_json_error(int fd, int status, const char *message) {
 static void send_anthropic_error(int fd, int status, const char *message) {
     sb b = {0};
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
-    const char *type = status == 401 ? "authentication_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
+    const char *type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
                        status == 503 ? "overloaded_error" : status >= 500 ? "api_error" : "invalid_request_error";
     sb_printf(&b, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":", type);
     json_str(&b, message, strlen(message));
@@ -1639,6 +1640,25 @@ static int bearer_matches(const char *v, const char *e, const char *key) {
     volatile unsigned char diff = (unsigned char)(tlen != klen);
     for (size_t i = 0; i < klen; ++i) diff |= (unsigned char)(key[i] ^ (i < tlen ? t[i] : 0));
     return diff == 0;
+}
+
+/* dev88: 1 when the Origin value v[0..e) is a web page's that this Mac did not serve: "null", or http(s) with a host that is
+ * not exactly localhost, 127.0.0.1 or [::1]. Other schemes (app://, vscode-webview://) are installed software. */
+static int foreign_origin(const char *v, const char *e) {
+    static const char *const hosts[] = {"localhost", "127.0.0.1", "[::1]"};
+    while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    if (e - v == 4 && strncasecmp(v, "null", 4) == 0) return 1;
+    if (e - v >= 7 && strncasecmp(v, "http://", 7) == 0) v += 7;
+    else if (e - v >= 8 && strncasecmp(v, "https://", 8) == 0) v += 8;
+    else return 0;
+    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); ++i) {
+        const size_t n = strlen(hosts[i]);
+        if ((size_t)(e - v) < n || strncasecmp(v, hosts[i], n) != 0) continue;
+        const char *p = v + n;
+        if (p < e && *p == ':') for (p++; p < e && *p >= '0' && *p <= '9'; ++p) {}
+        if (p == e) return 0;   /* nothing but a port may follow: not localhost.evil.example, not localhost:80@evil.example */
+    }
+    return 1;
 }
 
 static int is_health(const http_request *req) {
@@ -1682,8 +1702,9 @@ static int drain_body(int fd, char *buf, size_t have, long long content_length, 
 }
 
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
- * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. The header
- * block has one deadline, a body must keep arriving (rl_server_config). A GET's body is not read. */
+ * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed; without
+ * api_key a web page's request (foreign_origin) is answered 403 there. The header block has one deadline, a body must
+ * keep arriving (rl_server_config). A GET's body is not read. */
 static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
                         char *msg, size_t msg_cap) {
     const char *api_key = cfg->api_key;
@@ -1721,7 +1742,7 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
 
     /* headers */
     long long content_length = -1;
-    int chunked = 0, bad_length = 0, expect = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0;
+    int chunked = 0, bad_length = 0, expect = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0, foreign = 0;
     for (char *h = line_end + 2; h < header_end;) {
         char *e = strstr(h, "\r\n");
         if (!e || e > header_end) break;
@@ -1742,6 +1763,8 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
                 chunked = 1;
             } else if (name_len == 6 && strncasecmp(h, "Expect", 6) == 0) {
                 expect = e - v >= 12 && strncasecmp(v, "100-continue", 12) == 0;
+            } else if (!api_key && name_len == 6 && strncasecmp(h, "Origin", 6) == 0) {
+                foreign |= foreign_origin(v, e);
             } else if (name_len == 17 && strncasecmp(h, "anthropic-version", 17) == 0) {
                 req->anthropic_version = 1;
             } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
@@ -1761,12 +1784,14 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
     }
     /* a client that waits for 100 Continue and has sent nothing sends no body after a refusal: nothing to drain */
     const int unsent = expect && len == header_len;
-    if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
-        /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
+    const int no_key = api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok);
+    if ((no_key || foreign) && !is_health(req)) {
+        /* drop a body that came with the headers or follows them (bounded), so the client reads the answer, not a reset */
         const int drained = chunked || bad_length || unsent ||
                             drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, cfg->drain_nokey_ms, stop);
         free(buf);
         if (!drained) return -1;
+        if (foreign) { set_error(msg, msg_cap, "cross-origin request refused: start the server with --api-key-file to allow it"); return 403; }
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }

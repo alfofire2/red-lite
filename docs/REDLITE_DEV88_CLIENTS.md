@@ -304,6 +304,14 @@ first fix found that the accepting thread could still be held. What changed:
   deadline is a 408, or the refusal itself after a drain. Before, only each single `recv` had a timeout: one byte per
   second held `/health` without end and SIGINT did not stop the process. The times are fields of `rl_server_config`; the
   fake shortens them with `REDLITE_FAKE_DEADLINES_MS`, the real servers have no option.
+- **Web pages (2026-12-26).** Without an API key a request that carries a web page's `Origin` is a 403,
+  `cross-origin request refused: start the server with --api-key-file to allow it`, before its body is parsed or
+  queued. A page's origin is `null`, or `http://` or `https://` with a host that is not exactly `localhost`,
+  `127.0.0.1` or `[::1]` (any port). The reason: a page open in a browser on the same Mac can post to a local server
+  without a key and without the user knowing, and hold the only worker or replace the conversation the server keeps.
+  Requests without `Origin` (SDKs, curl, agents) and origins with another scheme (`app://`, `vscode-webview://`:
+  installed software) pass, and so does `GET /health`. With a key file (`--api-key-file`) nothing is refused for its
+  origin: the key decides.
 - **GET.** No GET route reads a body: it is answered after the header block, whatever `Content-Length` it declares.
   Before a connection is closed, what has arrived and was not read is dropped without waiting, so that it does not reset
   the answer.
@@ -344,6 +352,9 @@ cat /tmp/tsan.report.*   # expected: only reports on g_stop / on_signal
 
 This does not make the server fit for an untrusted network.
 
+- The check of `Origin` stops web pages, not programs: without a key file, anything else that reaches the port can use
+  the server, and a program can send any `Origin` or none. No browser was run against it, only requests with the
+  headers a browser sends.
 - Eight slow connections occupy every reader until their deadlines, and any further one waits 1 s and is turned away,
   `/health` included. No key is needed for that: the headers are what names the key.
 - Ctrl-C waits for a thread blocked in a write to a client that stopped reading, up to the 30 s write timeout (29.1 s
