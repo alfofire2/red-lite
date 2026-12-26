@@ -747,6 +747,89 @@ static void stage_parse(unsigned long iterations) {
     stage_line("parse", 2u * iterations, accepted[0] + accepted[1]);
 }
 
+/* ------------------------------------------------------------------ stage limits */
+
+#define FZ_JSON_MAX_DEPTH 64u         /* RL_JSON_MAX_DEPTH of redlite_native_server.c */
+#define FZ_JSON_MAX_VALUES 1000000u   /* RL_JSON_MAX_VALUES of redlite_native_server.c */
+#define FZ_USER "{\"role\":\"user\",\"content\":\"x\"}"
+
+static void fz_repeat(fz_buf *b, const char *s, size_t times) { while (times--) fz_puts(b, s); }
+
+static unsigned long limit_cases, limit_accepted;
+
+static void limit_case(const char *what, int anthropic, const fz_buf *b, int expect) {
+    case_begin("limits", limit_cases++, b->data, b->len);
+    const int got = parse_case(anthropic, b->data, b->len, 256u);
+    if (got != expect) fz_fail("%s, %s body: %s", what, anthropic ? "Anthropic" : "OpenAI", got ? "accepted" : "rejected");
+    limit_accepted += (unsigned long)got;
+    case_end();
+}
+
+/* One body per parser at the limit (over 0) and one past it (over 1). */
+static void stage_limits(void) {
+    fz_buf b = {0};
+    limit_cases = limit_accepted = 0;
+    for (int a = 0; a < 2; ++a) {
+        for (unsigned over = 0; over < 2u; ++over) {
+            b.len = 0;
+            fz_puts(&b, "{\"messages\":[" FZ_USER);
+            fz_repeat(&b, "," FZ_USER, RL_SERVER_MAX_MESSAGES - 1u + over);
+            fz_puts(&b, "]}");
+            limit_case("RL_SERVER_MAX_MESSAGES", a, &b, !over);
+
+            b.len = 0;
+            fz_puts(&b, a ? "{\"messages\":[" FZ_USER "],\"stop_sequences\":[\"s\"" : "{\"messages\":[" FZ_USER "],\"stop\":[\"s\"");
+            fz_repeat(&b, ",\"s\"", RL_SERVER_MAX_STOP - 1u + over);
+            fz_puts(&b, "]}");
+            limit_case("RL_SERVER_MAX_STOP", a, &b, !over);
+
+            b.len = 0;
+            fz_puts(&b, a ? "{\"messages\":[" FZ_USER "],\"stop_sequences\":[\"" : "{\"messages\":[" FZ_USER "],\"stop\":[\"");
+            fz_repeat(&b, "s", RL_SERVER_MAX_STOP_BYTES + over);
+            fz_puts(&b, "\"]}");
+            limit_case("RL_SERVER_MAX_STOP_BYTES", a, &b, !over);
+
+            b.len = 0;
+            fz_puts(&b, a ? "{\"messages\":[" FZ_USER ",{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"c\"}"
+                          : "{\"messages\":[" FZ_USER ",{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"function\":{\"name\":\"f\"}}");
+            fz_repeat(&b, a ? ",{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"f\",\"input\":{\"k\":1}}" : ",{\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}",
+                      RL_SERVER_MAX_TOOL_CALLS - (a ? 0u : 1u) + over);
+            fz_puts(&b, "]}," FZ_USER "]}");
+            limit_case("RL_SERVER_MAX_TOOL_CALLS", a, &b, !over);
+
+            /* the body's own object is level 1: 63 arrays inside it are the last accepted depth. A member the parser skips,
+             * then one of a tool's schema, which it keeps and renders */
+            b.len = 0;
+            fz_puts(&b, "{\"x\":");
+            fz_repeat(&b, "[", FZ_JSON_MAX_DEPTH - 1u + over);
+            fz_repeat(&b, "]", FZ_JSON_MAX_DEPTH - 1u + over);
+            fz_puts(&b, ",\"messages\":[" FZ_USER "]}");
+            limit_case("RL_JSON_MAX_DEPTH", a, &b, !over);
+
+            const unsigned around = a ? 4u : 5u;   /* {tools:[{input_schema:{ and {tools:[{function:{parameters:{ */
+            b.len = 0;
+            fz_puts(&b, a ? "{\"tools\":[{\"name\":\"f\",\"input_schema\":{\"x\":" : "{\"tools\":[{\"function\":{\"name\":\"f\",\"parameters\":{\"x\":");
+            fz_repeat(&b, "[", FZ_JSON_MAX_DEPTH - around + over);
+            fz_repeat(&b, "]", FZ_JSON_MAX_DEPTH - around + over);
+            fz_puts(&b, a ? "}}],\"messages\":[" FZ_USER "]}" : "}}}],\"messages\":[" FZ_USER "]}");
+            limit_case("RL_JSON_MAX_DEPTH in a tool", a, &b, !over);
+
+            b.len = 0;   /* the body, "pad", "messages", the message, its two strings: 6 values beside the numbers */
+            fz_puts(&b, "{\"pad\":[0");
+            fz_repeat(&b, ",0", FZ_JSON_MAX_VALUES - 6u - 1u + over);
+            fz_puts(&b, "],\"messages\":[" FZ_USER "]}");
+            limit_case("RL_JSON_MAX_VALUES", a, &b, !over);
+        }
+        b.len = 0;
+        fz_puts(&b, "{\"messages\":[{\"role\":\"user\",\"content\":\"");
+        while (b.len < (4u << 20)) fz_puts(&b, "\\u00e8\\n\\ud83d\\ude00\\\"\\ud800\\\\\\u0000\\t");
+        fz_puts(&b, "\"}]}");
+        limit_case("4 MiB of escapes", a, &b, 1);
+    }
+    fz_free(&b);
+    stage_line("limits", limit_cases, limit_accepted);
+}
+
 /* ------------------------------------------------------------------ regression inputs, run first in every run */
 
 enum { FZ_KEY, FZ_JSON, FZ_UTF8 };
@@ -827,7 +910,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--help") == 0) { fputs(FZ_USAGE, stdout); return 0; }
         if (strcmp(argv[i], "--iterations") == 0 && number_arg(v, 10, &iterations)) continue;
         if (strcmp(argv[i], "--seed") == 0 && number_arg(v, 0, &fz_seed)) continue;
-        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0)) { stage = v; continue; }
+        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0 || strcmp(v, "limits") == 0)) { stage = v; continue; }
         if (strcmp(argv[i], "--replay") == 0 && v) { replay_path = v; continue; }
         fputs(FZ_USAGE, stderr);
         return 2;
@@ -845,6 +928,7 @@ int main(int argc, char **argv) {
     else {
         if (!stage || strcmp(stage, "key") == 0) stage_key((unsigned long)(iterations / 10u));
         if (!stage || strcmp(stage, "parse") == 0) stage_parse((unsigned long)iterations);
+        if (!stage || strcmp(stage, "limits") == 0) stage_limits();
     }
     alarm(0);
     if (!rc) printf("server fuzz: OK (seed 0x%" PRIx64 ", %" PRIu64 " iterations)\n", fz_seed, iterations);
