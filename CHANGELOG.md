@@ -106,6 +106,18 @@ published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.m
   hosted CI pass.
 - **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
   that were skipped run, the macOS job packages the release on `main`.
+- **The hosted macOS job may take 90 minutes (60 before):** it takes 50 to 58 on GitHub's runner, and three runs of
+  two pull requests without native changes were cancelled at the limit on 2026-12-26
+  (`docs/WHAT_DID_NOT_WORK.md`). The job was not made shorter.
+- **`scripts/dev/local_ci.sh` stamps every line of its logs with the time,** and the hosted macOS job prints the
+  silences of 5 s or more in the logs of `make native` and `make sanitize`: where that job's time goes.
+- **`redlite-qwen4-metal-test` writes its lines as they come, in a pipe too:** its output was buffered, so the hosted
+  job showed each of its eight suites (281 to 333 s) as one silence before "Metal block choice test", a check that
+  takes 0.1 s of a suite's 16 s on the M4 Max (`docs/WHAT_DID_NOT_WORK.md`). No check changed.
+- **On a pull request the hosted macOS job runs the Qwen4 Metal test once, not three times**
+  (`REDLITE_QWEN4_METAL_RUNS=default`, read by `scripts/build_qwen4_metal.sh`): a suite takes about five minutes on
+  GitHub's GPU and `make native` ran six. The runs on the other kernels and with a state that grows in steps of 8
+  are still done by a push to `main` and by every local build, `scripts/dev/local_ci.sh` included.
 - **`main`'s macOS job was red at 1fc2525:** two tests waited 30 s for a fake server that Python's `HTTPServer` binds
   slowly on GitHub's macOS runner (it looks up the name of its address). The tests' fake servers bind without the
   lookup (`tests/quick_http.py`): `make test` on that runner went from 411 s to 188 s and passes.
@@ -161,6 +173,17 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   marked as dated observations of a machine that is no longer available.
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
   or an M4 Pro speed it knows about loses its mark.
+
+**A check of the GPU before a measurement (dev88).** `scripts/dev/gpu_clamp.sh` runs a fixed GPU job for ten seconds
+and reads what macOS's controllers did during it (the GPU's performance states, the state its boost controller asked
+for, the states the thermal manager imposed, the peak-power target, the fans, the kernel's thermal power budget):
+exit 0 when the GPU ran at what was asked, 1 when it ran more than one state below it. `scripts/dev/bench_m4.sh` and
+`scripts/dev/xhard_run.sh` run it first and stop on a held-back GPU (`REDLITE_ANY_GPU=1` measures anyway);
+`xhard_run.sh` also writes its verdict before and after a run. Written after a day of timings on a GPU the thermal
+manager held at a third of its speed with the fans at 0 rpm (M4 Max, 2026-12-25, `docs/WHAT_DID_NOT_WORK.md`).
+Both verdicts were seen on that Mac on 2026-12-26: held back at 08:30 (16.34 ms per job, mean state P6.7 against
+P10 asked, fans at 0 rpm) and full at 10:15, thirteen minutes after a restart (11.59 ms per job, state P15, the
+fans asked to turn).
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
