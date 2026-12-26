@@ -91,7 +91,8 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | C0 | Probe: what a Metal buffer costs; the memory runner in the repository | GPU | M | | `dev88/state-growth` | merged, pull request 116 |
 | C1 | Four small memory fixes in the Qwen4 Metal state | GPU | H | C0 | same | merged, pull request 116 |
 | C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (opt-in, `RL_QWEN4_GROW`, off by default) |
-| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | not started: waits for the decision on the growing state's default, which waits for speed pairs on a GPU that is not held back |
+| C2b | The growing state on by default (decided on 2026-12-26, after speed pairs on a healthy GPU) | GPU | M | C2 | `dev88/context-default` | in work |
+| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | in work, after C2b |
 | D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
 | D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
 | D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
