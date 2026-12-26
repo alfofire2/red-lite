@@ -1,4 +1,5 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import contextlib
 import errno
 import fcntl
 import http.server
@@ -314,6 +315,10 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("time limit", worker.format_report({**base, "ok": False, "exit": 124, "stopped": "timeout"}))
         self.assertIn("--session s1", worker.format_report({**base, "session": "s1"}))
         self.assertTrue(worker.format_report({"ok": False, "error": "no server"}).startswith("DELEGATE FAILED: no server"))
+
+    def test_the_help_lists_the_exit_codes_of_an_interruption(self):
+        from redlite.cli import DELEGATE_EPILOG
+        self.assertIn("129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM)", DELEGATE_EPILOG)
 
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
@@ -1000,39 +1005,102 @@ time.sleep(1000)
             return True
         return False
 
-    def test_ctrl_c_and_sigterm_stop_pi(self):
-        port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
-        for sig, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
-            with self.subTest(sig=sig), tempfile.TemporaryDirectory() as d:
-                bin_dir, work = Path(d) / "bin", Path(d) / "work"
-                bin_dir.mkdir(), work.mkdir()
-                (bin_dir / "pi").write_text(self.FAKE_PI_THAT_HANGS)
-                (bin_dir / "pi").chmod(0o755)
-                pids: list[int] = []
-                # a test run started with `&` hands down an ignored SIGINT, and Python then never raises KeyboardInterrupt
-                proc = subprocess.Popen(
-                    [sys.executable, "-m", "redlite.cli", "delegate", "--no-start", "--context", "4096", "--port",
-                     str(port), "--cwd", str(work), "x"],
-                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                         "PYTHONPATH": str(Path(worker.__file__).resolve().parents[1]),
-                         "REDLITE_STATE_DIR": str(Path(d) / "state")})
-                try:
-                    pids = [int(p) for p in self.wait_for(
-                        lambda: (work / "pids").is_file() and (work / "pids").read_text().split(), 60, "pi did not start")]
-                    proc.send_signal(sig)
-                    self.assertEqual(proc.wait(60), code)
-                    for pid in pids:
-                        self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
-                finally:   # a run that fails must not leave them either
-                    for pid in (proc.pid, *pids):
-                        try:
-                            if pid != proc.pid or proc.poll() is None:
-                                os.kill(pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    proc.wait()
+    @contextlib.contextmanager
+    def running_delegate(self, pi: str, server: str | None = None, hangup=signal.SIG_DFL):
+        """`redlite delegate` in a process of its own with this fake pi, once it (or `server`, the program it starts as
+        its server) has written `pids`. Yields the process, the pids and the working directory; leaves nothing behind."""
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(pi)
+            (bin_dir / "pi").chmod(0o755)
+            code = "import sys\nfrom redlite import cli, worker\n"
+            if server is None:
+                port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
+            else:
+                (Path(d) / "server.py").write_text(server)
+                code += f"worker.server_command = lambda *a: [sys.executable, {str(Path(d) / 'server.py')!r}]\n"
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port = s.getsockname()[1]
+
+            def signals():   # a test run started with `&` or nohup hands down ignored ones
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                signal.signal(signal.SIGHUP, hangup)
+
+            pids: list[int] = []
+            proc = subprocess.Popen(
+                [sys.executable, "-c", code + "sys.exit(cli.main(sys.argv[1:]))", "delegate", "--context", "4096",
+                 "--port", str(port), "--cwd", str(work), "x"],
+                preexec_fn=signals, cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": d,
+                     "PYTHONPATH": str(Path(worker.__file__).resolve().parents[1]),
+                     "REDLITE_STATE_DIR": str(Path(d) / "state")})
+            try:
+                pids = [int(p) for p in self.wait_for(
+                    lambda: (work / "pids").is_file() and (work / "pids").read_text().split(), 60, "nothing started")]
+                yield proc, pids, work
+            finally:   # a run that fails must not leave them either
+                for pid in (proc.pid, *pids):
+                    try:
+                        if pid != proc.pid or proc.poll() is None:
+                            os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()
+
+    STOPS = ((signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129))
+
+    def test_ctrl_c_sigterm_and_a_hangup_stop_pi(self):
+        for sig, code in self.STOPS:
+            with self.subTest(sig=sig), self.running_delegate(self.FAKE_PI_THAT_HANGS) as (proc, pids, _):
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                for pid in pids:
+                    self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
+
+    def test_ctrl_c_sigterm_and_a_hangup_stop_a_server_still_loading(self):
+        for sig, code in self.STOPS:   # the same program, now as the server: it never answers /health
+            with self.subTest(sig=sig), self.running_delegate(FAKE_PI, self.FAKE_PI_THAT_HANGS.replace(
+                    ", start_new_session=True", "")) as (proc, pids, _):
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                for pid in pids:
+                    self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
+
+    def test_a_further_signal_does_not_cut_the_clean_up_short(self):
+        slow = self.FAKE_PI_THAT_HANGS.replace("import os,", "import os, signal,").replace("child =", """
+def leave(*_):
+    open("leaving", "w").close()
+    time.sleep(1.5)
+    os._exit(0)
+signal.signal(signal.SIGTERM, leave)
+child =""")
+        for sig, code in self.STOPS:
+            with self.subTest(sig=sig), self.running_delegate(slow) as (proc, pids, work):
+                proc.send_signal(sig)
+                self.wait_for((work / "leaving").is_file, 30, "pi was not stopped")
+                for again, _ in self.STOPS:
+                    proc.send_signal(again)
+                    time.sleep(0.1)
+                self.assertEqual(proc.wait(60), code)
+                self.assertTrue(self.gone(pids[0]), "delegate did not wait for pi")
+
+    def test_a_hangup_ignored_at_the_start_stays_ignored(self):
+        waits = """#!/usr/bin/env python3
+import os, time
+with open("pids.new", "w") as f:
+    f.write(str(os.getpid()))
+os.rename("pids.new", "pids")
+while not os.path.exists("go"):
+    time.sleep(0.05)
+""" + FAKE_PI.split("\n", 1)[1]
+        with self.running_delegate(waits, hangup=signal.SIG_IGN) as (proc, _, work):   # as nohup starts it
+            proc.send_signal(signal.SIGHUP)
+            time.sleep(0.3)
+            self.assertIsNone(proc.poll())
+            (work / "go").touch()
+            self.assertEqual(proc.wait(60), 0)
 
 
 if __name__ == "__main__":

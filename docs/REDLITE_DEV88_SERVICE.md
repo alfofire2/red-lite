@@ -262,12 +262,13 @@ on that file, and 18432 MiB hold all of its experts. The default without `--nati
 before, the engine stayed. One that arrives while the engine is being started is sent to it as soon as it exists. A
 `delegate` that is interrupted stops pi and the commands pi runs. A server that `delegate`
 started is stopped when it does not answer in 600 s, or when `delegate` is interrupted while it loads: SIGTERM, 30 s,
-SIGKILL. One that answered is left running, as before.
+SIGKILL. A further signal does not cut that short. One that answered is left running, as before.
 
 | `redlite delegate` ends with | When |
 | --- | --- |
 | 130 | Ctrl-C |
 | 143 | SIGTERM |
+| 129 | SIGHUP: a closed terminal, a dropped ssh session (under `nohup` the run goes on) |
 | 1 | also when another server is on the port (`DELEGATE FAILED`) |
 
 The other exit codes are unchanged.

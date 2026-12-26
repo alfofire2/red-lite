@@ -120,8 +120,9 @@ running. pi runs with a provider written to a temporary directory, without exten
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
 reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
 exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
-leaves the files the model changed in place. 130 after Ctrl-C and 143 after SIGTERM: no report; pi, the commands it
-runs and a server that was still loading for this call were stopped (dev88).
+leaves the files the model changed in place. 130 after Ctrl-C, 143 after SIGTERM and 129 after SIGHUP (a closed
+terminal, a dropped ssh session): no report; pi, the commands it runs and a server that was still loading for this call
+were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
 
 **The report** is short and written for the planner that reads it:
 

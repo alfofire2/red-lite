@@ -937,7 +937,8 @@ exit codes:
   126  DELEGATE STOPPED: a tool call hung after its command was killed
   123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
   1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port), or the server refused the request
-  130, 143  interrupted (Ctrl-C, SIGTERM): pi and the commands it runs were stopped
+  129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM): pi, the commands it runs and a server still loading
+                 for this call were stopped (SIGHUP: a closed terminal or a dropped ssh; under nohup the run goes on)
   other  pi's own exit code (DELEGATE FAILED: pi exit N)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
 
@@ -975,16 +976,25 @@ def cmd_delegate(args) -> int:
             print(f"[redlite] note: the login service serves port {args.port} and overrides {', '.join(given)} "
                   f"(context {kw['context']}; redlite service install changes its server)", file=sys.stderr)
 
-    def terminated(*_):
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second one must not cut the clean-up short
-        sys.exit(143)
+    previous = {}
 
-    previous = signal.signal(signal.SIGTERM, terminated)   # dev88: as Ctrl-C does, it stops pi and a server still loading
+    def interrupted(sig, _):
+        for s in previous:
+            signal.signal(s, signal.SIG_IGN)   # a further one must not cut the clean-up short
+        if sig == signal.SIGINT:
+            raise KeyboardInterrupt
+        sys.exit(128 + sig)
+
+    # dev88: SIGTERM and a closed terminal (SIGHUP) stop pi and a server still loading, as Ctrl-C does
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN:   # nohup, `&`: ignored stays ignored
+            previous[s] = signal.signal(s, interrupted)
     try:
         report = (worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review
                   else worker.delegate(task, cwd, **kw))
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for s, handler in previous.items():
+            signal.signal(s, handler)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)
 
