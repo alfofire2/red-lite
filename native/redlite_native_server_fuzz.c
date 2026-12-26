@@ -629,6 +629,49 @@ static void parse_seeds(void) {
     }
 }
 
+static void parse_texts(int anthropic, const uint8_t *p, size_t n, char *text[3]) {   /* the three texts of an accepted body */
+    rl_chat_request r;
+    char error[256];
+    if (!(anthropic ? rl_messages_request_parse : rl_chat_request_parse)((const char *)p, n, &r, error, sizeof(error))) fz_fail("P7: rejected the second time");
+    render_all(&r, text);
+    rl_chat_request_free(&r);
+}
+
+/* After a seed's last '}': a byte that is no white space of JSON is refused, white space changes nothing. */
+static void trailing_seeds(void) {
+    static const struct { const char *s; int ok; } after[] = {
+        {"x", 0}, {"{", 0}, {"]", 0}, {"0", 0}, {"\"", 0}, {"{}", 0}, {" ", 1}, {"\n", 1}, {"\r", 1}, {"\t", 1}, {" \r\n\t", 1},
+    };
+    fz_buf b = {0};
+    unsigned long index = 0;
+    for (int a = 0; a < 2; ++a) {
+        const char *api = a ? "Anthropic" : "OpenAI";
+        for (size_t i = 0; i < fz_seed_count(a); ++i) {
+            const char *s = fz_seed_body(a, i);
+            char *alone[3], *with[3];
+            case_begin("parse", index, s, strlen(s));
+            parse_texts(a, fz_input, fz_input_len, alone);
+            for (size_t k = 0; k < sizeof(after) / sizeof(after[0]); ++k) {
+                b.len = 0;
+                fz_puts(&b, s); fz_puts(&b, after[k].s);
+                case_begin("parse", index++, b.data, b.len);
+                if (parse_case(a, b.data, b.len, 256u) != after[k].ok)
+                    fz_fail("%s seed %zu with %s after its end was %s", api, i, after[k].ok ? "white space" : after[k].s, after[k].ok ? "rejected" : "accepted");
+                if (after[k].ok) {
+                    parse_texts(a, b.data, b.len, with);
+                    for (int f = 0; f < 3; ++f) {
+                        if (strcmp(alone[f], with[f]) != 0) fz_fail("%s seed %zu: white space after its end changes the prompt of format %d", api, i, f);
+                        free(with[f]);
+                    }
+                }
+                case_end();
+            }
+            for (int f = 0; f < 3; ++f) free(alone[f]);
+        }
+    }
+    fz_free(&b);
+}
+
 /* ---- the text scanners. A case is a string of bytes: 16 choose lengths and places, the rest is the text. */
 
 /* rl_utf8_complete_prefix by its contract: all of s but a sequence at the end that more bytes could complete */
@@ -723,6 +766,7 @@ static void stage_parse(unsigned long iterations) {
     unsigned long accepted[2] = {0, 0};
     fz_reseed();
     parse_seeds();
+    trailing_seeds();
     canary_seeds();
     for (unsigned long i = 0; i < iterations; ++i) {
         for (int a = 0; a < 2; ++a) {
