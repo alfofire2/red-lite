@@ -117,7 +117,7 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | G6 | SECURITY.md, CONTRIBUTING.md, a hardware report template | CPU | M | | `dev88/community-files` | draft pull request 111, for the owner |
 | H1 | A fuzz of the server core: the harness, the key, parse and limits stages | CPU | M | | `dev88/server-fuzz` | merged, pull request 124 |
 | H2 | The live stage: mutated requests against the whole server | CPU | H | H1 | same | merged, pull request 124 |
-| R1 | A review of everything merged since 0.11.0, and the fixes of fourteen of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request NNN (Q0 goes with C3) |
+| R1 | A review of everything merged since 0.11.0, and the fixes of fourteen of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request 125 (Q0 goes with C3) |
 
 Order. First wave, in parallel, one implementer per branch: A1 to A8; B3 and B4; C0 to C2; E0 to E3; F1 to F4; G1
 and G2; D0 and D4 when the machine is quiet. Second wave, after the first is merged: B1, then B2; C3; D1 to D3 only
