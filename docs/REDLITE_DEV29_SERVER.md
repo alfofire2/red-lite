@@ -52,8 +52,8 @@ running one; more get `503 server busy`. A queued client that closed its connect
 skipped. On SIGINT the running generation stops through its sink as before and waiting
 requests get `503 server is shutting down`.
 
-Since dev88 (2026-12-26) the running request gets the same 503, or an `error` event when its stream has started, and no
-longer a cut answer labelled `stop` (`docs/REDLITE_DEV88_CLIENTS.md`, A7).
+Since dev88 (2026-12-26) the running request gets the same 503, or an `error` event when its stream has started, and
+no longer a cut answer labelled `stop` (`docs/REDLITE_DEV88_CLIENTS.md`, A7).
 
 ## Tests
 

@@ -168,10 +168,10 @@ for the next one. The default, 0, never does. `redlite-server` (Qwen3) refuses t
 **While the model is out.** The process, its port and the tokenizer stay. `GET /health` answers at once with
 `"status":"ok"` and `"loaded":false`; `/v1/models` and token counting answer too, and none of them loads the
 model. A chat request loads it first and waits; a streaming client gets the usual pings meanwhile. If the load fails, that request gets
-HTTP 500 `the model could not be loaded (the reason is in the server's log)` and the next one tries again. The log line
-is `model load failed: WHY`; WHY can hold the path of a file, so it does not go to the client. A model file or table
-whose size or date changed since the start is refused that way: restart the server. An interrupt during a load waits
-for the load to end.
+HTTP 500 `the model could not be loaded (the reason is in the server's log)` and the next one tries again. The log
+line is `model load failed: WHY`; WHY can hold the path of a file, so it does not go to the client. A model file or
+table whose size or date changed since the start is refused that way: restart the server. An interrupt during a load
+waits for the load to end.
 
 **What is written to disk.** With `--state-dir`, at each unload: the state of the whole conversation, and the state at
 the end of the last prompt, 50.7 KiB per token each with `--mtp`; a file that exists is not written again. When the two
