@@ -2435,6 +2435,11 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     s.result = &result;
     const int ok = backend->generate(backend->ctx, &req, sink_emit, &s, &result, &status, error, sizeof(error));
 
+    /* dev88: the server's own stop flag cut the answer (stopped is not set after a stop sequence matched): an error, not a
+     * finished answer. What was held back and a half-written tool call are not sent */
+    const int cut = ok && s.stopped && !s.client_gone;
+    if (cut) { s.pending.len = 0; s.capturing = 0; }
+
     /* flush a held-back tail: a partial stop-sequence prefix, or incomplete UTF-8 (escaped as U+FFFD); dev86: in a
      * thinking section that never closed, the reasoning (trailing whitespace dropped) */
     if (ok && s.pending.len && !s.client_gone && !s.stop_matched) {
@@ -2482,6 +2487,9 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         }
     } else if (s.client_gone) {
         fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens\n", request_no, result.completion_tokens);
+    } else if (cut) {   /* the words a queued request gets */
+        if (s.headers_sent) sse_error(&s, 503, "server is shutting down");
+        else send_api_error(fd, 503, "server is shutting down", s.anthropic);
     } else if (s.anthropic) {
         if (s.stream) a_stream_end(&s, calls, call_count, a_reason, &result);
         else a_response(fd, &s, backend->model_id, calls, call_count, a_reason, &result);

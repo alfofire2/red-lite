@@ -607,6 +607,71 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: live")
         self.assertEqual(self.log(srv).count("client closed the connection while queued"), 2)
 
+    # what marks a finished answer on either API; content chunks carry "finish_reason":null
+    NORMAL_END = ('"finish_reason":"', "[DONE]", "end_turn", "message_delta", "message_stop")
+
+    def interrupted(self, args, path, content, **extra) -> tuple[str, str]:
+        """The raw answer to a request during which the server got SIGINT, and the log."""
+        srv = self.server(*args)
+        sock = self.open(srv, path, content, **extra)
+        time.sleep(0.6)
+        log = self.log(srv)
+        self.assertEqual(srv.proc.returncode, 0, log)
+        text = self.answer(sock).decode()
+        for word in self.NORMAL_END:
+            self.assertNotIn(word, text)
+        self.assertRegex(log, r"request \d+: prompt=.* \(shutdown\)")
+        self.assertIn("shut down cleanly", log)
+        return text, log
+
+    def assert_shutdown_status(self, text, path):
+        head, body = text.split("\r\n\r\n", 1)
+        self.assertTrue(head.startswith("HTTP/1.1 503 "), text)
+        error = json.loads(body)["error"]
+        self.assertEqual((error["message"], error["type"]),
+                         ("server is shutting down", "server_error" if path == CHAT else "overloaded_error"))
+
+    def assert_shutdown_event(self, text, path):
+        head, body = text.split("\r\n\r\n", 1)
+        self.assertTrue(head.startswith("HTTP/1.1 200 "), text)
+        last = parse_sse(body.replace(PINGS[CHAT], "").encode())[0][-1] if path == CHAT else parse_events(body.encode())[-1][1]
+        self.assertEqual((last["error"]["message"], last["error"]["type"]),
+                         ("server is shutting down", "server_error" if path == CHAT else "overloaded_error"))
+
+    def test_an_answer_cut_by_a_shutdown_is_an_error(self):
+        slow = ("--token-delay-ms", "50")
+        for path in (CHAT, MESSAGES):
+            with self.subTest(path=path, stream=False):
+                self.assert_shutdown_status(self.interrupted(slow, path, "0123456789" * 30)[0], path)
+            with self.subTest(path=path, stream=True):
+                text, _ = self.interrupted(slow, path, "0123456789" * 30, stream=True)
+                self.assert_shutdown_event(text, path)
+                self.assertIn("Ech", text)   # what was streamed before the cut stays
+
+    def test_a_shutdown_while_the_prompt_is_read_is_an_error(self):
+        reads = ("--prefill-ms", "5000")
+        for path in (CHAT, MESSAGES):
+            for stream in (False, True):   # nothing was sent yet, so a stream gets the status too
+                with self.subTest(path=path, stream=stream):
+                    self.assert_shutdown_status(self.interrupted(reads, path, "hi", stream=stream)[0], path)
+            with self.subTest(path=path, pinged=True):
+                self.assert_shutdown_event(self.interrupted((*reads, "--ping-ms", "100"), path, "hi", stream=True)[0], path)
+
+    def test_a_shutdown_sends_neither_half_a_tool_call_nor_held_back_text(self):
+        call = '__emit__:Sure.\n<tool_call>\n{"name": "get_weather", "arguments": {"city": "' + "x" * 300
+        for path, tool in ((CHAT, WEATHER_OAI), (MESSAGES, WEATHER)):
+            with self.subTest(path=path, what="tool call"):
+                text, log = self.interrupted(("--token-delay-ms", "20"), path, call, tools=[tool], stream=True)
+                self.assert_shutdown_event(text, path)
+                self.assertIn('"Sur"', text)
+                for word in ("tool_call", "get_weather", "xxx"):
+                    self.assertNotIn(word, text)
+                self.assertNotIn("unparsed tool call", log)
+            with self.subTest(path=path, what="held back"):   # all of it may still begin the stop sequence
+                stops = {"stop" if path == CHAT else "stop_sequences": ["Echo: " + "x" * 200]}
+                text, _ = self.interrupted(("--token-delay-ms", "50"), path, "x" * 199, stream=True, **stops)
+                self.assert_shutdown_status(text, path)
+
     def test_a_client_that_stops_reading_is_dropped(self):
         srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read

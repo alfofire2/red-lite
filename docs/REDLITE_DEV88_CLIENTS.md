@@ -234,7 +234,15 @@ The Qwen4 server used to read a prompt to its end for a client that had left, an
 nothing (the state held the whole prompt, and reuse needs a longer one). It now stops at the next chunk boundary (2048
 tokens by default) and keeps the ids read so far as its history. The same request, or any longer one that starts with
 those ids, goes on from there, cutting its chunks as the cold run would, and with `--state-dir` the checkpoints are still
-stored. No mark is taken at a stop. Ctrl-C during a prefill stops at the same place; the answer is then empty.
+stored. No mark is taken at a stop. Ctrl-C during a prefill stops at the same place; the answer is then the
+error below (2026-12-26; before, an empty answer that looked finished).
+
+**A stop of the server (2026-12-26).** An answer cut by Ctrl-C or SIGTERM is an error, on both APIs and both servers,
+so that a client does not take half an answer for a whole one. When nothing was sent yet it is a 503,
+`server is shutting down`, as for a request still in the queue. On an open stream it is an `error` event with the same
+words, and no finish chunk, `[DONE]`, `message_delta` or `message_stop` follows. What was streamed before stays; text
+held back and a half-written tool call are not sent. The log line of the request ends in `(shutdown)`, as before. An
+answer that a stop sequence had already ended keeps its normal end.
 
 Not covered:
 
