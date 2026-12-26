@@ -387,32 +387,51 @@ two); with the budget below in place it was run again with `--mtp`, also `YES`.
 
 An allocation succeeds and the GPU fails later, so a grow asks for memory against a budget first:
 `MIN(recommendedMaxWorkingSetSize, 0.70 * physicalMemory)`, 33.6 GiB on this Mac, where Metal alone says 37.4. A grow is refused when
-the device's `currentAllocatedSize` plus the bytes of the new buffers is above it. The new buffers count whole, without taking
-off the old ones they replace, because the probe above says old buffers are given back late. The allocation at open has no
-budget. `RL_QWEN4_GROW_BUDGET_MIB=N` replaces it. The refusal is tested without a model, with a budget of 1 MiB
-(`grow_fail_check`): position and capacity stay, the session goes on, the next grow completes.
+the sum of these is above it:
 
-At the default context, full (tag `full`, 128,421 tokens, `--mtp`, one run): not refused, one grow, `25.9 of 33.6 GiB of GPU memory
-allocated`, a lifetime maximum of 26.210 GiB (26.395 and 26.468 with the seven grows of C2), the three passphrases found.
+- the device's `currentAllocatedSize`, which still holds the old buffers;
+- the bytes the state gets longer by, over all its buffers;
+- twice the longest buffer that is replaced, for the moment old and new exist together: the one being copied, and the one before
+  it, which is given back late (the probe above). That is 0.44 GiB for the last grow to 131072 positions in float32, where 0.19 to
+  0.33 GiB were measured ("Memory"), and it follows the size of the state.
 
-**The budget is stricter than planned for a context above the default that fills step by step.** The plan expected it to let
-131072 and 196608 positions fill up. That is true for one large prompt, not for a conversation that grows by a step at a time:
-there the old state and the whole new one are counted together. A walk on the real model (two chunks of 2048 tokens, then a
-reserve every 16384 positions, `--cache-mib 18432`; a small C program outside the repository, 2026-12-26):
+The allocation at open has no budget. `RL_QWEN4_GROW_BUDGET_MIB=N` replaces it (a fraction is allowed). The refusal is tested without a
+model (`grow_fail_check`): with a budget of 1 MiB, and with one that is just enough for the next step, where a byte less refuses that
+step and the longer grow is refused too. Position and capacity stay, the session goes on, the next grow completes.
+`allocated_bytes` of `rl_qwen4_metal_stats` is the number the sum starts from.
 
-| Context | K/V | Goes up to | Refused at | Allocated before the refusal |
+**The first rule counted the new buffers whole,** old and new state together, as the plan had fixed it for a late release. It refused
+conversations that grow by steps with memory to spare, and was replaced after the review of C3. Walks on the real model (two chunks of
+2048 tokens, then a reserve every 16384 positions, `--cache-mib 18432`; a small C program outside the repository, M4 Max 48 GiB, ISTA
+IQ3_S; the first rule on 2026-12-26, the one above in the night to 2026-12-27):
+
+| Context | K/V | First rule: goes up to | Now: goes up to | Allocated at the end |
 |---|---|---:|---:|---:|
-| 131072 (the default) | f32 | 131072 | | |
-| 196608 | f32 | 131072 | 147456 | 27.3 GiB |
-| 262144 | f16 | 229376 | 245760 | 27.3 GiB |
-| 131072, on Unsloth UD-Q4_K_XL | f32 | 131072 | | |
+| 131072 (the default) | f32 | 131072 | 131072 | 27.3 GiB |
+| 196608 | f32 | 131072 | **196608** | 30.5 GiB |
+| 262144 | f16 | 229376 | **262144** | 28.2 GiB |
+| 262144 | f32 | not walked | 229376, then refused | 32.1 GiB |
 
-The last grow of the default passes too, but not by much: in the server 26.8 GiB were allocated before it (the seven grows of
-"The pause of a grow"), and with 6.36 GiB of new buffers that is 33.2 of 33.6. In the walk `currentAllocatedSize` rose only by
-the difference at each grow, so the replaced buffers had left Metal's own count when the line was printed. A budget that takes
-off the old buffers, and leaves the 0.2 to 0.3 GiB of the transient measured in "Memory", would let all three fill up; it is not
-built, because the plan fixed the rule. Until then `--kv f16 --context 262144` answers 400 or `length` past 229,376 positions in a
-conversation that grows by steps, where before it had no limit but the GPU's.
+In a walk `currentAllocatedSize` rises only by the difference at each grow, so the replaced buffers have left Metal's own count when the
+next grow asks. The swap did not grow in any of them.
+
+The same with `redlite-qwen4-server` and the launcher's drafts (`--mtp --mtp-depth 2 --mtp-pmin1 0.7`), one conversation extended turn by
+turn until the context itself refuses the next turn (a script of the review, one run each, the same night):
+
+| Context | K/V | Grows | Allocated after the last | Peak footprint (samples) | First rule |
+|---|---|---:|---:|---:|---|
+| 131072 | f32 | 7 | 27.7 GiB | 26.27 GiB | filled too |
+| 196608 | f32 | 9 | 30.9 GiB | 29.58 GiB | not run |
+| 262144 | f16 | 8 | 28.7 GiB | 27.36 GiB | 400 past 229,376 positions |
+
+At the default context with one large prompt (tag `full`, 128,421 tokens, `--mtp`, one run, under the first rule, which was the stricter
+one): not refused, one grow, `25.9 of 33.6 GiB of GPU memory allocated`, a lifetime maximum of 26.210 GiB (26.395 and 26.468 with the seven
+grows of C2), the three passphrases found.
+
+**What it does not see.** The scratch of a prompt chunk is allocated by the first long prompt, after the room was made. At 131072 that
+is the difference between 25.9 GiB in the line above and 27.3 in the walk. So a prompt that fills a float32 context of 262144 as the very
+first request of a server is let through: 32.3 GiB in a walk that made the room at once and ran nothing, and about 34 once the scratch is
+there (computed, not run). The first rule let it through as well. The launcher warns about that context before it starts.
 
 ## 196608 positions
 
@@ -432,7 +451,8 @@ and V in half ([REDLITE_DEV87_KV16.md](REDLITE_DEV87_KV16.md)):
 | Decode of the second turn, 300 tokens | 80.6 tok/s | 79.2 tok/s | 63.7 tok/s |
 
 The 196608 run was not refused: one grow from 16384 positions, 29.1 of 33.6 GiB allocated. The runner's guard is at 31 GiB. A
-conversation that reaches the same length by steps is refused at 147456 today ("The budget"). One run recommends nothing.
+conversation that reaches the same length by steps ends higher, at 30.9 GiB allocated and a footprint of 29.58 ("The budget"). One run
+recommends nothing.
 
 ## Speed
 
@@ -561,18 +581,17 @@ objects with these fields, each list in the order of the runs (whole and growing
 
 ```
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --reserve [--mtp ...]   # dev88: a state that finds no memory to grow: 400 for a longer prompt, "length" for a longer answer, the conversation kept (sets RL_QWEN4_GROW=256 and RL_QWEN4_GROW_MAX=512 itself)
-RL_QWEN4_GROW_BUDGET_MIB=N ...   # dev88 (tests): the memory budget of a grow (default: the smaller of Metal's recommended limit and 70 % of the memory, 33.6 GiB on 48 GiB; new buffers count whole, so step by step 196608 f32 stops at 131072 and 262144 f16 at 229376)
+RL_QWEN4_GROW_BUDGET_MIB=N ...   # dev88 (tests): the memory budget of a grow (default: the smaller of Metal's recommended limit and 70 % of the memory, 33.6 GiB on 48 GiB; a grow counts the bytes added and twice the longest buffer replaced: 196608 f32 and 262144 f16 fill up, 262144 f32 stops at 229376 when it grows by steps)
 ```
 
 In the line of `RL_QWEN4_GROW`, after "RL_QWEN4_GROW_LOG=1 prints each grow": "and the budget".
 
 **`docs/ROADMAP.md`**, "Next": "A default context above 131072 for the native Qwen4 server is the owner's question. Measured once on
 the M4 Max 48 GiB (2026-12-26, float32, `--mtp`, 193,864 tokens in a context of 196608): 29.52 GiB of footprint, 33.8 GiB wired,
-no swap, 305 s to read the prompt, 79 tok/s in the second turn. Before any larger default, the memory budget has to stop counting
-replaced buffers: a conversation that grows by steps is refused at 147456 positions today
-([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "The budget")."
+no swap, 305 s to read the prompt, 79 tok/s in the second turn. A conversation that grows to it by steps fits the memory budget too:
+30.9 GiB allocated of 33.6 ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "The budget")."
 
-**`docs/WHAT_DID_NOT_WORK.md`**, a new entry: "**A memory budget that counts old and new buffers together (dev88).** It was
-expected to let 196608 float32 positions fill up. One large prompt does; a conversation that grows 16384 positions at a time is
-refused at 147456, and `--kv f16 --context 262144` at 245760, with 27.3 GiB of 33.6 allocated (M4 Max 48 GiB, 2026-12-26). The
-default, 131072, passes with about 0.4 GiB to spare."
+**`docs/WHAT_DID_NOT_WORK.md`**, a new entry: "**A memory budget that counts old and new buffers together (dev88): replaced.** It was
+expected to let 196608 float32 positions fill up. One large prompt did; a conversation that grew 16384 positions at a time was
+refused at 147456, and `--kv f16 --context 262144` at 245760, with 27.3 GiB of 33.6 allocated (M4 Max 48 GiB, 2026-12-26). A grow
+now counts the bytes it adds and twice the longest buffer it replaces, and both fill up."
