@@ -493,6 +493,20 @@ class InstalledLayoutTests(unittest.TestCase):
                 self.assertRaises(FileNotFoundError, runner.native_qwen4)
                 self.assertFalse(runner.engine_status()["native_redlite_qwen4"])
 
+    def test_engine_status_reports_redlite_server(self):
+        """dev88: `redlite doctor` lists the binary `redlite serve --native` runs, found where the launcher looks."""
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            checkout, on_path = Path(d) / "redmetal", Path(d) / "bin"
+            self.exe(on_path / "redlite-generate")   # a partial build: the generator without the server
+            with mock.patch.object(runner, "REDMETAL_BIN", checkout), mock.patch.dict(os.environ, {"PATH": str(on_path)}):
+                self.assertTrue(runner.engine_status()["native_redlite_generate"])
+                self.assertIs(runner.engine_status().get("native_redlite_server"), False)
+                for folder in (on_path, checkout):
+                    exe = self.exe(folder / "redlite-server")
+                    self.assertTrue(runner.engine_status()["native_redlite_server"])
+                    exe.unlink()
+
     def test_qwen4_llama_server_from_the_variable_or_the_checkout_never_path(self):
         import os
         with tempfile.TemporaryDirectory() as d:

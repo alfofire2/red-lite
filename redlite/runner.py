@@ -79,6 +79,7 @@ def _found(lookup) -> bool:
 def engine_status() -> dict[str, bool]:
     return {
         "native_redlite_generate": _found(native_generate),
+        "native_redlite_server": _found(native_server),
         "metal_llama_cli": any(p.exists() for p in [LLAMA_BIN / "llama-cli", LLAMA_BIN / "llama-completion"]),
         "metal_llama_server": (LLAMA_BIN / "llama-server").exists(),
         "oversized_moe": any(p.exists() for p in [OMR_BIN / "oversized-moe", OMR_BIN / "oversized-moe-run"]),
