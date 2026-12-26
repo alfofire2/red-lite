@@ -1041,6 +1041,7 @@ static int live_connect(void) {
         if (connect(fd, (const struct sockaddr *)&live_at, sizeof(live_at)) == 0) return fd;
         const int why = errno;
         close(fd);
+        if (why == ECONNREFUSED && tries < 5000 && !live_ended()) { fz_sleep_ms(1); continue; }   /* bound, not listening yet */
         if (why != EADDRNOTAVAIL || tries == 60) fz_fail("L1, round %s: cannot connect: %s", live_round->name, strerror(why));
         alarm(FZ_CASE_SECONDS);   /* closed connections keep the client's ports for a while: not the server's time */
         fz_sleep_ms(1000);
