@@ -1720,7 +1720,8 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
                 errno = 0;
                 const long long cl = strtoll(v, &endp, 10);
                 while (endp && endp < e && (*endp == ' ' || *endp == '\t')) endp++;
-                if (errno || cl < 0 || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
+                /* dev88: digits only (RFC 9110): strtoll alone takes a sign, white space and an empty value */
+                if (*v < '0' || *v > '9' || errno || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
                 else content_length = cl;
             } else if (name_len == 17 && strncasecmp(h, "Transfer-Encoding", 17) == 0) {
                 chunked = 1;

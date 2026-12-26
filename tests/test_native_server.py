@@ -251,6 +251,27 @@ class NativeServerProtocolTests(unittest.TestCase):
         resp, data = self.server.request("POST", "/v1/chat/completions", user("__fail__", stream=True))
         self.assert_error(resp, data, 500, "fake backend failure")
 
+    def test_content_length_is_digits_only(self):
+        def post(length: bytes, body: bytes) -> tuple[int, dict]:
+            with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as s:
+                s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length:" + length + b"\r\n\r\n" + body)
+                out = b""
+                while chunk := s.recv(65536):
+                    out += chunk
+            head, _, data = out.partition(b"\r\n\r\n")
+            return int(head.split(b" ")[1]), json.loads(data)
+
+        five = b"{   }"
+        for value in (b"+5", b"", b" ", b"-0", b"0x5", b"5 5"):
+            with self.subTest(value=value):
+                status, answer = post(value, five)
+                self.assertEqual((status, answer["error"]["message"]), (400, "invalid Content-Length"))
+        status, answer = post(b" 5 ", five)   # blanks around the digits: the five bytes are read
+        self.assertEqual(status, 400)
+        self.assertIn("at least one", answer["error"]["message"])
+        body = json.dumps(user("hi")).encode()
+        self.assertEqual(post(b" \t%d \t" % len(body), body)[0], 200)
+
     def test_mid_stream_failure_sends_error_event_without_done(self):
         resp, data = self.server.request("POST", "/v1/chat/completions", user("__fail_late__", stream=True))
         self.assertEqual(resp.status, 200)

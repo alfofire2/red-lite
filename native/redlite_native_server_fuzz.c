@@ -1062,19 +1062,27 @@ static size_t header_block(const uint8_t *p, size_t n) {
 }
 
 /* Whether the server may wait for more of this request than it is sent: no end of the headers, or a Content-Length above the
- * bytes after them (read as the server reads it, with strtoll). Only then the client closes its sending side: the server
- * drops a request whose client did that (client_closed in the core), so a whole request keeps it open. */
+ * bytes after them. Only then the client closes its sending side: the server drops a request whose client did that
+ * (client_closed in the core), so a whole request keeps it open. A Content-Length is digits only, and two of them agree: the
+ * server refuses anything else at once. */
 static int request_waits(const uint8_t *p, size_t n) {
     const size_t head = header_block(p, n);
     if (head == SIZE_MAX) return 1;
     fz_word name, value;
+    long long length = -1;
     for (size_t at = 0; next_header(p, &at, head, &name, &value);) {
         if (!is_name(name, "Content-Length")) continue;
-        char number[64];   /* longer is out of range or no number either way */
-        snprintf(number, sizeof(number), "%.*s", (int)(value.n < 63u ? value.n : 63u), value.s);
-        if (strtoll(number, NULL, 10) > (long long)(n - head - 4u)) return 1;
+        char number[64];
+        if (!value.n || value.n >= sizeof(number)) return 0;   /* a longer one is out of range (the harness writes no zeros before a number) */
+        for (size_t i = 0; i < value.n; ++i) if (!isdigit((unsigned char)value.s[i])) return 0;
+        memcpy(number, value.s, value.n);
+        number[value.n] = '\0';
+        errno = 0;
+        const long long v = strtoll(number, NULL, 10);
+        if (errno || (length >= 0 && v != length)) return 0;
+        length = v;
     }
-    return 0;
+    return length > (long long)(n - head - 4u);
 }
 
 static int live_connect(void) {
@@ -1582,7 +1590,23 @@ static void live_overlaps(fz_tally *t) {
     fz_free(&req);
 }
 
-/* Every route, every body and every output once, then a call cut at every third byte. */
+static void live_signed_length(fz_tally *t) {   /* Content-Length "+N" was read as N */
+    static const char field[] = "Content-Length: ";
+    const uint64_t state = fz_state;   /* live_request draws: the random cases stay those of the recorded runs */
+    for (size_t i = 0; i < 2u; ++i) {
+        fz_buf body = {0}, req = {0}, sent = {0};
+        live_body(&body, (int)i, 0, (const uint8_t *)"x", 1u, 0, 0);
+        live_request(&req, &fz_routes[i], &body, body.len, 1, FZ_HEAD_AS_IS);
+        const size_t at = (size_t)(fz_find(req.data, req.len, field, sizeof(field) - 1u) - req.data) + sizeof(field) - 1u;
+        fz_put(&sent, req.data, at); fz_puts(&sent, "+"); fz_put(&sent, req.data + at, req.len - at);
+        const int got = live_case(t->cases, sent.data, sent.len, t);
+        if (got != 400) fz_fail("round %s: %s with a sign before its Content-Length got %d, not 400", live_round->name, fz_routes[i].path, got);
+        fz_free(&body); fz_free(&req); fz_free(&sent);
+    }
+    fz_state = state;
+}
+
+/* Every route, every body and every output once, then a call cut at every third byte, then what was a defect. */
 static void live_seeds(void) {
     fz_tally t = {0, 0, 0, 0};
     for (size_t i = 0; i < FZ_ROUTES; ++i)
@@ -1600,6 +1624,7 @@ static void live_seeds(void) {
     for (size_t k = 0; k < call.n; k += 3u)
         seed_case(&fz_routes[k / 3u & 1u], (int)(k / 3u & 1u), 0, (const uint8_t *)call.s, k, 0, FZ_TOOLS | (k / 6u & 1u ? FZ_STREAM : 0), 200, &t);
     live_overlaps(&t);
+    live_signed_length(&t);
 }
 
 static void live_health(void) {   /* L1, at the end of a round */
