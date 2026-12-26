@@ -683,6 +683,9 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         verdict = (review.get("final") or "").strip()
         tampered = review.get("changed") or []
         report["reviews"].append({"verdict": verdict[:4000], "wall_s": review.get("wall_s"), "ok": review.get("ok"),
+                                  "stopped": review.get("stopped", ""),
+                                  "error": review.get("error") or ("" if review.get("ok") or review.get("stopped")
+                                                                   else f"pi exit {review.get('exit')}"),
                                   "pi_output_tokens": review.get("pi_output_tokens", 0), "changed": tampered})
         if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
             break
@@ -744,7 +747,11 @@ def format_report(r: dict) -> str:
         lines += ["", "## Last commands"]
         lines += [f"- {c['status']}: {c['command']}" for c in r["commands"]] or ["(the worker ran no command)"]
     for i, rev in enumerate(r.get("reviews", []), 1):
-        lines += ["", f"## Review {i} (a second conversation of the same model)", rev["verdict"] or "(no verdict)"]
+        lines += ["", f"## Review {i} (a second conversation of the same model)"]
+        if not rev.get("ok", True):   # its last text is not a verdict
+            why = " ".join((rev.get("stopped") or rev.get("error") or "unknown").split())
+            lines.append(f"(the review did not finish: {why}; the work is NOT reviewed; its last text follows)")
+        lines.append(rev["verdict"] or "(no verdict)")
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
               f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
               + (f", {r['tool_timeouts']} tool call(s) killed after the tool timeout" if r.get("tool_timeouts") else "")

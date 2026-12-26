@@ -80,6 +80,10 @@ The worker's summary is a claim. Before accepting:
 The report lists the worker's last commands with their exit status: a claim that something passes with no such command
 there is unverified. `(no closing report: ...)` means the run ended without a final message.
 
+With `--review N` a second conversation of the same model reviews the work first. Look in each `## Review` section for
+`(the review did not finish: REASON; ...)`: that review was stopped or failed, the work is not reviewed, and the exit
+code is 0 all the same.
+
 Send corrections with the same `--session`: name the file, quote the wrong lines, state what is expected, one point
 per line. Up to three rounds per piece of work. If a point survives two corrections, fix that point yourself and say
 so in your report to the user.

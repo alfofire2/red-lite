@@ -251,6 +251,30 @@ class WorkerTests(unittest.TestCase):
             r = worker.delegate_reviewed("task", Path("."), rounds=1)
         self.assertEqual((r["closed"], r["commands"]), (fix["closed"], fix["commands"]))
 
+    def test_a_review_that_did_not_finish_is_not_shown_as_a_verdict(self):
+        half = {"ok": False, "final": "Let me run the tests first.", "changed": [], "wall_s": 1}
+        for review, reason in (({**half, "exit": 125, "stopped": "loop", "error": ""}, "loop"),
+                               ({**half, "exit": 124, "stopped": "timeout", "error": ""}, "timeout"),
+                               ({**half, "exit": 123, "stopped": "answer cut", "error": ""}, "answer cut"),
+                               ({**half, "exit": 1, "stopped": "", "error": "the model request\nfailed: 500"},
+                                "the model request failed: 500"),
+                               ({**half, "exit": 7, "stopped": "", "error": ""}, "pi exit 7"),
+                               ({"ok": False, "error": "no Qwen4 server on port 1"}, "no Qwen4 server on port 1")):
+            with self.subTest(reason=reason), \
+                    mock.patch.object(worker, "delegate", side_effect=[{**REPORT_BASE, "final": "did it"}, review]):
+                r = worker.delegate_reviewed("task", Path("."), rounds=1)
+                text = worker.format_report(r)
+                self.assertEqual((r["ok"], r["exit"], r["reviews"][0]["ok"]), (True, 0, False))
+                self.assertTrue(text.startswith("DELEGATE DONE"))
+                self.assertIn("## Review 1 (a second conversation of the same model)\n(the review did not finish: "
+                              f"{reason}; the work is NOT reviewed; its last text follows)\n"
+                              + (review.get("final") or "(no verdict)"), text)
+        with mock.patch.object(worker, "delegate", side_effect=[{**REPORT_BASE, "final": "did it"},
+                                                                {**REPORT_BASE, "final": "LGTM"}]):
+            text = worker.format_report(worker.delegate_reviewed("task", Path("."), rounds=1))
+        self.assertIn("same model)\nLGTM", text)
+        self.assertNotIn("did not finish", text)
+
     def test_the_skill_asks_for_quiet_and_no_sleep_polling(self):
         skill = (Path(worker.__file__).resolve().parents[1]
                  / "integrations/claude-code/redlite-worker/SKILL.md").read_text()
@@ -258,6 +282,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("--session NAME --quiet --task-file -", skill)
         self.assertIn("Do not poll it with `sleep`", skill)
         self.assertIn("fix that point", skill)
+        self.assertIn("(the review did not finish: ", skill)   # the line format_report writes
 
     def test_pi_command(self):
         cmd = worker.pi_command("qwen4-35b-a3b", "do it", "high", None, None, True)

@@ -145,7 +145,10 @@ and llama-server re-reads only the new tokens. Without a name every task starts 
 conversation of the same model with no memory of the first, reasoning `high`, no context files and without pi's
 `edit` and `write` tools, checks the result against the task and answers `LGTM` or a numbered list of verified
 defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
-changed anyway are recorded.
+changed anyway are recorded. A review that was stopped (time limit, loop guard, output limit) or whose request failed
+reviewed nothing: its section then begins `(the review did not finish: REASON; the work is NOT reviewed; its last text
+follows)`. The exit code stays 0, since the task itself ended normally; with `--json`, `reviews[].ok` is false
+(dev88).
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
 50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
