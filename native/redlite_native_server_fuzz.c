@@ -83,7 +83,7 @@ static const uint8_t *fz_find(const uint8_t *p, size_t n, const void *needle, si
 
 /* ------------------------------------------------------------------ the current case, failures, the watchdog */
 
-static const char *fz_stage = "";
+static const char *fz_stage = "", *fz_loop = "";   /* fz_loop: " of the mutants" where a stage counts its cases from 0 more than once */
 static unsigned long fz_index;
 static const uint8_t *fz_input;
 static size_t fz_input_len;
@@ -123,7 +123,7 @@ static void on_signal(int sig) {
     digits[at] = '\0';
     unsigned long v = fz_index;
     do { digits[--at] = (char)('0' + v % 10u); v /= 10u; } while (v);
-    err_text("server fuzz "); err_text(fz_stage); err_text(": FAIL case "); err_text(digits + at);
+    err_text("server fuzz "); err_text(fz_stage); err_text(": FAIL case "); err_text(digits + at); err_text(fz_loop);
     err_text(sig == SIGALRM ? ": no answer in 60 s\n" : ": crashed\n");
     save_input();
     if (sig == SIGALRM) _exit(3);
@@ -147,7 +147,7 @@ __attribute__((format(printf, 1, 2), noreturn))
 static void fz_fail(const char *fmt, ...) {
     va_list ap;
     fflush(stdout);
-    fprintf(fz_err, "server fuzz %s: FAIL case %lu (seed 0x%" PRIx64 "): ", fz_stage, fz_index, fz_seed);
+    fprintf(fz_err, "server fuzz %s: FAIL case %lu%s (seed 0x%" PRIx64 "): ", fz_stage, fz_index, fz_loop, fz_seed);
     va_start(ap, fmt);
     vfprintf(fz_err, fmt, ap);
     va_end(ap);
@@ -765,9 +765,10 @@ static void stage_parse(unsigned long iterations) {
     fz_buf m = {0};
     unsigned long accepted[2] = {0, 0};
     fz_reseed();
-    parse_seeds();
-    trailing_seeds();
-    canary_seeds();
+    fz_loop = " of the seeds"; parse_seeds();
+    fz_loop = " of the trailing bytes"; trailing_seeds();
+    fz_loop = " of the marker's strings"; canary_seeds();
+    fz_loop = " of the mutants";
     for (unsigned long i = 0; i < iterations; ++i) {
         for (int a = 0; a < 2; ++a) {
             const uint8_t *s = (const uint8_t *)fz_seed_body(a, fz_below(fz_seed_count(a)));
@@ -786,6 +787,7 @@ static void stage_parse(unsigned long iterations) {
     for (int a = 0; a < 2; ++a)
         if (iterations >= 100u && accepted[a] < iterations / 5u)
             fz_fail("only %lu of %lu %s mutants were accepted", accepted[a], iterations, a ? "Anthropic" : "OpenAI");
+    fz_loop = " of the scanners";
     for (unsigned long i = 0; i < iterations; ++i) {
         m.len = 0;
         for (int k = 0; k < 2; ++k) { const uint64_t v = fz_rng(); for (int j = 0; j < 8; ++j) { const uint8_t c = (uint8_t)(v >> (8 * j)); fz_put(&m, &c, 1u); } }
@@ -797,6 +799,7 @@ static void stage_parse(unsigned long iterations) {
         scan_case(m.data, m.len);
         case_end();
     }
+    fz_loop = "";
     fz_free(&m);
     stage_line("parse", 2u * iterations, accepted[0] + accepted[1]);
 }
