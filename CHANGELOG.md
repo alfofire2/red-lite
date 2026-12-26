@@ -176,7 +176,7 @@ both native servers, without a model (`docs/REDLITE_DEV88_FUZZ.md`). Run on the 
 - **What ran:** 10,000,000 mutated bodies and 603,000 mutated requests under ASan and UBSan, without a report.
 - **Overlapping stop sequences:** with two stop sequences that overlap (`"abc"` and `"b"`), or one that overlaps the
   opening of a tool call, the answer depended on how the text fell into tokens. The one that is complete first now
-  ends it. No real model has run with the change.
+  ends it. No request with overlapping stops has run against a real model.
 - **`Content-Length` is digits only:** `+5` was read as 5 and `-0` as 0. Anything but digits, an empty value too, is
   now a 400.
 

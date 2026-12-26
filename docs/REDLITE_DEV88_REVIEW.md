@@ -75,22 +75,24 @@ of `--api-key-file`).
   A client that retried only on errors now retries; one that showed whatever came now shows an error.
 - **A web page cannot use a local server that has no key.** Tools without an `Origin` header (curl, the SDKs, pi,
   Claude Code, Hermes) and installed apps with their own scheme (`app://`, `vscode-webview://`, `tauri://`,
-  `chrome-extension://`) are not affected. A web interface served from another host name, also through Tailscale
-  Serve, needs `--api-key-file`: the 403 says so. A page that reaches the server through a name it rebinds to this Mac
-  posts with that name as its origin and is refused as well. `GET /health` is always answered.
+  `chrome-extension://`) are not affected. A web interface whose page comes from another origin cannot call the API
+  from a browser at all, with or without a key, because the server sends no CORS headers: it needs a proxy that serves
+  the page and the API under one name, and a key. A page that reaches the server through a name it rebinds to this
+  Mac posts with that name as its origin and is refused as well. `GET /health` is always answered.
 - **`redlite delegate`**: exit code 129 after a hangup; a report that says when its review did not finish; a
   `~/.cache/redlite` that other users cannot read.
 - **`scripts/release.sh`**: the flag for a dropped macOS job no longer covers a failed one.
 
 ## What the reviews found sound
 
-- **Threads of the server core.** What the readers, the worker and the count threads share, who closes which
-  descriptor on every path of a connection, unload and load on the worker thread only, a request that arrives while an
-  unload starts, the counters and the condition variables. A ThreadSanitizer build of the echo server gave no report
-  under the reviewer's scripts (a reset in the backlog, dead queued clients, staggered requests).
+- **Threads of the server core.** What the readers (a `count_tokens` runs on one) and the worker share, who closes
+  which descriptor on every path of a connection, unload and load on the worker thread only, a request that arrives
+  while an unload starts, the counters and the condition variables. A ThreadSanitizer build of the echo server gave no
+  report under the reviewer's scripts (a reset in the backlog, dead queued clients, staggered requests).
 - **The key.** The key file (empty, a blank first line, CRLF, blanks, an over-long line, a directory), `Bearer` and
   `x-api-key` given twice or in another capitalisation, the exemption (only `GET` on `/health` and `/v1/health`), the
-  exact route matching, the limits, and the rule that a server beyond loopback needs a key.
+  exact route matching, the limits, and the rule that `redlite serve --qwen4 --native` beyond loopback needs a key
+  (the other servers start there with a warning).
 - **The growing Qwen4 state.** Sizes and offsets are 64-bit, a grow that fails partway leaves a state the next grow
   handles, and K/V steps in flight are finished before a grow.
 - **The heap BPE merge.** A fuzz of the heap merge against the scan under ASan and UBSan: 80,000 words on 400 random
@@ -140,6 +142,39 @@ during a server's load, twice, followed by Ctrl-C or SIGTERM during the clean-up
 - With `RL_SERVER_DEBUG_REUSE` set, `redlite-server` prints up to twelve decoded tokens of a prompt as they are: an
   opt-in debug line outside the core, which the escaping does not reach.
 - No allowlist of `Host` names: Tailscale Serve and other proxies reach the server under their own names.
+
+## A second round, the same evening
+
+A second round read the branch with these fixes through five other lenses: the server core after the fixes, the files
+the servers keep on disk, what a new user meets in a checkout and in the release layout, whether the pages are true,
+and whether the tests can fail. It reported 24 findings, each confirmed by a second reviewer; four are important.
+
+Corrected in this pull request, because they are about the fixes above or about pages written today:
+
+- The new 403 told the user to start the server with `--api-key-file`, and this page said the same. A key does not
+  help a page of another origin: the server sends no CORS headers and answers a preflight with 401. The text of the
+  403 and the pages now say what is true.
+- `CLAUDE.md` still described two threads of their own for `count_tokens`; a count runs on the reader that read the
+  request, up to eight at once.
+- Seven false or stale sentences: this page on which server needs a key beyond loopback, the fuzz page and the
+  changelog on "no real model", the release page on the bottle's dry run and on the CI limit, the README's exit codes
+  of `delegate`, the sub-agent page on the skill's advice.
+
+Open, each for a pull request of its own:
+
+| What | Where | Weight |
+| --- | --- | --- |
+| After an upgrade, or a change of `--mtp` or `--batch`, an old checkpoint in `--state-dir` is neither restored nor replaced: its prompt is read cold every time until the size limit evicts the file | `native/redlite_native_qwen4_server_cli.c` | important |
+| Started with `python3 -m` (the checkout's `bin/redlite`, the tarball's alias, the Homebrew wrapper, the server `delegate` starts), the launcher imports Python files from the current folder: a project's own `random.py` breaks it or runs inside it | `bin/redlite`, `redlite/worker.py` | important |
+| `serve --native --coder` and `chat --coder` without a Coder file name the download of the Instruct model | `redlite/cli.py` | important |
+| Launcher commands that need the llama.cpp engines end in a traceback when they are missing, and the advice `redlite bootstrap` cannot work in an installed copy | `redlite/runner.py`, `redlite/cli.py` | important |
+| `redlite-server` and `redlite-generate`: a checkpoint larger than `--state-max-mib` removes every other checkpoint and then itself; Qwen3 checkpoints have no checksum; a checkpoint write that is killed leaves a `.tmp` file for good | `native/redlite_native_statecache.c` | minor |
+| A mistyped model or brief path gives a bare path or a traceback; `redlite doctor` does not report `redlite-server`; a bad `REDLITE_PORT` makes every command a traceback | `redlite/cli.py`, `redlite/runner.py` | minor |
+| Five gaps in the tests: a sanitizer report while the echo server shuts down is not seen; nothing checks that the key reaches llama-server, nor that the two real servers hand it to the core; the one-server-per-port lock is not checked while a server loads; the `count_tokens` limit that grows with the context has no test | `tests/` | minor |
+
+What that round ran and found sound: the Anthropic event stream on twelve kinds of ending, and a storm of SIGTERMs
+with requests running, queued, half sent and counting, on ASan and ThreadSanitizer builds of the echo server: every
+process exited, every live client got an answer or an error, no report.
 
 ## Scope boundary
 

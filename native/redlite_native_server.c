@@ -1791,7 +1791,7 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
                             drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, cfg->drain_nokey_ms, stop);
         free(buf);
         if (!drained) return -1;
-        if (foreign) { set_error(msg, msg_cap, "cross-origin request refused: start the server with --api-key-file to allow it"); return 403; }
+        if (foreign) { set_error(msg, msg_cap, "cross-origin request refused: without an API key only web pages served from localhost are answered"); return 403; }
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }

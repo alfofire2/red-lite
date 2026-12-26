@@ -937,7 +937,7 @@ class ClientTests(unittest.TestCase):
                        "http://[::1].evil.example", "http://"):
             resp, data = self.post(srv, CHAT, "hi", headers={"Origin": origin, "Content-Type": "text/plain"})
             self.assertEqual((resp.status, json.loads(data)["error"]["message"]),
-                             (403, "cross-origin request refused: start the server with --api-key-file to allow it"), origin)
+                             (403, "cross-origin request refused: without an API key only web pages served from localhost are answered"), origin)
         evil = {"Origin": "https://evil.example"}
         resp, data = self.post(srv, MESSAGES, "hi", headers=evil)
         self.assertEqual((resp.status, json.loads(data)["type"], json.loads(data)["error"]["type"]), (403, "error", "permission_error"))

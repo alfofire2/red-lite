@@ -188,7 +188,7 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
 - you plan and review, the local model writes; you edit code yourself only for a point the worker failed twice;
 - one task at a time (the server has one slot), in the background when it is long; one `--session` per piece of
   work, a new name for unrelated work;
-- `--thinking high` by default, `low` for mechanical edits, `xhigh` rarely and with a longer `--timeout`;
+- `--thinking high` by default, `low` when energy or time matters, `xhigh` rarely and with a longer `--timeout`;
 - a brief states the goal, the files to touch and not to touch, concrete acceptance criteria, the conventions it
   cannot guess, and the exact verification command it must run;
 - after every run: read the diff, run the tests yourself, check each criterion; send corrections in the same
@@ -198,7 +198,8 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
 The skill's advice on effort comes from section 9. In that one run per setting, `xhigh` passed no more tasks than
 `high`, wrote 1.7 times the tokens and took 2.2 times the wall time, and lost one task to the time limit; a planner
 that picks it for a hard problem should give the task a longer `--timeout`. `low` passed as many tasks as `high`
-with 24 % fewer tokens.
+with 24 % fewer tokens there, and with about a sixth fewer over seven runs on four builds (section 10), the number
+the skill quotes.
 
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context

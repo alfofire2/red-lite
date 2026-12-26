@@ -262,8 +262,10 @@ protocol tests are for those.
 ## Scope boundary
 
 - Implemented: the harness and its four stages, and two fixes of the server core (the stop scan, `Content-Length`).
-- Run without a model, under the sanitizers and plain, on one Apple M4 Max with 48 GiB. No real model has run with the
-  changed stop scan or the `Content-Length` check: the protocol tests and this fuzz are their evidence. Linux was
+- Run without a model, under the sanitizers and plain, on one Apple M4 Max with 48 GiB. With a real model the
+  core with both changes ran once, after this page was first written: the Qwen4 server check on ISTA IQ3_S with MTP
+  depth 2, a tool round trip included (2026-12-26, [REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md)). No request
+  there had stop sequences: the overlap itself has only the protocol tests and this fuzz as evidence. Linux was
   **not** run locally: the hosted Linux job is the first Linux build and the first LeakSanitizer run, which macOS does
   not have. The only leak checks so far are the `leaks` runs above.
 - Not looked at: the model backends and the tokenizer, the Python launcher, many connections at once, pings, a failing

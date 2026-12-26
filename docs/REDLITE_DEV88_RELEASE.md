@@ -79,8 +79,9 @@ What changed in `.github/workflows/ci.yml`, checked by reading and a YAML load o
 - Both jobs install `markdown-it-py==3.0.0` and `jinja2`, so the three tests that were skipped run. The Linux job fails
   if a test reports one of the two as missing.
 - A manual run takes the macOS runner label (`macos_runner`, default `macos-latest`).
-- On `main` and on a manual run the macOS job also runs `scripts/package_release.sh`; its limit is 60 minutes (45
-  before). The time packaging adds on a hosted runner has not been measured.
+- On `main` and on a manual run the macOS job also runs `scripts/package_release.sh`; its limit is 90 minutes (45
+  before the track, 60 until 2026-12-26, when a run was cancelled at 60). The time packaging adds on a hosted runner
+  has not been measured.
 - A macOS job cancelled with "The job was not acquired by Runner" never ran: rerun it, change nothing.
 
 Trap: `tests/test_site.py` renders every `docs/*.md`, so a broken link in a plan or result page turns the run red.
@@ -97,12 +98,12 @@ track A's result page, which does not exist yet (A page). The quotes are now cod
   replaces, and says so when it drops one.
 - The formula and its template say `depends_on macos: :sonoma` in place of `depends_on :macos`.
 - No bottle is published until the workflow has run with `dry_run=false`: `brew install` is still a source build.
-- Not yet done, after the merge to `main`: the dry run (`gh workflow run bottle.yml -f version=0.11.0 -f
-  dry_run=true`). The workflow can be dispatched only once it is on the default branch.
+- The dry run (`gh workflow run bottle.yml -f version=0.11.0 -f dry_run=true`) passed on 2026-12-25 at the third
+  try (see "First runs on GitHub"); the publish job has never run.
 - After the first published bottle, the README paragraph and the sentence in `scripts/package_release.sh` that say
   there is no bottle change (the texts are in the track page, "After the first published bottle").
-- The runner label `xcode-27` was looked up on 2026-12-25 (GitHub's changelog announces it, arm64 only); no run has
-  used it.
+- The runner label `xcode-27` was looked up on 2026-12-25 (GitHub's changelog announces it, arm64 only); the third
+  dry run poured on it.
 
 ## Start-time checks
 

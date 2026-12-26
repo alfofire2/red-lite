@@ -313,13 +313,16 @@ first fix found that the accepting thread could still be held. What changed:
   second held `/health` without end and SIGINT did not stop the process. The times are fields of `rl_server_config`; the
   fake shortens them with `REDLITE_FAKE_DEADLINES_MS`, the real servers have no option.
 - **Web pages (2026-12-26).** Without an API key a request that carries a web page's `Origin` is a 403,
-  `cross-origin request refused: start the server with --api-key-file to allow it`, before its body is parsed or
-  queued. A page's origin is `null`, or `http://` or `https://` with a host that is not exactly `localhost`,
-  `127.0.0.1` or `[::1]` (any port). The reason: a page open in a browser on the same Mac can post to a local server
-  without a key and without the user knowing, and hold the only worker or replace the conversation the server keeps.
-  Requests without `Origin` (SDKs, curl, agents) and origins with another scheme (`app://`, `vscode-webview://`:
-  installed software) pass, and so does `GET /health`. With a key file (`--api-key-file`) nothing is refused for its
-  origin: the key decides.
+  `cross-origin request refused: without an API key only web pages served from localhost are answered`, before its
+  body is parsed or queued. A page's origin is `null`, or `http://` or `https://` with a host that is not exactly
+  `localhost`, `127.0.0.1` or `[::1]` (any port). The reason: a page open in a browser on the same Mac can post to a
+  local server without a key and without the user knowing, and hold the only worker or replace the conversation the
+  server keeps. Requests without `Origin` (SDKs, curl, agents) and origins with another scheme (`app://`,
+  `vscode-webview://`: installed software) pass, and so does `GET /health`. With a key file (`--api-key-file`)
+  nothing is refused for its origin: the key decides. A page of another origin still cannot use the API from a
+  browser, with or without a key: the server sends no CORS headers, and a preflight, which carries no key, gets a
+  401. Such a web interface needs a proxy that serves the page and the API under one origin, and a key (the browser
+  side follows from the CORS rules; no browser was run).
 - **GET.** No GET route reads a body: it is answered after the header block, whatever `Content-Length` it declares.
   Before a connection is closed, what has arrived and was not read is dropped without waiting, so that it does not reset
   the answer.

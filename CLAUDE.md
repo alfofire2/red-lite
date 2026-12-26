@@ -246,14 +246,14 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy). dev87: the same core also
    serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`). dev88
-   (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on its own threads (`start_count`, at most
-   two; a rendered prompt over 8 bytes per context token, and over 1 MiB, is a 413 before it is tokenized), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
+   (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on the reader thread that read the request
+   (`answer_count`, so up to `readers`, 8, at once; a rendered prompt over 8 bytes per context token, and over 1 MiB, is a 413 before it is tokenized), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
    tokenizer, no state, no shared buffer. `sink_emit` asks every 250 ms whether the client is still there, also while
    nothing is written; the Qwen4 prefill stops at the next chunk when an empty emit returns 0 and keeps the ids read
    (`partial`). Threads: the accepting thread only accepts and pings the queue and must never wait on a client; a detached
    reader per connection (at most `readers`, 8, on an 8 MiB stack; the next waits in the listen backlog, after
-   `reader_wait_ms` a fixed 503) reads, parses and answers or queues
-   it (`handle_connection`); the worker generates; up to two count threads tokenize. Anything a reader reaches is under
+   `reader_wait_ms` a fixed 503) reads, parses and answers (token counts included) or queues
+   it (`handle_connection`); the worker generates. Anything a reader reaches is under
    `q->mu` (or the refusal log's own mutex), constant after start, or per call; shutdown waits for the readers before
    anything is destroyed. A read there goes through `recv_by` with a deadline (`header_ms`; a body must keep
    arriving at 16 KiB/s and may fall behind by `body_grace_ms`; `drain_nokey_ms`, `drain_ms`), and a GET body is not read. A body holds at most
