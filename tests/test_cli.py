@@ -331,3 +331,53 @@ class OldPythonTests(unittest.TestCase):
             self.assertEqual(r.returncode, 1, module)
             self.assertEqual(r.stdout, "")
             self.assertRegex(r.stderr, r"^redlite: Python 3\.10 or later is required, this is Python 3\.9 \(.+\); [^\n]+\n$")
+
+
+class LauncherErrorsTests(unittest.TestCase):
+    """dev88: a mistake in the environment, a path or the installation ends in one line on stderr and exit 2."""
+
+    def main(self, *argv, ram_gib=48, **patches):
+        """cli.main in this process on a fake Mac: (exit code, stdout, stderr); any other exception fails the test."""
+        import contextlib
+        import io
+        from unittest import mock
+        from redlite import cli
+        hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=float(ram_gib),
+                       ram_bytes=ram_gib << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.multiple(cli, detect=lambda *_: hw, gpu_wired_limit_mib=lambda: 0, **patches), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(list(argv))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    def assertOneLine(self, result, *parts):
+        rc, _, err = result
+        self.assertEqual((rc, err.count("\n")), (2, 1), err)
+        for part in ("redlite: ", *parts):
+            self.assertIn(part, err)
+
+    def test_a_number_variable_that_is_not_one(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        root = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PYTHONPATH": root}
+            for name, value in (("REDLITE_PORT", "abc"), ("REDLITE_DELEGATE_IDLE_UNLOAD", "ten")):
+                for argv in (["doctor"], ["serve", "m.gguf", "--dry-run"], ["delegate", "--port", "1", "x"], ["--help"]):
+                    r = subprocess.run([sys.executable, "-m", "redlite.cli", *argv], env={**env, name: value},
+                                       capture_output=True, text=True)
+                    with self.subTest(name=name, argv=argv):
+                        self.assertOneLine((r.returncode, r.stdout, r.stderr), name, repr(value))
+
+    def test_an_empty_number_variable_is_an_unset_one(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"REDLITE_PORT": "", "REDLITE_DELEGATE_IDLE_UNLOAD": ""}):
+            args = build_parser().parse_args(["delegate", "x"])
+        self.assertEqual((args.port, args.idle_unload), (8080, None))

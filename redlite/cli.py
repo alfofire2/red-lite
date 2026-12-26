@@ -1095,6 +1095,18 @@ def _idle_seconds(value: str) -> int:
     return seconds
 
 
+def _env_number(name: str, flag: str, what: str, parse=int) -> int | None:
+    """dev88: a flag's default from the environment, read while the parser is built, so for every command: a value
+    that is not a number ends in one line that names the variable. Empty counts as unset."""
+    value = os.environ.get(name)
+    if not value:
+        return None
+    try:
+        return parse(value)
+    except (ValueError, argparse.ArgumentTypeError):
+        _die(f"{name}={value!r} (the default of {flag}) is not {what}")
+
+
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
@@ -1324,7 +1336,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--review", type=int, default=0, metavar="N",
                    help="after the task, a second conversation of the model reviews the result and its defects go back "
                         "for a fix, up to N times (no stronger model needed; default 0)")
-    s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
+    s.add_argument("--port", type=int, default=_env_number("REDLITE_PORT", "--port", "a number") or 8080,
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=None,
                    help="context of a server this command starts, and the window pi is told (default 131072; with "
@@ -1342,7 +1354,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")
     s.add_argument("--idle-unload", type=_idle_seconds, metavar="SECONDS",
-                   default=os.environ.get("REDLITE_DELEGATE_IDLE_UNLOAD") or None,
+                   default=_env_number("REDLITE_DELEGATE_IDLE_UNLOAD", "--idle-unload",
+                                       "a whole number of seconds from 1 up", _idle_seconds),
                    help="a server this command starts unloads the model after SECONDS without a request "
                         "(default: REDLITE_DELEGATE_IDLE_UNLOAD, else never)")
     s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
