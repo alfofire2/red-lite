@@ -57,6 +57,7 @@ cd "$(dirname "$0")/.."
 NAME="redlite-$V-macos-arm64"
 TARBALL="dist/$NAME.tar.gz"
 TAGGED=""     # commit of the tag vX.Y.Z, set by checks
+PROVEN=""     # commit the checks were made on, set by checks
 UNPACK=""
 DOWNLOAD=""
 UNPROVEN=""   # set while the tarball this run built has not passed its assertions
@@ -70,7 +71,7 @@ cleanup() {
 trap cleanup EXIT
 
 checks() {
-  local branch status head short a b c ids id names passed
+  local branch status head short a b c ids id some jobs macos found
 
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == main ]] || die "not on main (on $branch)"
@@ -84,6 +85,7 @@ checks() {
 
   git fetch --quiet --tags origin || die "cannot fetch from origin"
   head="$(git rev-parse HEAD)"
+  PROVEN="$head"
   short="$(git rev-parse --short HEAD)"
   [[ "$head" == "$(git rev-parse origin/main)" ]] ||
     die "HEAD ($short) is not origin/main ($(git rev-parse --short origin/main)): pull or push first, as its own command"
@@ -110,23 +112,34 @@ checks() {
   ids="$(gh run list --workflow ci.yml --commit "$head" --json databaseId |
     python3 -c 'import json, sys; print(*[r["databaseId"] for r in json.load(sys.stdin)])')" ||
     die "cannot read the CI runs with gh"
-  passed=""
+  jobs=""   # one line per job, "conclusion: name"; gh gives no conclusion for a job that has not finished
   for id in $ids; do
-    names="$(gh run view "$id" --json jobs |
-      python3 -c 'import json, sys; print(*[j["name"] for j in json.load(sys.stdin)["jobs"] if j["conclusion"] == "success"], sep="\n")')" ||
+    some="$(gh run view "$id" --json jobs |
+      python3 -c 'import json, sys; print(*[(j["conclusion"] or "still running") + ": " + j["name"] for j in json.load(sys.stdin)["jobs"]], sep="\n")')" ||
       die "cannot read the CI runs with gh"
-    passed="$passed$names"$'\n'
+    jobs="$jobs$some"$'\n'
   done
-  grep -q '^Linux / ' <<<"$passed" || die "no successful Linux CI job for $short"
-  if ! grep -q '^macOS / ' <<<"$passed"; then
+  grep -q '^success: Linux / ' <<<"$jobs" || die "no successful Linux CI job for $short"
+  macos="$(sed -n 's/^\([^:]*\): macOS \/ .*/\1/p' <<<"$jobs" | sort -u)"
+  if ! grep -qx success <<<"$macos"; then
+    # the flag is for a job that gave no result, not for one that ran and failed
+    if grep -qx failure <<<"$macos"; then
+      die "the macOS CI job for $short failed; --allow-no-macos-ci does not waive that"
+    fi
+    found="$(paste -s -d, - <<<"${macos:-none}")"
     [[ "$ALLOW_NO_MACOS" == 1 ]] ||
-      die "no successful macOS CI job for $short; rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
-    echo "release.sh: NOTE: no successful macOS CI job for $short, going on because of --allow-no-macos-ci"
+      die "no successful macOS CI job for $short (found: $found); wait for a running one, rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
+    echo "release.sh: NOTE: no successful macOS CI job for $short (found: $found), going on because of --allow-no-macos-ci"
   fi
 }
 
 assert_tarball() {
   local info got short b m
+
+  # a build takes minutes: a pull or a commit meanwhile would mix two commits under the name of the second
+  short="$(git rev-parse --short "$PROVEN")"
+  [[ "$(git rev-parse HEAD)" == "$PROVEN" ]] ||
+    die "HEAD moved to $(git rev-parse --short HEAD), the checks were made on $short; run it again"
 
   (cd dist && shasum -a 256 -c "$NAME.tar.gz.sha256") >/dev/null 2>&1 ||
     die "$TARBALL.sha256 does not match the tarball; move both away and run build again"
@@ -137,8 +150,7 @@ assert_tarball() {
   got="$(awk '$1=="version"{print $2}' "$info")" || got=""
   [[ "$got" == "$V" ]] || die "BUILDINFO says version $got, expected $V"
   got="$(awk '$1=="commit"{print $2}' "$info")" || got=""
-  short="$(git rev-parse --short HEAD)"
-  [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, HEAD is $short"
+  [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, the checks were made on $short"
 
   # what the linker did: BUILDINFO's minos line only repeats the variable
   for b in redlite-generate redlite-server redlite-engine redlite-qwen4 redlite-qwen4-server; do
@@ -163,7 +175,7 @@ publish() {
     tmp="$DOWNLOAD"
   fi
   if [[ -z "$TAGGED" ]]; then
-    run git tag -a "v$V" -m "Red Lite $V" HEAD
+    run git tag -a "v$V" -m "Red Lite $V" "$PROVEN"
   fi
   run git push origin "v$V"
   run gh release create "v$V" "$TARBALL" "$TARBALL.sha256" --title "Red Lite $V" --notes-file "$NOTES" --verify-tag
