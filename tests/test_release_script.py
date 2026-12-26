@@ -139,7 +139,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.write("VERSION", V + "\n\n")
         self.refused("the tree is not clean")
         self.git("checkout", "-q", "VERSION")
-        self.write("redlite/stray.py", "x = 1\n")   # untracked: package_release.sh would ship it
+        self.write("redlite/stray.py", "x = 1\n")   # untracked
         self.refused("the tree is not clean")
         self.git("config", "status.showUntrackedFiles", "no")
         self.refused("the tree is not clean")
@@ -259,6 +259,8 @@ class ReleaseScriptTests(unittest.TestCase):
         notes = self.notes()
         r = self.release("publish", V, "--notes", notes)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # the tag names the commit the checks were made on, not whatever HEAD is by then
+        self.assertIn(f"git tag -a v{V} -m Red\\ Lite\\ {V} {self.git('rev-parse', 'HEAD')}\n", r.stdout)
         self.assertIn(f"git push origin v{V}", r.stdout)
         self.assertIn(f"gh release create v{V} dist/{NAME}.tar.gz", r.stdout)
         self.assertIn(f"bottle.yml -f version={V} -f dry_run=false", r.stdout)

@@ -175,7 +175,7 @@ publish() {
     tmp="$DOWNLOAD"
   fi
   if [[ -z "$TAGGED" ]]; then
-    run git tag -a "v$V" -m "Red Lite $V" HEAD
+    run git tag -a "v$V" -m "Red Lite $V" "$PROVEN"
   fi
   run git push origin "v$V"
   run gh release create "v$V" "$TARBALL" "$TARBALL.sha256" --title "Red Lite $V" --notes-file "$NOTES" --verify-tag

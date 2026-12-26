@@ -47,7 +47,7 @@ or a rerun for the same commit succeeded.
 `build` and `publish` then check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum
 macOS of the five binaries. The commit is the one the checks were made on, and `HEAD` must still be there: a pull or a
 commit during the build makes `build` fail and remove its tarball. `publish` prints its commands and runs them only
-with `--yes`.
+with `--yes`, and the tag it makes names that commit, not `HEAD`.
 
 The Python part of the tarball (`python/redlite` and the `redlite-worker` skill) holds only files git tracks, with the
 content of the working tree. Ignored and untracked files, which the clean-tree check does not all see, stay out. When
