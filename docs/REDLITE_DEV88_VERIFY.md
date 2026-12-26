@@ -123,9 +123,10 @@ By series B's median wall is 0.85 and 1.28 ms under A's, its GPU busy 1.11 and 1
 ids of the plain decode. An earlier start at 14:44, right after the model checks, stopped before measuring anything: its
 plain decode was 69.8 tok/s and the script asks for 70.
 
-C says that the concurrent encoder with its barriers costs about 1.3 ms per pass by itself; the overlap gains about
-2.3 ms over C. C is also the least steady: three of its ten runs are under A's median and seven are 0.9 to 1.6 ms
-above it, for a reason not looked for.
+C says that the concurrent encoder with its barriers costs something by itself, 0.4 to 1.3 ms per pass, and that the
+cost is not steady. The table gives +1.29 ms of wall time and +0.94 of GPU busy; a repeat of the series by the reviewer
+on the same day gave +0.42 and +0.09. In the table's runs C has two levels: three of ten are under A's median and seven
+are 0.9 to 1.6 ms above it. The cause was not looked for. What the overlap gains over C is as uncertain.
 
 **Verdict.** The rule, written before the run: B at least 0.40 ms under A in wall time and 0.20 ms in GPU busy time, with
 every bit equal. D1 passes, and D2 (the switch on by default, judged on requests) can start. This is a time per pass of
@@ -162,4 +163,4 @@ CLAUDE.md, in the command list:
 
 docs/WHAT_DID_NOT_WORK.md, a row of the table:
 
-| dev88 | Qwen4 MTP verify pass on a concurrent encoder with a barrier after every dispatch (`RL_QWEN4_VERIFY_CONC=1 RL_QWEN4_VERIFY_GROUPS=0`, the control of the experts side by side) | M4 Max 48 GiB, ISTA IQ3_S, three-row passes, 2026-12-26: 26.40 ms against 25.11 on the serial encoder, medians of ten | the encoder type with its barriers costs about 1.3 ms per pass; it pays only where dispatches overlap (24.10 ms with the experts side by side) |
+| dev88 | Qwen4 MTP verify pass on a concurrent encoder with a barrier after every dispatch (`RL_QWEN4_VERIFY_CONC=1 RL_QWEN4_VERIFY_GROUPS=0`, the control of the experts side by side) | M4 Max 48 GiB, ISTA IQ3_S, three-row passes, 2026-12-26: 26.40 ms against 25.11 on the serial encoder, medians of ten | the encoder type with its barriers costs 0.4 to 1.3 ms per pass, unsteady (a repeat on the same day gave +0.42 ms), cause not looked for; it pays only where dispatches overlap (24.10 ms with the experts side by side) |
