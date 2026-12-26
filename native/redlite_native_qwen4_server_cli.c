@@ -332,7 +332,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         rl_qwen4_metal_get_stats(c->m, &st);
         *status = RL_SERVER_CONTEXT_EXCEEDED;
         snprintf(error, cap, "prompt is too long: %d tokens > %u maximum; this Mac has no memory for a longer state (start the "
-                 "server with --kv f16 or a smaller --cache-mib)", needed, st.state_positions - 1u);
+                 "server with %sa smaller --cache-mib)", needed, st.state_positions - 1u, st.kv_f16 ? "" : "--kv f16 or ");
         return 0;
     }
     error[0] = '\0';

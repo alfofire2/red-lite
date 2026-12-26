@@ -338,7 +338,8 @@ def reserve_check(args) -> bool:
         error = out.get("error") or {}
         m = re.match(r"prompt is too long: (\d+) tokens > (\d+) maximum; this Mac has no memory for a longer state", error.get("message", ""))
         report("2. a prompt with no room", status == 400 and error.get("code") == "context_length_exceeded" and bool(m)
-               and int(m[1]) > 512 and int(m[2]) in (255, 511), status, out)
+               and int(m[1]) > 512 and int(m[2]) in (255, 511)
+               and ("--kv f16" in error["message"]) == (os.environ.get("RL_QWEN4_KV_F16") != "1"), status, out)   # no advice it already follows
 
         status, out = ask([user(PROMPT), {"role": "assistant", "content": text}, user(FOLLOW_UP)])
         report("3. the refused request left the live state", answered(status, out)[3] > 0, status, out)

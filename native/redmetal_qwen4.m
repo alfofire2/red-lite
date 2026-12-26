@@ -1307,19 +1307,20 @@ static int q4m_grow(rl_qwen4 *m, uint32_t need, char *error, size_t cap) {
     const size_t bytes[4] = {((size_t)want + 32u) * kvw, ((size_t)want + 32u) * kvw, (size_t)want * ix, ((size_t)(want / in->kpool) + 33u) * ix};
     /* the budget of a grow, never of the open: Metal's own limit or 0.70 of the memory (NATIVE_WORKING_SET_FRACTION of
      * redlite/planner.py, the limit behind the launcher's warning), because an allocation succeeds and the GPU fails later:
-     * a run at 35.2 GiB did, below the 37.4 GiB Metal recommends on 48 GiB (docs/WHAT_DID_NOT_WORK.md). The new buffers count
-     * whole: the old ones are given back late (docs/REDLITE_DEV88_MEMORY.md). RL_QWEN4_GROW_BUDGET_MIB replaces it (tests) */
+     * a run at 35.2 GiB did, below the 37.4 GiB Metal recommends on 48 GiB (docs/WHAT_DID_NOT_WORK.md). A grow adds what the
+     * buffers get longer by and, for a moment, twice the longest one it replaces: the one being copied, and the one before it,
+     * which is given back late (docs/REDLITE_DEV88_MEMORY.md, "The budget"). RL_QWEN4_GROW_BUDGET_MIB replaces it (tests) */
     const char *bm = getenv("RL_QWEN4_GROW_BUDGET_MIB");
     const double budget = bm ? strtod(bm, NULL) * 1048576.0 : MIN((double)g->eng->dev.recommendedMaxWorkingSetSize, 0.70 * (double)NSProcessInfo.processInfo.physicalMemory);
     if (g->state_cap) {
-        uint64_t adds = 0;
+        uint64_t adds = 0, longest = 0;
         for (uint32_t l = 0; l < in->n_layer + (in->has_mtp ? 1u : 0u); ++l) {
             if (m->layers[l].recurrent) continue;
             const q4m_layer *t = &g->layers[l];
             const size_t have[4] = {t->kcache.length, t->vcache.length, t->idx_raw.length, t->idx_pool.length};
-            for (int k = 0; k < 4; ++k) adds += have[k] < bytes[k] ? bytes[k] : 0u;
+            for (int k = 0; k < 4; ++k) if (have[k] < bytes[k]) { adds += bytes[k] - have[k]; longest = MAX(longest, (uint64_t)have[k]); }
         }
-        if ((double)g->eng->dev.currentAllocatedSize + (double)adds > budget) { snprintf(error, cap, "attention cache allocation failed (%u positions)", want); return 0; }
+        if ((double)g->eng->dev.currentAllocatedSize + (double)(adds + 2u * longest) > budget) { snprintf(error, cap, "attention cache allocation failed (%u positions)", want); return 0; }
     }
     if (!q4m_kv_drain(g, error, cap)) return 0;   /* they write these buffers; every other pass has been waited for */
     const double t0 = q4m_ms();
@@ -1504,6 +1505,7 @@ void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out) {
     out->blk_score_bytes = g->blk_score.length;
     out->attn_blocks = g->attn_blocks;
     out->state_positions = g->state_cap;
+    out->allocated_bytes = (uint64_t)g->eng->dev.currentAllocatedSize;
     for (uint32_t l = 0; g->layers && l < m->info.n_layer + (m->info.has_mtp ? 1u : 0u); ++l) {
         const q4m_layer *t = &g->layers[l];
         out->state_bytes += t->kcache.length + t->vcache.length + t->idx_raw.length + t->idx_pool.length;
