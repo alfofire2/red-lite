@@ -406,6 +406,25 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopR
             self.assertIn("(the cut answer, 5007 characters; its end:)", long_cut)
             self.assertLess(len(long_cut), 1500)
 
+    def test_a_missing_cwd_fails_before_any_server_is_probed_or_started(self):
+        from redlite import cli
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker.shutil, "which", return_value="/x/pi"), \
+                mock.patch.object(worker, "foreign_server", return_value=None) as probe, \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker, "ensure_server", return_value=False) as ensure:
+            missing = Path(d) / "typo"
+            r = worker.delegate("task", missing, port=1)
+            self.assertEqual(r, {"ok": False, "error": f"--cwd {missing}: not a directory"})
+            for flags in ([], ["--json"], ["--review", "1"]):
+                with self.subTest(flags=flags), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(cli.main(["delegate", "--port", "1", "--cwd", str(missing), *flags, "x"]), 1)
+                if flags == ["--json"]:
+                    self.assertEqual(json.loads(out.getvalue()), r)
+                else:
+                    self.assertEqual(out.getvalue(), f"DELEGATE FAILED: {r['error']}\n")
+            ensure.assert_not_called()
+            probe.assert_not_called()
+
     def test_no_server_and_no_start_is_a_clear_failure(self):
         with tempfile.TemporaryDirectory() as d:
             r = worker.delegate("task", Path(d), port=1, start_server=False)

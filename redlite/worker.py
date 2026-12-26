@@ -562,6 +562,8 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
+    if not os.path.isdir(cwd):   # before a server is started for it
+        return {"ok": False, "error": f"--cwd {cwd}: not a directory"}
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
     def stranger() -> dict | None:
