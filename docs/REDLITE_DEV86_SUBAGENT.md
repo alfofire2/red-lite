@@ -120,8 +120,9 @@ running. pi runs with a provider written to a temporary directory, without exten
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
 reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
 exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
-leaves the files the model changed in place. 130 after Ctrl-C and 143 after SIGTERM: no report; pi, the commands it
-runs and a server that was still loading for this call were stopped (dev88).
+leaves the files the model changed in place. 130 after Ctrl-C, 143 after SIGTERM and 129 after SIGHUP (a closed
+terminal, a dropped ssh session): no report; pi, the commands it runs and a server that was still loading for this
+call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
 
 **The report** is short and written for the planner that reads it:
 
@@ -145,11 +146,15 @@ and llama-server re-reads only the new tokens. Without a name every task starts 
 conversation of the same model with no memory of the first, reasoning `high`, no context files and without pi's
 `edit` and `write` tools, checks the result against the task and answers `LGTM` or a numbered list of verified
 defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
-changed anyway are recorded.
+changed anyway are recorded. A review that was stopped (time limit, loop guard, output limit) or whose request failed
+reviewed nothing: its section then begins `(the review did not finish: REASON; the work is NOT reviewed; its last text
+follows)`. The exit code stays 0, since the task itself ended normally; with `--json`, `reviews[].ok` is false
+(dev88).
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
 50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
-was left to say why.
+was left to say why. Logs, sessions and the server log quote tasks, source files and command output, so `delegate`
+sets `~/.cache/redlite` to mode 0700, also when it is there already: no other user of the Mac reads them (dev88).
 
 ### dev87 (2026-12-23): the native server and an API key
 
@@ -160,9 +165,10 @@ is passed on to it and is an error without `--native`; `--idle-unload` (or `REDL
 too (dev88). A server already running on the port is used as it is; pass `--context N` when it
 runs with less than 131072, so that pi is told the right window.
 
-`--api-key-file FILE` checks that the file exists, as `serve` does, gives pi the command `!head -n 1 FILE` (as
+`--api-key-file FILE` checks the file as `serve` does, gives pi the command `!head -n 1 FILE` (as
 `setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option.
-`delegate` never opens the file, and the health probe sends no key (`GET /health` needs none on either server). A
+In 0.11.0 `delegate` never opened the file; since dev88 it reads it once, to check that it holds one usable line, and
+it does not keep, print or send the key. The health probe sends no key (`GET /health` needs none on either server). A
 tool the model runs could still print a key file it can reach, as with any file on disk, and what it prints is in the
 event log.
 
@@ -182,7 +188,7 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
 - you plan and review, the local model writes; you edit code yourself only for a point the worker failed twice;
 - one task at a time (the server has one slot), in the background when it is long; one `--session` per piece of
   work, a new name for unrelated work;
-- `--thinking high` by default, `low` for mechanical edits, `xhigh` rarely and with a longer `--timeout`;
+- `--thinking high` by default, `low` when energy or time matters, `xhigh` rarely and with a longer `--timeout`;
 - a brief states the goal, the files to touch and not to touch, concrete acceptance criteria, the conventions it
   cannot guess, and the exact verification command it must run;
 - after every run: read the diff, run the tests yourself, check each criterion; send corrections in the same
@@ -192,7 +198,8 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
 The skill's advice on effort comes from section 9. In that one run per setting, `xhigh` passed no more tasks than
 `high`, wrote 1.7 times the tokens and took 2.2 times the wall time, and lost one task to the time limit; a planner
 that picks it for a hard problem should give the task a longer `--timeout`. `low` passed as many tasks as `high`
-with 24 % fewer tokens.
+with 24 % fewer tokens there, and with about a sixth fewer over seven runs on four builds (section 10), the number
+the skill quotes.
 
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context

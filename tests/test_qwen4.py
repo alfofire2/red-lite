@@ -306,6 +306,47 @@ class Qwen4Tests(unittest.TestCase):
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("cannot listen on 127.0.0.1:81: Permission denied\n", err.getvalue())
 
+    def test_the_port_check_takes_the_hosts_llama_server_takes(self):
+        with tempfile.TemporaryDirectory() as d, socket.socket() as other, \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                mock.patch.object(cli, "run_qwen4_server", return_value=0) as run, \
+                mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            model = Path(d) / "m.gguf"
+            model.write_bytes(b"x")
+            other.bind(("127.0.0.1", 0))
+            port = other.getsockname()[1]
+            other.close()
+
+            def serve(*rest):
+                err.seek(0), err.truncate(), run.reset_mock()
+                try:
+                    return cli.main(["serve", "--qwen4", str(model), "--port", str(port), *rest])
+                except SystemExit as e:
+                    return e.code
+
+            both, long = "127.0.0.1,::1", "x" * 70
+            for rest in (("--host", "/tmp/x.sock"), ("--host", f"/tmp/{long}/x.sock"), ("--host", both),
+                         ("--host", " 127.0.0.1 ,, /tmp/x.sock"), ("--engine-args", "--host", both)):
+                with self.subTest(rest=rest):
+                    self.assertEqual(serve(*rest), 0, err.getvalue())
+                    self.assertEqual(run.call_args.args[0][-1 if rest[0] == "--engine-args" else
+                                                            run.call_args.args[0].index("--host") + 1], rest[-1])
+            for rest in (("--native", "--host", both, "--api-key-file", str(model)), ("--host", f"127.0.0.1,{long}")):
+                with self.subTest(rest=rest):   # the native server takes one host; a label has at most 63 characters
+                    self.assertEqual(serve(*rest), 2)
+                    self.assertIn("cannot listen on ", err.getvalue())
+                    run.assert_not_called()
+            with socket.socket() as taken:
+                taken.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                taken.bind(("127.0.0.1", port))
+                taken.listen()
+                for host in (both, "::1, 127.0.0.1", "/tmp/x.sock,127.0.0.1"):
+                    with self.subTest(host=host):
+                        self.assertEqual(serve("--host", host), 2)
+                        self.assertIn(f"127.0.0.1:{port} is in use", err.getvalue())
+                        run.assert_not_called()
+
     def test_native_takes_the_first_build_on_disk(self):
         ista = "ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
         swift = "SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf"

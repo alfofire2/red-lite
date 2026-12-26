@@ -168,8 +168,10 @@ for the next one. The default, 0, never does. `redlite-server` (Qwen3) refuses t
 **While the model is out.** The process, its port and the tokenizer stay. `GET /health` answers at once with
 `"status":"ok"` and `"loaded":false`; `/v1/models` and token counting answer too, and none of them loads the
 model. A chat request loads it first and waits; a streaming client gets the usual pings meanwhile. If the load fails, that request gets
-HTTP 500 `the model could not be loaded: WHY` and the next one tries again. A model file or table whose size or date
-changed since the start is refused that way: restart the server. An interrupt during a load waits for the load to end.
+HTTP 500 `the model could not be loaded (the reason is in the server's log)` and the next one tries again. The log
+line is `model load failed: WHY`; WHY can hold the path of a file, so it does not go to the client. A model file or
+table whose size or date changed since the start is refused that way: restart the server. An interrupt during a load
+waits for the load to end.
 
 **What is written to disk.** With `--state-dir`, at each unload: the state of the whole conversation, and the state at
 the end of the last prompt, 50.7 KiB per token each with `--mtp`; a file that exists is not written again. When the two
@@ -245,6 +247,8 @@ before it starts the engine, and ends with exit 2 when somebody holds it. Both e
 so a second `serve` during the first one's load is refused too, and so is one next to a login service. An address that
 cannot be taken for another reason (a port this user may not bind, an address this Mac does not have) ends `serve`, `service
 install` (exit 2) and `delegate` (exit 1) at once with `cannot listen on HOST:PORT: REASON`. `--dry-run` does not look.
+llama-server's other forms of `--host` pass the check too: each address of a comma-separated list is looked at on its
+own, and a UNIX socket path (`.sock`) is not looked at. The native server takes one address.
 
 **Which build.** `serve --qwen4 --native` without a name takes the first of these on disk, whatever the RAM:
 
@@ -260,12 +264,13 @@ on that file, and 18432 MiB hold all of its experts. The default without `--nati
 before, the engine stayed. One that arrives while the engine is being started is sent to it as soon as it exists. A
 `delegate` that is interrupted stops pi and the commands pi runs. A server that `delegate`
 started is stopped when it does not answer in 600 s, or when `delegate` is interrupted while it loads: SIGTERM, 30 s,
-SIGKILL. One that answered is left running, as before.
+SIGKILL. A further signal does not cut that short. One that answered is left running, as before.
 
 | `redlite delegate` ends with | When |
 | --- | --- |
 | 130 | Ctrl-C |
 | 143 | SIGTERM |
+| 129 | SIGHUP: a closed terminal, a dropped ssh session (under `nohup` the run goes on) |
 | 1 | also when another server is on the port (`DELEGATE FAILED`) |
 
 The other exit codes are unchanged.

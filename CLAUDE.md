@@ -98,9 +98,9 @@ redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on
 redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME [--native] --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs (never installed on a Mac yet: only dry runs and fakes)
 redlite serve --qwen4 [NAME] [--native] [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S, dev88: with --native the server's own; no NAME with --native: the first build on disk, ISTA IQ3_S before the others; a busy port is exit 2 before the engine starts
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
-redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87) (docs/REDLITE_DEV86_SUBAGENT.md)
+redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87), dev88: 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM; 0 also when a --review did not finish (the report says so) (docs/REDLITE_DEV86_SUBAGENT.md)
 redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload (dev88: with --native too) of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
-redlite delegate --native [--state-dir DIR] [--api-key-file FILE] ...   # dev87: the server delegate starts is redlite-qwen4-server (its default context unless --context; REDLITE_DELEGATE_NATIVE=1); --api-key-file: the path goes to a started server and to pi ("!head -n 1 FILE"), delegate never reads the key and /health is probed without it
+redlite delegate --native [--state-dir DIR] [--api-key-file FILE] ...   # dev87: the server delegate starts is redlite-qwen4-server (its default context unless --context; REDLITE_DELEGATE_NATIVE=1); --api-key-file: the path goes to a started server and to pi ("!head -n 1 FILE"), delegate checks the file and keeps no key, /health is probed without it
 redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlite-qwen4-server, pi, the redlite-worker skill
 redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
 python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
@@ -246,14 +246,14 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy). dev87: the same core also
    serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`). dev88
-   (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on its own threads (`start_count`, at most
-   two; a rendered prompt over 8 bytes per context token, and over 1 MiB, is a 413 before it is tokenized), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
+   (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on the reader thread that read the request
+   (`answer_count`, so up to `readers`, 8, at once; a rendered prompt over 8 bytes per context token, and over 1 MiB, is a 413 before it is tokenized), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
    tokenizer, no state, no shared buffer. `sink_emit` asks every 250 ms whether the client is still there, also while
    nothing is written; the Qwen4 prefill stops at the next chunk when an empty emit returns 0 and keeps the ids read
    (`partial`). Threads: the accepting thread only accepts and pings the queue and must never wait on a client; a detached
    reader per connection (at most `readers`, 8, on an 8 MiB stack; the next waits in the listen backlog, after
-   `reader_wait_ms` a fixed 503) reads, parses and answers or queues
-   it (`handle_connection`); the worker generates; up to two count threads tokenize. Anything a reader reaches is under
+   `reader_wait_ms` a fixed 503) reads, parses and answers (token counts included) or queues
+   it (`handle_connection`); the worker generates. Anything a reader reaches is under
    `q->mu` (or the refusal log's own mutex), constant after start, or per call; shutdown waits for the readers before
    anything is destroyed. A read there goes through `recv_by` with a deadline (`header_ms`; a body must keep
    arriving at 16 KiB/s and may fall behind by `body_grace_ms`; `drain_nokey_ms`, `drain_ms`), and a GET body is not read. A body holds at most
@@ -263,6 +263,11 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    `rl_server_run` as `cfg.listen_fd`; what can be refused without the model is checked before the load. With
    `idle_unload_s` the worker thread, and only it, calls `rl_server_backend.unload` and `.load`, never beside `generate`;
    `count_tokens` must work while unloaded, and `/health` says `"loaded"`.
+   Review of 2026-12-26 (`docs/REDLITE_DEV88_REVIEW.md`): without an API key a request with a web page's `Origin` is a
+   403 (`foreign_origin`); a full queue is swept of clients that left before a request is refused (`sweep_left`, which
+   must skip `q->held`, the job the worker uses for a load without `q->mu`); an answer cut by `*stop` is a 503 or an
+   `error` event, never a finished answer (`cut` in `run_chat`); client, model or loader text goes to the core's log
+   only through `log_text`.
    Fuzz (`docs/REDLITE_DEV88_FUZZ.md`): `native/redlite_native_server_fuzz.c` runs in `make sanitize` and `make native`,
    on the core's public header only; a change to the server core must keep it green.
 

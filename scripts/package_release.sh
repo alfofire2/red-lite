@@ -61,9 +61,19 @@ done
 
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$ROOT/VERSION" "$STAGE/"
 # dev57: the Python launcher (pure stdlib) travels with the binaries, for Homebrew and tarball users
-mkdir -p "$STAGE/python" && cp -R "$ROOT/redlite" "$STAGE/python/" && find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
-# the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package
-mkdir -p "$STAGE/python/integrations/claude-code" && cp -R "$ROOT/integrations/claude-code/redlite-worker" "$STAGE/python/integrations/claude-code/"
+# (the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package)
+SKILL=integrations/claude-code/redlite-worker
+mkdir -p "$STAGE/python/$(dirname "$SKILL")"
+if [[ -e "$ROOT/.git" ]]; then
+  # tracked files only, as they are in the working tree: an ignored one (.DS_Store, a log) must not be published
+  (cd "$ROOT" && git ls-files -z -- redlite "$SKILL" | tar --null -T - -cf -) | tar -xf - -C "$STAGE/python"
+else
+  # a source tree without git has no list of its files. No caller needs this today: release.sh and ci.yml run in a
+  # checkout, and Homebrew installs the finished tarball.
+  cp -R "$ROOT/redlite" "$STAGE/python/"
+  cp -R "$ROOT/$SKILL" "$STAGE/python/$(dirname "$SKILL")/"
+  find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
+fi
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 git -C "$ROOT" diff --quiet 2>/dev/null || COMMIT="$COMMIT+dirty"
 {

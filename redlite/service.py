@@ -158,7 +158,7 @@ def port_busy(host: str, port: int) -> str | None:
         try:
             socket.create_connection((h, port), timeout=1).close()
             return f"{host}:{port} is in use: another server answers there (lsof -nP -iTCP:{port} -sTCP:LISTEN names it); stop it or pass another --port"
-        except OSError:
+        except (OSError, UnicodeError):
             pass
     for h in (host, *{"127.0.0.1": ["0.0.0.0"], "0.0.0.0": ["127.0.0.1"], "::": ["127.0.0.1", "0.0.0.0"]}.get(host, [])):
         try:
@@ -166,6 +166,8 @@ def port_busy(host: str, port: int) -> str | None:
             with socket.socket(family, kind) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # a port in TIME_WAIT is free
                 s.bind(where)
+        except UnicodeError:   # a label over 63 characters, for one: it never becomes a lookup
+            raise PortError(f"cannot listen on {host}:{port}: not a valid host name") from None
         except OSError as e:
             line = f"cannot listen on {host}:{port}: {e.strerror or e}"
             if e.errno != errno.EADDRINUSE:

@@ -252,10 +252,10 @@ model's own summary, the files it changed and the run's numbers.
   is told, and `--state-dir DIR` for its checkpoints.
 - **API key.** Up to 0.10.1 `delegate` sends none, so it cannot use a server started with `--api-key-file`.
   From 0.11.0: `redlite delegate --api-key-file FILE` gives the path to a server it starts and to pi, which reads the
-  key at request time; `delegate` never opens the file (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
+  key at request time; `delegate` keeps and sends no key itself (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 123 an answer cut at the output
   limit, 1 nothing could start (pi missing,
-  no server) or another server holds the port, 130 or 143 interrupted (after 0.11.0);
+  no server) or another server holds the port, 129, 130 or 143 interrupted (after 0.11.0);
   `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**

@@ -138,21 +138,23 @@ class IdleUnloadTests(unittest.TestCase):
 
     def test_a_failed_load_is_an_error_and_the_next_request_tries_again(self):
         srv = self.server("--load-ms", "2000", "--fail-loads", "3")   # longer than the accept loop's 250 ms: a ping goes out first
-        why = "the model could not be loaded: [fake] no memory"
+        why = "the model could not be loaded (the reason is in the server's log)"
         self.wait_unloaded(srv)
         resp, data = self.post(srv, CHAT, "hi")
         self.assertEqual((resp.status, json.loads(data)["error"]["message"], json.loads(data)["error"]["type"]), (500, why, "server_error"))
+        answers = data.decode()
         resp, data = self.post(srv, MESSAGES, "hi")
         self.assertEqual((resp.status, json.loads(data)["error"]), (500, {"type": "api_error", "message": why}))
         text = self.read_all(self.open(srv, CHAT, "hi", stream=True))   # its headers went out with the first ping
         self.assertIn("HTTP/1.1 200", text)
         self.assertIn(why, text)
+        self.assertNotIn("/Users/", answers + data.decode() + text)   # the backend's reason holds a path
         health = self.health(srv)
         self.assertEqual((health["status"], health["loaded"]), ("ok", False))
         self.echo(srv)
         self.assertTrue(self.health(srv)["loaded"])
         log = self.log(srv)
-        self.assertEqual((log.count("[redlite-server] model load failed: [fake] no memory"), log.count("[fake] load ")), (3, 4), log)
+        self.assertEqual((log.count("[redlite-server] model load failed: [fake] open /Users/x/\\u001b[31mmodel.gguf failed: "), log.count("[fake] load ")), (3, 4), log)
 
     def test_a_client_that_left_loads_nothing(self):
         srv = self.server("--load-ms", "2000")
@@ -166,6 +168,22 @@ class IdleUnloadTests(unittest.TestCase):
         log = self.log(srv)
         self.assertIn("client closed the connection while queued", log)
         self.assertNotIn("[fake] load ", log)
+
+    def test_a_sweep_of_the_full_queue_leaves_the_request_that_waits_for_the_load(self):
+        """The worker holds that request without the lock: under the sanitizers a sweep that frees it is a report."""
+        srv = self.server("--load-ms", "2000", "--queue", "1")
+        while "model unloaded" not in srv.proc.stderr.readline():
+            pass
+        first = self.open(srv, CHAT, "first")
+        while "[fake] load 1" not in srv.proc.stderr.readline():
+            pass
+        self.open(srv, CHAT, "second").close()
+        first.close()
+        self.assertEqual(self.health(srv)["queued"], 2)   # full: nothing runs during a load, so one more than --queue
+        self.assertEqual(self.echo(srv, "live")["choices"][0]["message"]["content"], "Echo: live")
+        log = self.log(srv)
+        self.assertEqual(log.count("client closed the connection while queued"), 2, log)
+        self.assertIn("shut down cleanly", log)
 
     def test_sigint_and_sigterm_while_unloaded(self):
         for sig in (signal.SIGINT, signal.SIGTERM):

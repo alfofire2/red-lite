@@ -11,7 +11,7 @@
  * Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,
  * GET /v1/models[/ID], GET /health.
  * With an API key (rl_server_config.api_key, --api-key-file) every request but GET /health needs
- * "Authorization: Bearer KEY" or "x-api-key: KEY".
+ * "Authorization: Bearer KEY" or "x-api-key: KEY". Without one a request with a web page's Origin gets 403 (dev88).
  * dev59: OpenAI tool calling. `tools`, assistant `tool_calls` and `tool` messages are rendered exactly as the
  * model's own chat template does (RL_TOOLS_JSON: Qwen3-Next Instruct, RL_TOOLS_XML: Qwen3-Coder), and the calls the
  * model writes come back as `tool_calls` with finish_reason "tool_calls".

@@ -177,6 +177,21 @@ static void json_str(sb *b, const char *s, size_t n) {
     sb_put(b, "\"", 1u);
 }
 
+/* dev88: client or model text for the log, appended to b: one line without control characters. DEL and the C1 controls
+ * (U+009B starts an escape sequence on some terminals) come through JSON escaping. Returns b's text. */
+static const char *log_text(sb *b, const char *text, size_t n) {
+    size_t i = b->len;
+    json_escape(b, text, n);
+    if (!sb_reserve(b, 0)) return "(out of memory)";
+    b->data[b->len] = '\0';
+    for (; i < b->len; ++i) {
+        const unsigned char ch = (unsigned char)b->data[i], next = (unsigned char)b->data[i + 1u];
+        if (ch == 0x7f) b->data[i] = '?';
+        else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b->data[i] = b->data[i + 1u] = '?';
+    }
+    return b->data;
+}
+
 /* ------------------------------------------------------------------ JSON request parser */
 
 typedef struct {
@@ -1556,6 +1571,7 @@ static const char *status_text(int status) {
         case 200: return "OK";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
+        case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 408: return "Request Timeout";
@@ -1592,7 +1608,7 @@ static void send_json_error(int fd, int status, const char *message) {
 static void send_anthropic_error(int fd, int status, const char *message) {
     sb b = {0};
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
-    const char *type = status == 401 ? "authentication_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
+    const char *type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
                        status == 503 ? "overloaded_error" : status >= 500 ? "api_error" : "invalid_request_error";
     sb_printf(&b, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":", type);
     json_str(&b, message, strlen(message));
@@ -1624,6 +1640,25 @@ static int bearer_matches(const char *v, const char *e, const char *key) {
     volatile unsigned char diff = (unsigned char)(tlen != klen);
     for (size_t i = 0; i < klen; ++i) diff |= (unsigned char)(key[i] ^ (i < tlen ? t[i] : 0));
     return diff == 0;
+}
+
+/* dev88: 1 when the Origin value v[0..e) is a web page's that this Mac did not serve: "null", or http(s) with a host that is
+ * not exactly localhost, 127.0.0.1 or [::1]. Other schemes (app://, vscode-webview://) are installed software. */
+static int foreign_origin(const char *v, const char *e) {
+    static const char *const hosts[] = {"localhost", "127.0.0.1", "[::1]"};
+    while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    if (e - v == 4 && strncasecmp(v, "null", 4) == 0) return 1;
+    if (e - v >= 7 && strncasecmp(v, "http://", 7) == 0) v += 7;
+    else if (e - v >= 8 && strncasecmp(v, "https://", 8) == 0) v += 8;
+    else return 0;
+    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); ++i) {
+        const size_t n = strlen(hosts[i]);
+        if ((size_t)(e - v) < n || strncasecmp(v, hosts[i], n) != 0) continue;
+        const char *p = v + n;
+        if (p < e && *p == ':') for (p++; p < e && *p >= '0' && *p <= '9'; ++p) {}
+        if (p == e) return 0;   /* nothing but a port may follow: not localhost.evil.example, not localhost:80@evil.example */
+    }
+    return 1;
 }
 
 static int is_health(const http_request *req) {
@@ -1667,8 +1702,9 @@ static int drain_body(int fd, char *buf, size_t have, long long content_length, 
 }
 
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
- * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. The header
- * block has one deadline, a body must keep arriving (rl_server_config). A GET's body is not read. */
+ * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed; without
+ * api_key a web page's request (foreign_origin) is answered 403 there. The header block has one deadline, a body must
+ * keep arriving (rl_server_config). A GET's body is not read. */
 static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
                         char *msg, size_t msg_cap) {
     const char *api_key = cfg->api_key;
@@ -1706,7 +1742,7 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
 
     /* headers */
     long long content_length = -1;
-    int chunked = 0, bad_length = 0, expect = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0;
+    int chunked = 0, bad_length = 0, expect = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0, foreign = 0;
     for (char *h = line_end + 2; h < header_end;) {
         char *e = strstr(h, "\r\n");
         if (!e || e > header_end) break;
@@ -1727,6 +1763,8 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
                 chunked = 1;
             } else if (name_len == 6 && strncasecmp(h, "Expect", 6) == 0) {
                 expect = e - v >= 12 && strncasecmp(v, "100-continue", 12) == 0;
+            } else if (!api_key && name_len == 6 && strncasecmp(h, "Origin", 6) == 0) {
+                foreign |= foreign_origin(v, e);
             } else if (name_len == 17 && strncasecmp(h, "anthropic-version", 17) == 0) {
                 req->anthropic_version = 1;
             } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
@@ -1746,12 +1784,14 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
     }
     /* a client that waits for 100 Continue and has sent nothing sends no body after a refusal: nothing to drain */
     const int unsent = expect && len == header_len;
-    if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
-        /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
+    const int no_key = api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok);
+    if ((no_key || foreign) && !is_health(req)) {
+        /* drop a body that came with the headers or follows them (bounded), so the client reads the answer, not a reset */
         const int drained = chunked || bad_length || unsent ||
                             drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, cfg->drain_nokey_ms, stop);
         free(buf);
         if (!drained) return -1;
+        if (foreign) { set_error(msg, msg_cap, "cross-origin request refused: without an API key only web pages served from localhost are answered"); return 403; }
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }
@@ -2395,6 +2435,11 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     s.result = &result;
     const int ok = backend->generate(backend->ctx, &req, sink_emit, &s, &result, &status, error, sizeof(error));
 
+    /* dev88: the server's own stop flag cut the answer (stopped is not set after a stop sequence matched): an error, not a
+     * finished answer. What was held back and a half-written tool call are not sent */
+    const int cut = ok && s.stopped && !s.client_gone;
+    if (cut) { s.pending.len = 0; s.capturing = 0; }
+
     /* flush a held-back tail: a partial stop-sequence prefix, or incomplete UTF-8 (escaped as U+FFFD); dev86: in a
      * thinking section that never closed, the reasoning (trailing whitespace dropped) */
     if (ok && s.pending.len && !s.client_gone && !s.stop_matched) {
@@ -2415,8 +2460,10 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     if (ok && s.capturing && !s.client_gone) {
         if (!parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &call_count)) {
             /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
-            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %.*s\n", request_no,
-                    s.calls.len, (int)(s.calls.len < 2000u ? s.calls.len : 2000u), s.calls.data);
+            sb line = {0};
+            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
+                    s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
+            sb_free(&line);
             for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
             memset(calls, 0, sizeof(calls));
             call_count = 0;
@@ -2430,7 +2477,9 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
 
     if (!ok) {
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
-        fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, error);
+        sb line = {0};
+        fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, log_text(&line, error, strlen(error)));
+        sb_free(&line);
         if (s.stream && s.headers_sent) {
             if (!s.client_gone) sse_error(&s, status, error);
         } else if (!s.client_gone) {
@@ -2438,6 +2487,9 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         }
     } else if (s.client_gone) {
         fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens\n", request_no, result.completion_tokens);
+    } else if (cut) {   /* the words a queued request gets */
+        if (s.headers_sent) sse_error(&s, 503, "server is shutting down");
+        else send_api_error(fd, 503, "server is shutting down", s.anthropic);
     } else if (s.anthropic) {
         if (s.stream) a_stream_end(&s, calls, call_count, a_reason, &result);
         else a_response(fd, &s, backend->model_id, calls, call_count, a_reason, &result);
@@ -2503,6 +2555,7 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     chat_job *head, *tail;
+    chat_job *held;       /* dev88, under mu: the head, while the worker uses it for a load without mu */
     uint32_t waiting;     /* queued, not yet started */
     uint32_t running;     /* workers inside a generation */
     int closing;
@@ -2542,6 +2595,43 @@ static void ping_queued(chat_queue *q) {
     pthread_mutex_unlock(&q->mu);
 }
 
+/* dev88: under mu, takes the requests whose client has left off the queue and returns them as a list; the caller frees them
+ * after unlocking (drop_left). Not the head during an idle reload: the worker holds a pointer to it without mu, so freeing
+ * it here would be a use after free. The worker looks at that client itself when the load ends. */
+static chat_job *sweep_left(chat_queue *q) {
+    chat_job *left = NULL, *last = NULL;
+    for (chat_job **at = &q->head; *at;) {
+        chat_job *job = *at;
+        if (job != q->held && (job->sink.client_gone || client_closed(job->fd))) {
+            *at = job->next;
+            job->next = left;
+            left = job;
+            q->waiting--;
+        } else {
+            last = job;
+            at = &job->next;
+        }
+    }
+    q->tail = last;
+    return left;
+}
+
+static void drop_left(chat_job *left) {
+    while (left) {
+        chat_job *job = left;
+        left = job->next;
+        fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
+        rl_chat_request_free(&job->req);
+        close_client(job->fd);
+        free(job);
+    }
+}
+
+/* under mu: queue_max may wait behind the running ones */
+static int queue_full(const chat_queue *q, uint32_t limit) {
+    return q->waiting > limit || (q->waiting == limit && q->running >= q->workers);
+}
+
 /* waits for at most ms (CLOCK_REALTIME, the only clock pthread_cond_timedwait has on macOS: a clock change makes a wait
  * shorter or longer once, so the caller looks at mono_ms() again) */
 static void cond_wait_ms(pthread_cond_t *cv, pthread_mutex_t *mu, double ms) {
@@ -2574,13 +2664,19 @@ static void *chat_worker(void *user) {
         if (!job) { pthread_mutex_unlock(&q->mu); break; }
         if (!q->loaded && !(q->stop && *q->stop) && !job->sink.client_gone && !client_closed(job->fd)) {
             /* the job stays at the head meanwhile (one worker: nobody else takes it), so ping_queued reaches its client */
+            q->held = job;
             pthread_mutex_unlock(&q->mu);
             const double t0 = mono_ms();
             const int ok = be->load(be->ctx, why, sizeof(why));
             if (ok) fprintf(stderr, "[redlite-server] model loaded again in %.0f ms\n", mono_ms() - t0);
-            else fprintf(stderr, "[redlite-server] model load failed: %s\n", why);
+            else {
+                sb line = {0};
+                fprintf(stderr, "[redlite-server] model load failed: %s\n", log_text(&line, why, strlen(why)));
+                sb_free(&line);
+            }
             pthread_mutex_lock(&q->mu);
             q->loaded = ok;
+            q->held = NULL;
         }
         const int loaded = q->loaded;
         q->head = job->next;
@@ -2597,8 +2693,8 @@ static void *chat_worker(void *user) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
             rl_chat_request_free(&job->req);
         } else if (!loaded) {
-            char msg[640];
-            snprintf(msg, sizeof(msg), "the model could not be loaded: %s", why);
+            /* not the reason: a loader's message can hold the path of the model */
+            static const char msg[] = "the model could not be loaded (the reason is in the server's log)";
             if (job->sink.headers_sent) sse_error(&job->sink, 500, msg);
             else send_api_error(job->fd, 500, msg, job->req.anthropic);
             rl_chat_request_free(&job->req);
@@ -2643,17 +2739,11 @@ static void refuse(int fd, const http_request *req, int status, const char *mess
         path_len = RL_SERVER_LOG_PATH;
         while (path_len && ((unsigned char)path[path_len] & 0xc0u) == 0x80u) path_len--;
     }
-    json_escape(&b, method, strlen(method));
+    log_text(&b, method, strlen(method));
     sb_puts(&b, " ");
-    json_escape(&b, path, path_len);
+    log_text(&b, path, path_len);
     sb_printf(&b, " %d: ", status);
-    json_escape(&b, message, strlen(message));
-    /* DEL and the C1 controls (U+009B starts an escape sequence on some terminals) come through JSON escaping */
-    for (size_t i = 0; !b.oom && i < b.len; ++i) {
-        const unsigned char ch = (unsigned char)b.data[i], next = (unsigned char)b.data[i + 1u];
-        if (ch == 0x7f) b.data[i] = '?';
-        else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b.data[i] = b.data[i + 1u] = '?';
-    }
+    log_text(&b, message, strlen(message));
     if (!b.oom) log_refusal(b.data);
     sb_free(&b);
     send_api_error(fd, status, message, anthropic);
@@ -2797,9 +2887,11 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         job->queued_ms = mono_ms();
         pthread_mutex_lock(&q->mu);
         const uint32_t limit = cfg->queue_max;
-        if (q->waiting > limit || (q->waiting == limit && q->running >= q->workers)) {   /* queue_max may wait behind the running ones */
+        chat_job *left = queue_full(q, limit) ? sweep_left(q) : NULL;   /* dev88: a client that left holds no place */
+        if (queue_full(q, limit)) {
             const uint32_t waiting = q->waiting;
             pthread_mutex_unlock(&q->mu);
+            drop_left(left);
             char busy[128];
             snprintf(busy, sizeof(busy), "server busy: %u requests already waiting (--queue %u)", waiting, limit);
             refuse(fd, &req, 503, busy, anth);
@@ -2814,6 +2906,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         q->waiting++;
         pthread_cond_signal(&q->cv);
         pthread_mutex_unlock(&q->mu);
+        drop_left(left);
         if (ahead) fprintf(stderr, "[redlite-server] request %lu queued behind %u\n", request_no, ahead);
         return; /* the worker answers and closes fd */
     } else {

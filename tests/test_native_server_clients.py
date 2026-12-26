@@ -204,7 +204,7 @@ class ClientTests(unittest.TestCase):
 
     def test_the_log_line_has_no_control_character_and_no_empty_field(self):
         srv = self.server()
-        for line in (b"GET /a\x7f\xc2\x9bb HTTP/1.1", b"nonsense"):
+        for line in (b"GET /a\x7f\xc2\x9bb HTTP/1.1", b"nonsense", b"GET /v1/models/m\x1b[31m\x7f HTTP/1.1"):
             with socket.create_connection(("127.0.0.1", srv.port), timeout=10) as sock:
                 sock.sendall(line + b"\r\n\r\n")
                 while sock.recv(4096):
@@ -212,6 +212,25 @@ class ClientTests(unittest.TestCase):
         log = self.log(srv)
         self.assertIn("refused GET /a???b 404: ", log)
         self.assertIn("refused - - 400: ", log)
+        # the message of a refusal can hold client text too (a model id)
+        self.assertIn('404: model \\"m\\u001b[31m?\\" not found', log)
+        for char in "\x1b\x7f\x9b":
+            self.assertNotIn(char, log)
+
+    def test_client_and_model_text_is_escaped_in_the_log(self):
+        srv = self.server("--tool-format", "qwen4")
+        resp, data = self.post(srv, CHAT, "hi", reasoning_effort="\x1b[31m\nFAKE\x7f")
+        self.assertEqual(resp.status, 400, data)   # queued, then refused by the backend: not a refusal line
+        forged = "[redlite-server] forged line"
+        call = f"__emit__:<tool_call>\x1b]0;pwn\x07\x9b\n{forged} </tool_call>"
+        self.assertEqual(self.post(srv, CHAT, call, tools=[WEATHER_OAI], reasoning_effort="off")[0].status, 200)
+        log = self.log(srv)
+        self.assertRegex(log, r"request \d+ failed: reasoning_effort ")
+        self.assertRegex(log, r"request \d+: unparsed tool call \(\d+ bytes, sent as text\): <tool_call>")
+        for char in "\x1b\x07\x7f\x9b":
+            self.assertNotIn(char, log)
+        for line in log.splitlines():
+            self.assertFalse(line.startswith(("FAKE", forged)), line)
 
     def test_refused_requests_are_in_the_log_without_the_key(self):
         key = Path(self.tmp.name) / "key"
@@ -582,6 +601,81 @@ class ClientTests(unittest.TestCase):
             self.assertFalse(running(), path)
         self.assertEqual(self.log(srv).count("client disconnected after"), 2)
 
+    def test_clients_that_left_give_their_queue_places_back(self):
+        srv = self.server("--queue", "2", "--token-delay-ms", "200")
+        self.open(srv, CHAT, "x" * 60)   # 22 tokens, 4.4 s
+        for path in (CHAT, MESSAGES):
+            self.open(srv, path, "gone").close()
+        resp, data = self.post(srv, CHAT, "live")
+        self.assertEqual(resp.status, 200, data)
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: live")
+        self.assertEqual(self.log(srv).count("client closed the connection while queued"), 2)
+
+    # what marks a finished answer on either API; content chunks carry "finish_reason":null
+    NORMAL_END = ('"finish_reason":"', "[DONE]", "end_turn", "message_delta", "message_stop")
+
+    def interrupted(self, args, path, content, **extra) -> tuple[str, str]:
+        """The raw answer to a request during which the server got SIGINT, and the log."""
+        srv = self.server(*args)
+        sock = self.open(srv, path, content, **extra)
+        time.sleep(0.6)
+        log = self.log(srv)
+        self.assertEqual(srv.proc.returncode, 0, log)
+        text = self.answer(sock).decode()
+        for word in self.NORMAL_END:
+            self.assertNotIn(word, text)
+        self.assertRegex(log, r"request \d+: prompt=.* \(shutdown\)")
+        self.assertIn("shut down cleanly", log)
+        return text, log
+
+    def assert_shutdown_status(self, text, path):
+        head, body = text.split("\r\n\r\n", 1)
+        self.assertTrue(head.startswith("HTTP/1.1 503 "), text)
+        error = json.loads(body)["error"]
+        self.assertEqual((error["message"], error["type"]),
+                         ("server is shutting down", "server_error" if path == CHAT else "overloaded_error"))
+
+    def assert_shutdown_event(self, text, path):
+        head, body = text.split("\r\n\r\n", 1)
+        self.assertTrue(head.startswith("HTTP/1.1 200 "), text)
+        last = parse_sse(body.replace(PINGS[CHAT], "").encode())[0][-1] if path == CHAT else parse_events(body.encode())[-1][1]
+        self.assertEqual((last["error"]["message"], last["error"]["type"]),
+                         ("server is shutting down", "server_error" if path == CHAT else "overloaded_error"))
+
+    def test_an_answer_cut_by_a_shutdown_is_an_error(self):
+        slow = ("--token-delay-ms", "50")
+        for path in (CHAT, MESSAGES):
+            with self.subTest(path=path, stream=False):
+                self.assert_shutdown_status(self.interrupted(slow, path, "0123456789" * 30)[0], path)
+            with self.subTest(path=path, stream=True):
+                text, _ = self.interrupted(slow, path, "0123456789" * 30, stream=True)
+                self.assert_shutdown_event(text, path)
+                self.assertIn("Ech", text)   # what was streamed before the cut stays
+
+    def test_a_shutdown_while_the_prompt_is_read_is_an_error(self):
+        reads = ("--prefill-ms", "5000")
+        for path in (CHAT, MESSAGES):
+            for stream in (False, True):   # nothing was sent yet, so a stream gets the status too
+                with self.subTest(path=path, stream=stream):
+                    self.assert_shutdown_status(self.interrupted(reads, path, "hi", stream=stream)[0], path)
+            with self.subTest(path=path, pinged=True):
+                self.assert_shutdown_event(self.interrupted((*reads, "--ping-ms", "100"), path, "hi", stream=True)[0], path)
+
+    def test_a_shutdown_sends_neither_half_a_tool_call_nor_held_back_text(self):
+        call = '__emit__:Sure.\n<tool_call>\n{"name": "get_weather", "arguments": {"city": "' + "x" * 300
+        for path, tool in ((CHAT, WEATHER_OAI), (MESSAGES, WEATHER)):
+            with self.subTest(path=path, what="tool call"):
+                text, log = self.interrupted(("--token-delay-ms", "20"), path, call, tools=[tool], stream=True)
+                self.assert_shutdown_event(text, path)
+                self.assertIn('"Sur"', text)
+                for word in ("tool_call", "get_weather", "xxx"):
+                    self.assertNotIn(word, text)
+                self.assertNotIn("unparsed tool call", log)
+            with self.subTest(path=path, what="held back"):   # all of it may still begin the stop sequence
+                stops = {"stop" if path == CHAT else "stop_sequences": ["Echo: " + "x" * 200]}
+                text, _ = self.interrupted(("--token-delay-ms", "50"), path, "x" * 199, stream=True, **stops)
+                self.assert_shutdown_status(text, path)
+
     def test_a_client_that_stops_reading_is_dropped(self):
         srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
@@ -835,6 +929,34 @@ class ClientTests(unittest.TestCase):
             sys.stderr.write(out)
         self.assertEqual(srv.proc.returncode, 0, out[-3000:])
         self.assertIn("shut down cleanly", out)
+
+    def test_without_a_key_a_request_of_a_web_page_is_refused(self):
+        srv = self.server()
+        for origin in ("https://evil.example", "null", "http://localhost.evil.example", "http://127.0.0.1.evil.example",
+                       "http://localhost@evil.example", "http://localhost:80@evil.example", "HTTPS://evil.example:8080",
+                       "http://[::1].evil.example", "http://"):
+            resp, data = self.post(srv, CHAT, "hi", headers={"Origin": origin, "Content-Type": "text/plain"})
+            self.assertEqual((resp.status, json.loads(data)["error"]["message"]),
+                             (403, "cross-origin request refused: without an API key only web pages served from localhost are answered"), origin)
+        evil = {"Origin": "https://evil.example"}
+        resp, data = self.post(srv, MESSAGES, "hi", headers=evil)
+        self.assertEqual((resp.status, json.loads(data)["type"], json.loads(data)["error"]["type"]), (403, "error", "permission_error"))
+        resp, _ = srv.request("POST", CHAT, raw=b"not JSON", headers=evil)
+        self.assertEqual(resp.status, 403)   # before the body is parsed
+        self.assertEqual(srv.request("GET", "/health", headers=evil)[0].status, 200)
+        log = self.log(srv)
+        self.assertIn(f"refused POST {CHAT} 403: cross-origin", log)
+        self.assertNotIn("finish=", log)
+
+    def test_other_origins_and_a_key_pass(self):
+        srv = self.server()
+        for origin in (None, "http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:8080", "HTTP://LOCALHOST:3000",
+                       "https://localhost", "app://obsidian.md", "vscode-webview://abc"):
+            self.assertEqual(self.post(srv, CHAT, "hi", headers={"Origin": origin} if origin else None)[0].status, 200, origin)
+        srv = self.server("--api-key-file", self.keyed())
+        evil = {"Origin": "https://evil.example"}
+        self.assertEqual(self.post(srv, CHAT, "hi", headers={**evil, "Authorization": "Bearer sk-test-key"})[0].status, 200)
+        self.assertEqual(self.post(srv, CHAT, "hi", headers=evil)[0].status, 401)
 
     def test_the_body_of_a_refused_request_is_waited_for_less_without_a_key(self):
         with mock.patch.dict(os.environ, {"REDLITE_FAKE_DEADLINES_MS": "1000,1000,500,4000"}):

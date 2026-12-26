@@ -1,4 +1,5 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import contextlib
 import errno
 import fcntl
 import http.server
@@ -251,6 +252,30 @@ class WorkerTests(unittest.TestCase):
             r = worker.delegate_reviewed("task", Path("."), rounds=1)
         self.assertEqual((r["closed"], r["commands"]), (fix["closed"], fix["commands"]))
 
+    def test_a_review_that_did_not_finish_is_not_shown_as_a_verdict(self):
+        half = {"ok": False, "final": "Let me run the tests first.", "changed": [], "wall_s": 1}
+        for review, reason in (({**half, "exit": 125, "stopped": "loop", "error": ""}, "loop"),
+                               ({**half, "exit": 124, "stopped": "timeout", "error": ""}, "timeout"),
+                               ({**half, "exit": 123, "stopped": "answer cut", "error": ""}, "answer cut"),
+                               ({**half, "exit": 1, "stopped": "", "error": "the model request\nfailed: 500"},
+                                "the model request failed: 500"),
+                               ({**half, "exit": 7, "stopped": "", "error": ""}, "pi exit 7"),
+                               ({"ok": False, "error": "no Qwen4 server on port 1"}, "no Qwen4 server on port 1")):
+            with self.subTest(reason=reason), \
+                    mock.patch.object(worker, "delegate", side_effect=[{**REPORT_BASE, "final": "did it"}, review]):
+                r = worker.delegate_reviewed("task", Path("."), rounds=1)
+                text = worker.format_report(r)
+                self.assertEqual((r["ok"], r["exit"], r["reviews"][0]["ok"]), (True, 0, False))
+                self.assertTrue(text.startswith("DELEGATE DONE"))
+                self.assertIn("## Review 1 (a second conversation of the same model)\n(the review did not finish: "
+                              f"{reason}; the work is NOT reviewed; its last text follows)\n"
+                              + (review.get("final") or "(no verdict)"), text)
+        with mock.patch.object(worker, "delegate", side_effect=[{**REPORT_BASE, "final": "did it"},
+                                                                {**REPORT_BASE, "final": "LGTM"}]):
+            text = worker.format_report(worker.delegate_reviewed("task", Path("."), rounds=1))
+        self.assertIn("same model)\nLGTM", text)
+        self.assertNotIn("did not finish", text)
+
     def test_the_skill_asks_for_quiet_and_no_sleep_polling(self):
         skill = (Path(worker.__file__).resolve().parents[1]
                  / "integrations/claude-code/redlite-worker/SKILL.md").read_text()
@@ -258,6 +283,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("--session NAME --quiet --task-file -", skill)
         self.assertIn("Do not poll it with `sleep`", skill)
         self.assertIn("fix that point", skill)
+        self.assertIn("(the review did not finish: ", skill)   # the line format_report writes
 
     def test_pi_command(self):
         cmd = worker.pi_command("qwen4-35b-a3b", "do it", "high", None, None, True)
@@ -270,6 +296,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--session-id") + 1], "fix1")
         self.assertIn("--no-context-files", cmd)
 
+    def test_a_prompt_that_looks_like_an_option_or_a_file_reaches_pi_as_text(self):
+        for prompt in ("- a", "--dry-run x", "@a.py x"):
+            with self.subTest(prompt=prompt):
+                last = worker.pi_command("m", prompt, None, None, None, True)[-1]
+                self.assertNotIn(last[0], "-@")
+                self.assertEqual(last.lstrip(), prompt)
+        self.assertEqual(worker.pi_command("m", "fix - and @a.py", None, None, None, True)[-1], "fix - and @a.py")
+
     def test_report_text(self):
         base = {"ok": True, "exit": 0, "final": "All tests pass.", "changed": [" M a.py"], "wall_s": 6.7, "turns": 5,
                 "tool_calls": 4, "tool_errors": 0, "pi_output_tokens": 517, "thinking_chars": 45, "session": "", "stopped": ""}
@@ -281,6 +315,10 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("time limit", worker.format_report({**base, "ok": False, "exit": 124, "stopped": "timeout"}))
         self.assertIn("--session s1", worker.format_report({**base, "session": "s1"}))
         self.assertTrue(worker.format_report({"ok": False, "error": "no server"}).startswith("DELEGATE FAILED: no server"))
+
+    def test_the_help_lists_the_exit_codes_of_an_interruption(self):
+        from redlite.cli import DELEGATE_EPILOG
+        self.assertIn("129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM)", DELEGATE_EPILOG)
 
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
@@ -406,6 +444,25 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopR
             self.assertIn("(the cut answer, 5007 characters; its end:)", long_cut)
             self.assertLess(len(long_cut), 1500)
 
+    def test_a_missing_cwd_fails_before_any_server_is_probed_or_started(self):
+        from redlite import cli
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker.shutil, "which", return_value="/x/pi"), \
+                mock.patch.object(worker, "foreign_server", return_value=None) as probe, \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker, "ensure_server", return_value=False) as ensure:
+            missing = Path(d) / "typo"
+            r = worker.delegate("task", missing, port=1)
+            self.assertEqual(r, {"ok": False, "error": f"--cwd {missing}: not a directory"})
+            for flags in ([], ["--json"], ["--review", "1"]):
+                with self.subTest(flags=flags), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(cli.main(["delegate", "--port", "1", "--cwd", str(missing), *flags, "x"]), 1)
+                if flags == ["--json"]:
+                    self.assertEqual(json.loads(out.getvalue()), r)
+                else:
+                    self.assertEqual(out.getvalue(), f"DELEGATE FAILED: {r['error']}\n")
+            ensure.assert_not_called()
+            probe.assert_not_called()
+
     def test_no_server_and_no_start_is_a_clear_failure(self):
         with tempfile.TemporaryDirectory() as d:
             r = worker.delegate("task", Path(d), port=1, start_server=False)
@@ -424,6 +481,75 @@ import json
 print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",
                                                        "errorMessage": "401: invalid API key"}}), flush=True)
 """
+
+
+class PrivateStateTests(unittest.TestCase):
+    """What delegate keeps quotes tasks, source files and command output: no other account of the Mac reads it."""
+
+    def run_in(self, d: str, **kw) -> Path:
+        """One run with the fake pi and a state folder that is there already, open to everybody; returns that folder."""
+        bin_dir, work, state = Path(d) / "bin", Path(d) / "work", Path(d) / "state"
+        for folder in (bin_dir, work, state):
+            folder.mkdir()
+        self.assertEqual(state.stat().st_mode & 0o777, 0o755)
+        (bin_dir / "pi").write_text(FAKE_PI)
+        (bin_dir / "pi").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(worker, "STATE_DIR", state), mock.patch.object(worker, "foreign_server", return_value=None), \
+                mock.patch.object(worker, "server_ok", return_value=True):
+            r = worker.delegate("task", work, port=8099, timeout=60, **kw)
+        self.assertTrue(r["ok"], r)
+        self.log = Path(r["logs"][0])
+        return state
+
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+
+    def test_the_state_folder_is_closed_before_logs_and_sessions_are_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = self.run_in(d)
+            self.assertEqual(self.log.parent, state / "delegate-logs")
+            self.assertEqual(state.stat().st_mode & 0o077, 0)
+        with tempfile.TemporaryDirectory() as d:
+            state = self.run_in(d, session="s", log_dir=Path(d) / "logs")
+            self.assertTrue((state / "delegate-sessions").is_dir())
+            self.assertEqual(state.stat().st_mode & 0o077, 0)
+
+    def test_a_log_in_a_folder_the_caller_names_is_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d) / "logs"
+            logs.mkdir()
+            self.run_in(d, log_dir=logs)
+            self.assertEqual(self.log.parent, logs)
+            self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(logs.stat().st_mode & 0o777, 0o755)   # the caller's folder is left as it is
+
+    def test_the_state_folder_is_closed_before_the_server_log_is_written(self):
+        for there in (True, False):
+            with self.subTest(there=there), tempfile.TemporaryDirectory() as d:
+                state = Path(d) / "state"
+                if there:
+                    state.mkdir()
+                modes = []
+
+                def popen(*a, **k):
+                    modes.append(state.stat().st_mode & 0o777)
+                    return mock.Mock(poll=lambda: None)
+
+                with mock.patch.object(worker, "STATE_DIR", state), \
+                        mock.patch.object(worker, "server_ok", side_effect=[False, False, True]), \
+                        mock.patch.object(worker.subprocess, "Popen", side_effect=popen), \
+                        mock.patch("redlite.service.serves", return_value=False), \
+                        mock.patch("redlite.service.port_busy", return_value=None), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO):
+                    self.assertTrue(worker.ensure_server(8099, 1024))
+                self.assertEqual(modes, [0o700])
+
+    def test_a_state_folder_of_another_owner_does_not_lose_the_report(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker.os, "chmod", side_effect=PermissionError(1, "no")), \
+                mock.patch.object(worker, "STATE_DIR", Path(d)), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertTrue(Path(worker.save_log("x")).is_file())
+        self.assertIn(f"{d} may be readable by other users", err.getvalue())
 
 
 class RefusedRequestTests(unittest.TestCase):
@@ -879,39 +1005,102 @@ time.sleep(1000)
             return True
         return False
 
-    def test_ctrl_c_and_sigterm_stop_pi(self):
-        port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
-        for sig, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
-            with self.subTest(sig=sig), tempfile.TemporaryDirectory() as d:
-                bin_dir, work = Path(d) / "bin", Path(d) / "work"
-                bin_dir.mkdir(), work.mkdir()
-                (bin_dir / "pi").write_text(self.FAKE_PI_THAT_HANGS)
-                (bin_dir / "pi").chmod(0o755)
-                pids: list[int] = []
-                # a test run started with `&` hands down an ignored SIGINT, and Python then never raises KeyboardInterrupt
-                proc = subprocess.Popen(
-                    [sys.executable, "-m", "redlite.cli", "delegate", "--no-start", "--context", "4096", "--port",
-                     str(port), "--cwd", str(work), "x"],
-                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                         "PYTHONPATH": str(Path(worker.__file__).resolve().parents[1]),
-                         "REDLITE_STATE_DIR": str(Path(d) / "state")})
-                try:
-                    pids = [int(p) for p in self.wait_for(
-                        lambda: (work / "pids").is_file() and (work / "pids").read_text().split(), 60, "pi did not start")]
-                    proc.send_signal(sig)
-                    self.assertEqual(proc.wait(60), code)
-                    for pid in pids:
-                        self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
-                finally:   # a run that fails must not leave them either
-                    for pid in (proc.pid, *pids):
-                        try:
-                            if pid != proc.pid or proc.poll() is None:
-                                os.kill(pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    proc.wait()
+    @contextlib.contextmanager
+    def running_delegate(self, pi: str, server: str | None = None, hangup=signal.SIG_DFL):
+        """`redlite delegate` in a process of its own with this fake pi, once it (or `server`, the program it starts as
+        its server) has written `pids`. Yields the process, the pids and the working directory; leaves nothing behind."""
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(pi)
+            (bin_dir / "pi").chmod(0o755)
+            code = "import sys\nfrom redlite import cli, worker\n"
+            if server is None:
+                port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
+            else:
+                (Path(d) / "server.py").write_text(server)
+                code += f"worker.server_command = lambda *a: [sys.executable, {str(Path(d) / 'server.py')!r}]\n"
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port = s.getsockname()[1]
+
+            def signals():   # a test run started with `&` or nohup hands down ignored ones
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                signal.signal(signal.SIGHUP, hangup)
+
+            pids: list[int] = []
+            proc = subprocess.Popen(
+                [sys.executable, "-c", code + "sys.exit(cli.main(sys.argv[1:]))", "delegate", "--context", "4096",
+                 "--port", str(port), "--cwd", str(work), "x"],
+                preexec_fn=signals, cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": d,
+                     "PYTHONPATH": str(Path(worker.__file__).resolve().parents[1]),
+                     "REDLITE_STATE_DIR": str(Path(d) / "state")})
+            try:
+                pids = [int(p) for p in self.wait_for(
+                    lambda: (work / "pids").is_file() and (work / "pids").read_text().split(), 60, "nothing started")]
+                yield proc, pids, work
+            finally:   # a run that fails must not leave them either
+                for pid in (proc.pid, *pids):
+                    try:
+                        if pid != proc.pid or proc.poll() is None:
+                            os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()
+
+    STOPS = ((signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129))
+
+    def test_ctrl_c_sigterm_and_a_hangup_stop_pi(self):
+        for sig, code in self.STOPS:
+            with self.subTest(sig=sig), self.running_delegate(self.FAKE_PI_THAT_HANGS) as (proc, pids, _):
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                for pid in pids:
+                    self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
+
+    def test_ctrl_c_sigterm_and_a_hangup_stop_a_server_still_loading(self):
+        for sig, code in self.STOPS:   # the same program, now as the server: it never answers /health
+            with self.subTest(sig=sig), self.running_delegate(FAKE_PI, self.FAKE_PI_THAT_HANGS.replace(
+                    ", start_new_session=True", "")) as (proc, pids, _):
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                for pid in pids:
+                    self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
+
+    def test_a_further_signal_does_not_cut_the_clean_up_short(self):
+        slow = self.FAKE_PI_THAT_HANGS.replace("import os,", "import os, signal,").replace("child =", """
+def leave(*_):
+    open("leaving", "w").close()
+    time.sleep(1.5)
+    os._exit(0)
+signal.signal(signal.SIGTERM, leave)
+child =""")
+        for sig, code in self.STOPS:
+            with self.subTest(sig=sig), self.running_delegate(slow) as (proc, pids, work):
+                proc.send_signal(sig)
+                self.wait_for((work / "leaving").is_file, 30, "pi was not stopped")
+                for again, _ in self.STOPS:
+                    proc.send_signal(again)
+                    time.sleep(0.1)
+                self.assertEqual(proc.wait(60), code)
+                self.assertTrue(self.gone(pids[0]), "delegate did not wait for pi")
+
+    def test_a_hangup_ignored_at_the_start_stays_ignored(self):
+        waits = """#!/usr/bin/env python3
+import os, time
+with open("pids.new", "w") as f:
+    f.write(str(os.getpid()))
+os.rename("pids.new", "pids")
+while not os.path.exists("go"):
+    time.sleep(0.05)
+""" + FAKE_PI.split("\n", 1)[1]
+        with self.running_delegate(waits, hangup=signal.SIG_IGN) as (proc, _, work):   # as nohup starts it
+            proc.send_signal(signal.SIGHUP)
+            time.sleep(0.3)
+            self.assertIsNone(proc.poll())
+            (work / "go").touch()
+            self.assertEqual(proc.wait(60), 0)
 
 
 if __name__ == "__main__":

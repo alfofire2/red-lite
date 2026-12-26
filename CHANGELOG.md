@@ -176,9 +176,43 @@ both native servers, without a model (`docs/REDLITE_DEV88_FUZZ.md`). Run on the 
 - **What ran:** 10,000,000 mutated bodies and 603,000 mutated requests under ASan and UBSan, without a report.
 - **Overlapping stop sequences:** with two stop sequences that overlap (`"abc"` and `"b"`), or one that overlaps the
   opening of a tool call, the answer depended on how the text fell into tokens. The one that is complete first now
-  ends it. No real model has run with the change.
+  ends it. No request with overlapping stops has run against a real model.
 - **`Content-Length` is digits only:** `+5` was read as 5 and `-0` as 0. Anything but digits, an empty value too, is
   now a 400.
+
+**A review of everything since 0.11.0, and its fixes (dev88).** Fifteen defects found by reading and confirmed by a
+second reader (`docs/REDLITE_DEV88_REVIEW.md`); fourteen fixed, each with a test that failed first. Tested without a
+model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-26).
+
+- **An answer cut by a stop of the server is an error (both native servers).** Ctrl-C or SIGTERM during an answer
+  sent the text so far as a finished answer (`finish_reason` `stop`, `stop_reason` `end_turn`); release 0.11.0 does.
+  It is now a 503 `server is shutting down`, or an `error` event on a stream that has started, with no finish chunk,
+  `[DONE]` or `message_stop` after it. A half-written tool call is not sent.
+- **Without an API key, a request sent by a web page is refused (both native servers).** A page open in a browser on
+  the same Mac could post to a local server without a key. A request whose `Origin` is `null`, or `http(s)://` with a
+  host other than `localhost`, `127.0.0.1` or `[::1]`, is now a 403. Clients without `Origin`, installed apps
+  (`app://` and the like), `GET /health` and every server with `--api-key-file` are not affected.
+- **Clients that have left do not fill the queue (both native servers).** Their requests kept their places, so a live
+  request could get `503 server busy` behind nobody. A full queue is now swept of them first.
+- **Less in the log and in an error than before:** client, model and loader text is escaped on every log line of the
+  server core (the opt-in debug line of `RL_SERVER_DEBUG_REUSE` in `redlite-server` still prints token text as it
+  comes); when the model cannot be loaded again after an idle unload, the client gets a fixed sentence, not the
+  loader's message with the file's path.
+- **`redlite delegate`:** a task that starts with `-` or `@` reaches pi as text (pi took it as an option or a file
+  and ended before any request; 0.11.0 too); a `--cwd` that is not a directory is refused before a server is
+  started; a closed terminal or a dropped ssh session (SIGHUP) stops pi, its commands and a server still loading,
+  exit code 129, while a run under `nohup` goes on and a further signal does not cut the clean-up short; the report
+  says when a `--review` conversation did not finish (`the work is NOT reviewed`; the exit code stays 0,
+  `reviews[].ok` is false in `--json`); `~/.cache/redlite` is set to mode 0700, an event log in a folder the caller
+  names to 0600.
+- **`redlite serve --qwen4`** without `--native` accepts llama-server's comma-separated `--host` lists and UNIX socket
+  paths again (0.11.0 did), and a host name that cannot be looked up is one line, not a traceback.
+- **Release tools:** `scripts/release.sh --allow-no-macos-ci` does not waive a macOS CI job that ran and failed;
+  `build` refuses and removes its tarball when `HEAD` moved since the checks, and `publish` tags the checked commit;
+  `scripts/package_release.sh` copies only tracked files of the launcher and the skill, so an ignored file cannot
+  enter the tarball (the packaged Python files are the same as before).
+- **Not fixed here:** without `--ple`, an n-gram table replaced on disk is not noticed by the reload after an idle
+  unload nor by a checkpoint's tag. It goes with the growing state's pull request.
 
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 

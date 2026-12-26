@@ -81,7 +81,9 @@ Mapped:
   `content_block_delta` (`thinking_delta`, `text_delta`) / `content_block_stop` as the model writes, then the tool
   calls, then `message_delta` (stop reason, and the usage with the final counts) and `message_stop`. Tool calls are sent
   whole after generation ends (one start, one `input_json_delta` with the complete JSON, one stop each), as the OpenAI
-  route decides them at the end too. A failure after the stream began is an `event: error`.
+  route decides them at the end too. A failure after the stream began is an `event: error`. Since 2026-12-26 (dev88)
+  so is a stop of the server during the answer, without the `message_delta` and `message_stop` of a finished one;
+  before the stream began it is a 503 ([REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md), A7).
 - `POST /v1/messages/count_tokens` answers `{"input_tokens":N}` for the same body, with no context check.
 - `GET /v1/models` and `GET /v1/models/{id}`: the entries carry Anthropic's fields (`type`, `display_name`,
   `created_at`) with `context_length`; with an `anthropic-version` header their errors have Anthropic's shape.
