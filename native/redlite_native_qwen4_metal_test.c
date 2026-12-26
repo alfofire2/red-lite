@@ -945,7 +945,8 @@ out:
 /* dev88: a grow that fails, before it changes anything or half-way: the error says so, the session stays where it was and
  * goes on within its capacity, and the next grow completes with the same bits and no buffer left behind */
 static int grow_fail_check(const char *path, const rl_qwen4_fixture *fx) {
-    static const char *const hook[][2] = {{"RL_QWEN4_GROW_MAX", "16"}, {"RL_QWEN4_GROW_FAIL", "1"}, {"RL_QWEN4_GROW_FAIL", "3"}, {"RL_QWEN4_GROW_FAIL", "6"}};
+    static const char *const hook[][2] = {{"RL_QWEN4_GROW_MAX", "16"}, {"RL_QWEN4_GROW_FAIL", "1"}, {"RL_QWEN4_GROW_FAIL", "3"}, {"RL_QWEN4_GROW_FAIL", "6"},
+                                          {"RL_QWEN4_GROW_BUDGET_MIB", "1"}};   /* the session holds more than 1 MiB of buffers */
     static float ref[VOCAB], lg[VOCAB];
     char err[512] = "", *blob = NULL;
     size_t len = 0;
@@ -1024,8 +1025,8 @@ static int grow_fail_check(const char *path, const rl_qwen4_fixture *fx) {
         if (st.kept_buffers != kept) GFAIL("%u buffers kept, not %u", st.kept_buffers, kept);
         CLOSE();
     }
-    printf("redlite-qwen4 Metal state growth failure test: OK (pooled blocks of %u; refused at 24 positions, or no memory for the 1st, 3rd or 6th buffer: the session\n"
-           "  goes on at its capacity, the next grow completes, the next logits bit-identical, no buffer left behind; a stored state refused by its header or size grows nothing)\n", fx->kpool);
+    printf("redlite-qwen4 Metal state growth failure test: OK (pooled blocks of %u; refused at 24 positions, by a budget of 1 MiB, or no memory for the 1st, 3rd or 6th\n"
+           "  buffer: the session goes on at its capacity, the next grow completes, the next logits bit-identical, no buffer left behind; a stored state refused by its header or size grows nothing)\n", fx->kpool);
     rc = 0;
 out:
 #undef GFAIL
@@ -1033,7 +1034,7 @@ out:
 #undef OPEN
 #undef CLOSE
     grow_env_put(&was);
-    unsetenv("RL_QWEN4_GROW_MAX"); unsetenv("RL_QWEN4_GROW_FAIL");
+    unsetenv("RL_QWEN4_GROW_MAX"); unsetenv("RL_QWEN4_GROW_FAIL"); unsetenv("RL_QWEN4_GROW_BUDGET_MIB");
     if (m) { rl_qwen4_metal_close(m); rl_qwen4_close(m); }
     free(blob);
     return rc;
