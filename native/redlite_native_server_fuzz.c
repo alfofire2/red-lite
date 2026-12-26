@@ -2,7 +2,8 @@
  * Model-free fuzz of the HTTP server core (docs/REDLITE_DEV88_FUZZ.md), on its public header only.
  *
  * Stages: key (mutated API key files), parse (mutated OpenAI and Anthropic bodies, then the three prompt renderers, then
- * the text scanners), limits (bodies exactly at each documented limit and one past it).
+ * the text scanners), limits (bodies exactly at each documented limit and one past it), live (raw requests to the whole
+ * server on a loopback port, with a backend that writes what the request's last message holds).
  *
  * Deterministic: every stage starts its PRNG from --seed, so a stage run alone sees the cases it sees in a full run. A
  * violated invariant, a sanitizer report that aborts and a case that hangs leave their input in a file for --replay.
@@ -10,14 +11,20 @@
 #include "redlite_native_server.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,18 +39,22 @@ static uint64_t fz_seed = FZ_DEFAULT_SEED, fz_state;
 
 static void fz_reseed(void) { fz_state = fz_seed ? fz_seed : FZ_DEFAULT_SEED; }   /* a zero state never leaves zero */
 
-static uint64_t fz_rng(void) {   /* xorshift64* */
-    fz_state ^= fz_state >> 12; fz_state ^= fz_state << 25; fz_state ^= fz_state >> 27;
-    return fz_state * 0x2545F4914F6CDD1Dull;
+static uint64_t fz_step(uint64_t *x) {   /* xorshift64* */
+    *x ^= *x >> 12; *x ^= *x << 25; *x ^= *x >> 27;
+    return *x * 0x2545F4914F6CDD1Dull;
 }
+
+static uint64_t fz_rng(void) { return fz_step(&fz_state); }
 
 static size_t fz_below(size_t n) { return n ? (size_t)((fz_rng() >> 16) % n) : 0u; }
 
 typedef struct { uint8_t *data; size_t len, cap; } fz_buf;
 
+static FILE *fz_err;   /* standard error, also while the stage live keeps the core's log off it */
+
 static void *fz_alloc(size_t n) {
     void *p = malloc(n ? n : 1u);
-    if (!p) { fprintf(stderr, "server fuzz: out of memory\n"); _exit(2); }
+    if (!p) { fprintf(fz_err, "server fuzz: out of memory\n"); _exit(2); }
     return p;
 }
 
@@ -52,7 +63,7 @@ static void fz_put(fz_buf *b, const void *p, size_t n) {
         size_t cap = b->cap ? b->cap : 1024u;
         while (cap < b->len + n) cap *= 2u;
         uint8_t *q = (uint8_t *)realloc(b->data, cap);
-        if (!q) { fprintf(stderr, "server fuzz: out of memory\n"); _exit(2); }
+        if (!q) { fprintf(fz_err, "server fuzz: out of memory\n"); _exit(2); }
         b->data = q; b->cap = cap;
     }
     if (n) memcpy(b->data + b->len, p, n);
@@ -136,11 +147,11 @@ __attribute__((format(printf, 1, 2), noreturn))
 static void fz_fail(const char *fmt, ...) {
     va_list ap;
     fflush(stdout);
-    fprintf(stderr, "server fuzz %s: FAIL case %lu (seed 0x%" PRIx64 "): ", fz_stage, fz_index, fz_seed);
+    fprintf(fz_err, "server fuzz %s: FAIL case %lu (seed 0x%" PRIx64 "): ", fz_stage, fz_index, fz_seed);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vfprintf(fz_err, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    fputc('\n', fz_err);
     save_input();
     _exit(1);
 }
@@ -830,6 +841,425 @@ static void stage_limits(void) {
     stage_line("limits", limit_cases, limit_accepted);
 }
 
+/* ------------------------------------------------------------------ stage live: the server, its backend, a client */
+
+#define FZ_LIVE_MS 5000   /* L8: a case, and the longest silence of the server */
+#define FZ_LIVE_KEY "fz-key-0123456789abcdefghijklmnop"
+#define FZ_SERVER_CASES 4000u   /* cases on one port */
+
+typedef struct { const char *name; int format, key, stall; } fz_round;
+static const fz_round fz_rounds[] = {
+    {"json", RL_TOOLS_JSON, 0, 0}, {"xml", RL_TOOLS_XML, 0, 0}, {"qwen4", RL_TOOLS_QWEN4, 0, 0}, {"key", RL_TOOLS_QWEN4, 1, 0}, {"stall", RL_TOOLS_QWEN4, 1, 1},
+};
+#define FZ_ROUNDS (sizeof(fz_rounds) / sizeof(fz_rounds[0]))
+
+/* What the harness and the server's threads share, all under mu but stop. */
+static struct {
+    pthread_mutex_t mu;
+    int chunking;                         /* of the next generation: 0 one piece, 1 a byte each, 2 random sizes from 1 to 16 */
+    uint64_t chunk_seed;
+    unsigned long generated, counted;     /* requests that reached the backend */
+    int ended, rc;                        /* rl_server_run returned */
+    volatile sig_atomic_t stop;
+} live = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static const fz_round *live_round;
+static rl_server_config live_cfg;
+static rl_server_backend live_backend;
+static pthread_t live_thread;
+static struct sockaddr_in live_at;   /* the server's address */
+static char live_error[256];
+
+static void fz_sleep_ms(long ms) {
+    struct timespec t = {ms / 1000, ms % 1000 * 1000000L};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+}
+
+/* The model's output is the content of the last message. */
+static int live_generate(void *ctx, const rl_chat_request *r, rl_server_emit_fn emit, void *sink, rl_server_result *result, int *status, char *error, size_t cap) {
+    (void)ctx; (void)status; (void)error; (void)cap;
+    pthread_mutex_lock(&live.mu);
+    const int chunking = live.chunking;
+    uint64_t x = live.chunk_seed;
+    live.generated++;
+    pthread_mutex_unlock(&live.mu);
+    const char *s = r->messages[r->message_count - 1u].content;
+    size_t n = strlen(s);
+    result->prompt_tokens = r->message_count;
+    result->finish_length = 0;
+    while (n) {
+        size_t k = chunking == 0 ? n : chunking == 1 ? 1u : 1u + (size_t)(fz_step(&x) >> 60);
+        if (k > n) k = n;
+        result->completion_tokens++;
+        if (!emit(sink, s, k)) break;
+        s += k; n -= k;
+    }
+    return 1;
+}
+
+static int live_count(void *ctx, const rl_chat_request *r, uint32_t *tokens, int *status, char *error, size_t cap) {
+    (void)ctx; (void)status;
+    pthread_mutex_lock(&live.mu);
+    live.counted++;
+    pthread_mutex_unlock(&live.mu);
+    char *prompt = rl_server_prompt(r, live_backend.tool_format);
+    if (!prompt) { snprintf(error, cap, "out of memory"); return 0; }
+    *tokens = (uint32_t)(strlen(prompt) / 4u);
+    free(prompt);
+    return 1;
+}
+
+static void *live_main(void *unused) {
+    const int rc = rl_server_run(&live_cfg, &live_backend, &live.stop, live_error, sizeof(live_error));
+    pthread_mutex_lock(&live.mu);
+    live.rc = rc;
+    live.ended = 1;
+    pthread_mutex_unlock(&live.mu);
+    return unused;
+}
+
+static int live_ended(void) {
+    pthread_mutex_lock(&live.mu);
+    const int ended = live.ended;
+    pthread_mutex_unlock(&live.mu);
+    return ended;
+}
+
+static unsigned long live_reached(void) {
+    pthread_mutex_lock(&live.mu);
+    const unsigned long n = live.generated + live.counted;
+    pthread_mutex_unlock(&live.mu);
+    return n;
+}
+
+static void server_start(const fz_round *r) {
+    live_round = r;
+    rl_server_config_default(&live_cfg);
+    live_cfg.port = 0;
+    live_cfg.write_timeout_s = 2;
+    live_cfg.workers = 1;
+    live_cfg.ping_ms = 0;
+    live_cfg.api_key = r->key ? FZ_LIVE_KEY : NULL;
+    if (r->stall) { live_cfg.header_ms = live_cfg.body_grace_ms = 250; live_cfg.drain_nokey_ms = live_cfg.drain_ms = 100; }
+    live_backend = (rl_server_backend){.model_id = "fuzz", .generate = live_generate, .tool_format = r->format, .context = 32768u,
+                                       .version = "fuzz", .count_tokens = live_count};
+    live.stop = 0;
+    live.ended = live.rc = 0;
+    live_error[0] = '\0';
+    socklen_t n = sizeof(live_at);
+    live_cfg.listen_fd = rl_server_bind(&live_cfg, live_error, sizeof(live_error));
+    if (live_cfg.listen_fd < 0 || getsockname(live_cfg.listen_fd, (struct sockaddr *)&live_at, &n) != 0) fz_fail("round %s: no port: %s", r->name, live_error);
+    if (pthread_create(&live_thread, NULL, live_main, NULL) != 0) fz_fail("round %s: no thread", r->name);
+}
+
+static void server_stop(void) {   /* L1: within 5 s, and rl_server_run returned 1 */
+    const double t0 = fz_now_ms();
+    live.stop = 1;
+    while (!live_ended()) {
+        if (fz_now_ms() - t0 > FZ_LIVE_MS) fz_fail("L1, round %s: the server does not stop", live_round->name);
+        fz_sleep_ms(2);
+    }
+    pthread_join(live_thread, NULL);
+    if (live.rc != 1) fz_fail("L1, round %s: rl_server_run returned %d: %s", live_round->name, live.rc, live_error);
+}
+
+/* The header lines of p[*at..end), as the server cuts them: at each CRLF, the name before the first colon, the value
+ * without the blanks around it. *at starts at the first line, which is no header. 0 when there is none left. */
+static int next_header(const uint8_t *p, size_t *at, size_t end, fz_word *name, fz_word *value) {
+    const uint8_t *nl;
+    while (*at < end && (nl = fz_find(p + *at, end - *at, "\r\n", 2u)) != NULL) {
+        const size_t from = (size_t)(nl - p) + 2u;
+        if (from >= end) break;
+        nl = fz_find(p + from, end - from, "\r\n", 2u);
+        size_t to = nl ? (size_t)(nl - p) : end;
+        *at = from;
+        const uint8_t *colon = (const uint8_t *)memchr(p + from, ':', to - from);
+        if (!colon) continue;
+        size_t v = (size_t)(colon - p) + 1u;
+        while (v < to && (p[v] == ' ' || p[v] == '\t')) v++;
+        while (to > v && (p[to - 1u] == ' ' || p[to - 1u] == '\t')) to--;
+        *name = (fz_word){(const char *)p + from, (size_t)(colon - p) - from};
+        *value = (fz_word){(const char *)p + v, to - v};
+        return 1;
+    }
+    return 0;
+}
+
+static int is_name(fz_word w, const char *name) { return w.n == strlen(name) && strncasecmp(w.s, name, w.n) == 0; }
+
+/* The bytes before the empty line that ends the header block, SIZE_MAX when there is none. */
+static size_t header_block(const uint8_t *p, size_t n) {
+    const uint8_t *end = fz_find(p, n, "\r\n\r\n", 4u);
+    return end ? (size_t)(end - p) : SIZE_MAX;
+}
+
+/* Whether the server may wait for more of this request than it is sent: no end of the headers, or a Content-Length above the
+ * bytes after them (read as the server reads it, with strtoll). Only then the client closes its sending side: the server
+ * drops a request whose client did that (client_closed in the core), so a whole request keeps it open. */
+static int request_waits(const uint8_t *p, size_t n) {
+    const size_t head = header_block(p, n);
+    if (head == SIZE_MAX) return 1;
+    fz_word name, value;
+    for (size_t at = 0; next_header(p, &at, head, &name, &value);) {
+        if (!is_name(name, "Content-Length")) continue;
+        char number[64];   /* longer is out of range or no number either way */
+        snprintf(number, sizeof(number), "%.*s", (int)(value.n < 63u ? value.n : 63u), value.s);
+        if (strtoll(number, NULL, 10) > (long long)(n - head - 4u)) return 1;
+    }
+    return 0;
+}
+
+static int live_connect(void) {
+    for (int tries = 0;; ++tries) {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) fz_fail("round %s: no socket: %s", live_round->name, strerror(errno));
+        if (connect(fd, (const struct sockaddr *)&live_at, sizeof(live_at)) == 0) return fd;
+        const int why = errno;
+        close(fd);
+        if (why != EADDRNOTAVAIL || tries == 60) fz_fail("L1, round %s: cannot connect: %s", live_round->name, strerror(why));
+        alarm(FZ_CASE_SECONDS);   /* closed connections keep the client's ports for a while: not the server's time */
+        fz_sleep_ms(1000);
+        fz_started += 1000.0;
+    }
+}
+
+/* One connection: all of p, then the answer up to the end of the stream. */
+static void exchange(const uint8_t *p, size_t n, int half_close, fz_buf *answer) {
+    const int fd = live_connect();
+    const struct timeval tv = {FZ_LIVE_MS / 1000, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    while (n) {   /* an error: the server answered and closed before it read everything. The answer is still there */
+        const ssize_t k = send(fd, p, n, 0);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) break;
+        p += k; n -= (size_t)k;
+    }
+    if (half_close) shutdown(fd, SHUT_WR);
+    answer->len = 0;
+    for (;;) {
+        uint8_t chunk[16384];
+        const ssize_t k = recv(fd, chunk, sizeof(chunk), 0);
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) fz_fail("L8, round %s: nothing for 5 s after %zu bytes of an answer", live_round->name, answer->len);
+        if (k <= 0) break;
+        fz_put(answer, chunk, (size_t)k);
+    }
+    close(fd);
+}
+
+typedef struct { fz_buf raw; int status; const uint8_t *body; size_t body_len; int sse; } fz_answer;   /* status 0: empty */
+
+static int status_allowed(int status) {
+    static const int allowed[] = {200, 400, 401, 404, 405, 408, 411, 413, 501};
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) if (allowed[i] == status) return 1;
+    return 0;
+}
+
+/* L2, L3 */
+static void check_answer(fz_answer *a, const uint8_t *req, size_t req_len, int waits) {
+    const char *round = live_round->name;
+    const uint8_t *p = a->raw.data ? a->raw.data : (const uint8_t *)"";
+    size_t n = a->raw.len;
+    static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+    const size_t head = header_block(req, req_len);
+    fz_word name, value;
+    for (size_t at = 0; head != SIZE_MAX && next_header(req, &at, head, &name, &value);)
+        if (is_name(name, "Expect") && n >= sizeof(interim) - 1u && memcmp(p, interim, sizeof(interim) - 1u) == 0) {
+            p += sizeof(interim) - 1u; n -= sizeof(interim) - 1u;
+            break;
+        }
+    a->status = 0; a->body = p; a->body_len = 0; a->sse = 0;
+    if (!n) {
+        if (!waits && !live_round->stall) fz_fail("L2, round %s: no answer to a whole request", round);
+        return;
+    }
+    if (n < 13u || memcmp(p, "HTTP/1.1 ", 9u) != 0 || !isdigit(p[9]) || !isdigit(p[10]) || !isdigit(p[11]) || p[12] != ' ')
+        fz_fail("L2, round %s: the answer does not start with a status line", round);
+    a->status = (p[9] - '0') * 100 + (p[10] - '0') * 10 + (p[11] - '0');
+    const size_t end = header_block(p, n);
+    if (end == SIZE_MAX) fz_fail("L2, round %s: status %d without an end of the headers", round, a->status);
+    a->body = p + end + 4u;
+    a->body_len = n - end - 4u;
+    for (size_t at = 0; next_header(p, &at, end, &name, &value);) {
+        if (is_name(name, "Content-Length") && strtoull(value.s, NULL, 10) != a->body_len)
+            fz_fail("L2, round %s: status %d, Content-Length %.*s and %zu bytes", round, a->status, (int)value.n, value.s, a->body_len);
+        if (is_name(name, "Content-Type")) a->sse = value.n == 17u && memcmp(value.s, "text/event-stream", 17u) == 0;
+    }
+    if (live_round->stall) return;
+    if (!status_allowed(a->status)) fz_fail("L3, round %s: status %d", round, a->status);
+}
+
+/* ---- the seeds: a route, a body of the stage parse, a model output in place of the last message's content */
+
+static fz_js js_member(fz_js j, const char *key) {   /* the value of the last member with that name; p NULL when there is none */
+    fz_js found = {NULL, NULL};
+    const size_t n = strlen(key);
+    js_ws(&j);
+    if (!js_is(&j, '{')) return found;
+    do {
+        js_ws(&j);
+        const uint8_t *k = j.p;
+        if (!js_string(&j)) break;
+        const int hit = (size_t)(j.p - k) == n + 2u && memcmp(k + 1, key, n) == 0;
+        js_ws(&j); (void)js_is(&j, ':'); js_ws(&j);
+        const uint8_t *v = j.p;
+        if (!js_value(&j, 0)) break;
+        if (hit) found = (fz_js){v, j.p};
+        js_ws(&j);
+    } while (js_is(&j, ','));
+    return found;
+}
+
+static fz_js js_last(fz_js j) {   /* the last element of an array */
+    fz_js found = {NULL, NULL};
+    js_ws(&j);
+    if (!js_is(&j, '[')) return found;
+    do {
+        js_ws(&j);
+        const uint8_t *v = j.p;
+        if (!js_value(&j, 0)) break;
+        found = (fz_js){v, j.p};
+        js_ws(&j);
+    } while (js_is(&j, ','));
+    return found;
+}
+
+#define CALL_JSON "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome \xC3\xA8\", \"days\": 2}}\n</tool_call>"
+#define CALL_XML "<tool_call>\n<function=get_weather>\n<parameter=city>\nRome \xC3\xA8\n</parameter>\n<parameter=days>\n2\n</parameter>\n</function>\n</tool_call>"
+#define FOUR(s) s "\n" s "\n" s "\n" s "\n"
+
+typedef struct { fz_word w; int escaped; } fz_output;   /* escaped: already the inside of a JSON string */
+static const fz_output fz_outputs[] = {
+    {W("Plain text, two lines.\nCaff\xC3\xA8 \xF0\x9F\x98\x80 \"q\" \\ \x01 end"), 0}, {W(""), 0}, {W(" \n"), 0},
+    {W("one\n\ntwo seven </s> END three"), 0}, {W("one EN"), 0}, {W("a </"), 0},
+    {W("cut \xF0\x9F\x98"), 0}, {W("not \xFF UTF-8 \xC0\x80 \xED\xA0\x80 \xE2\x82"), 0}, {W("\\ud800 a \\udc00\\ud83d \\u0000 \\ud83d\\ude00"), 1},
+    {W("<think>a</think>b"), 0}, {W("\n a \n</think>\n\nb "), 0}, {W("<think>never closed \n"), 0}, {W("a </thin"), 0},
+    {W(CALL_JSON), 0}, {W(CALL_XML), 0}, {W("Text.\n\n" CALL_JSON "\n" CALL_JSON "\n"), 0}, {W("hm\n</think>\n\nText.\n" CALL_XML "\n" CALL_XML), 0},
+    {W(FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) CALL_JSON), 0},
+    {W(FOUR(CALL_XML) FOUR(CALL_XML) FOUR(CALL_XML) FOUR(CALL_XML) CALL_XML), 0}, {W(FOUR(CALL_XML) FOUR(CALL_XML) FOUR(CALL_XML) FOUR(CALL_XML)), 0},
+    {W("<tool_call>{\"name\":\"unknown\",\"arguments\":{}}</tool_call>"), 0}, {W("<tool_call><function=unknown></function></tool_call>"), 0},
+    {W("<tool_call>{\"name\":\"get_weather\",\"arguments\":{city:Rome}}</tool_call>"), 0},
+    {W("<tool_call>{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}</tool_call>"), 0},
+    {W("<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"l\":[{\"a\":1}}}}</tool_call>"), 0},
+    {W("<tool_call>{\\\"name\\\":\\\"get_\\\\u0000w\\\",\\\"arguments\\\":{\\\"city\\\":\\\"\\\\ud800\\\"}}</tool_call>"), 1},
+    {W("<tool_call>\n<function=get_weather>\n<city>Rome</city>\n<days>[1e5,{\"id\":-0.50}]</parameter>\n</function>\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=days>\nnot a number\n</parameter>\n</function>\n</tool_call> and more"), 0},
+};
+#define FZ_OUTPUTS (sizeof(fz_outputs) / sizeof(fz_outputs[0]))
+
+enum { FZ_STREAM = 1, FZ_TOOLS = 2, FZ_STOP = 4 };   /* members added at the end of a body (a second one replaces the first) */
+
+static void live_body(fz_buf *out, int anthropic, size_t seed, const uint8_t *output, size_t n, int escaped, int extra) {
+    const uint8_t *s = (const uint8_t *)fz_seed_body(anthropic, seed), *end = s + strlen((const char *)s) - 1u;   /* its last '}' */
+    const fz_js content = js_member(js_last(js_member((fz_js){s, end + 1}, "messages")), "content");
+    if (!content.p) fz_fail("the harness finds no content in the last message of seed %zu", seed);
+    out->len = 0;
+    fz_put(out, s, (size_t)(content.p - s));
+    fz_puts(out, "\"");
+    if (escaped) fz_put(out, output, n); else fz_put_escaped(out, output, n);
+    fz_puts(out, "\"");
+    fz_put(out, content.end, (size_t)(end - content.end));
+    if (extra & FZ_STREAM) fz_puts(out, ",\"stream\":true");
+    if (extra & FZ_STOP) fz_puts(out, anthropic ? ",\"stop_sequences\":[\"END\",\"</s>\",\"\\n\\n\"]" : ",\"stop\":[\"END\",\"</s>\",\"\\n\\n\"]");
+    if (extra & FZ_TOOLS) fz_puts(out, anthropic ? ",\"tools\":[{\"name\":\"get_weather\",\"input_schema\":" SCHEMA "}]"
+                                                 : ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":" SCHEMA "}}]");
+    fz_puts(out, "}");
+}
+
+typedef struct { const char *method, *path; int body; } fz_route;   /* body: 0 none, 1 OpenAI, 2 Anthropic */
+static const fz_route fz_routes[] = {
+    {"POST", "/v1/chat/completions", 1}, {"POST", "/v1/messages", 2}, {"POST", "/v1/messages/count_tokens", 2},
+    {"GET", "/health", 0}, {"GET", "/v1/models", 0}, {"POST", "/v1/unknown", 1}, {"DELETE", "/health", 0},
+};
+static const int fz_route_status[] = {200, 200, 200, 200, 200, 404, 405};
+#define FZ_ROUTES (sizeof(fz_routes) / sizeof(fz_routes[0]))
+
+static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body) {
+    char line[256];
+    out->len = 0;
+    snprintf(line, sizeof(line), "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n", r->method, r->path);
+    fz_puts(out, line);
+    if (live_round->key) fz_puts(out, "Authorization: Bearer " FZ_LIVE_KEY "\r\n");
+    if (r->body) {
+        snprintf(line, sizeof(line), "Content-Type: application/json\r\nContent-Length: %zu\r\n", body->len);
+        fz_puts(out, line);
+    }
+    fz_puts(out, "\r\n");
+    if (r->body) fz_put(out, body->data, body->len);
+}
+
+/* ---- the cases */
+
+typedef struct { unsigned long cases, reached, refused; } fz_tally;
+
+/* One request, L1 to L3 and L8. Returns the status of the answer, 0 when it is empty. */
+static int live_case(unsigned long index, const uint8_t *p, size_t n, fz_tally *t) {
+    static fz_answer a;
+    const int waits = request_waits(p, n);
+    const unsigned long before = live_reached();
+    case_begin("live", index, p, n);
+    exchange(p, n, waits && !live_round->stall, &a.raw);
+    check_answer(&a, p, n, waits);
+    if (live_ended()) fz_fail("L1, round %s: the server ended", live_round->name);
+    const double ms = fz_now_ms() - fz_started;
+    if (ms > FZ_LIVE_MS) fz_fail("L8, round %s: the case took %.0f ms", live_round->name, ms);
+    t->cases++;
+    t->reached += live_reached() > before;
+    t->refused += a.status >= 400;
+    return a.status;
+}
+
+static void seed_case(const fz_route *r, int anthropic, size_t seed, const uint8_t *output, size_t n, int escaped, int extra, int status, fz_tally *t) {
+    static fz_buf body, req;
+    live_body(&body, anthropic, seed, output, n, escaped, extra);
+    live_request(&req, r, &body);
+    const int got = live_case(t->cases, req.data, req.len, t);
+    if (got != status) fz_fail("round %s: a seed of %s %s got %d, not %d", live_round->name, r->method, r->path, got, status);
+}
+
+/* Every route, every body and every output once, then a call cut at every third byte. */
+static void live_seeds(void) {
+    fz_tally t = {0, 0, 0};
+    for (size_t i = 0; i < FZ_ROUTES; ++i)
+        seed_case(&fz_routes[i], fz_routes[i].body == 2, 0, (const uint8_t *)"x", 1u, 0, 0, fz_route_status[i], &t);
+    for (int a = 0; a < 2; ++a) {
+        for (size_t i = 0; i < fz_seed_count(a); ++i)
+            for (int stream = 0; stream < 2; ++stream) seed_case(&fz_routes[a], a, i, (const uint8_t *)"Hello.", 6u, 0, stream * FZ_STREAM, 200, &t);
+        for (size_t i = 0; i < FZ_OUTPUTS; ++i)
+            for (int extra = 0; extra < 8; ++extra) {
+                if ((extra & FZ_STOP) && (extra & FZ_TOOLS)) continue;
+                const fz_output *o = &fz_outputs[i];
+                seed_case(&fz_routes[a], a, 0, (const uint8_t *)o->w.s, o->w.n, o->escaped, extra, 200, &t);
+            }
+    }
+    const fz_word call = live_round->format == RL_TOOLS_JSON ? (fz_word)W(CALL_JSON) : (fz_word)W(CALL_XML);
+    for (size_t k = 0; k < call.n; k += 3u)
+        seed_case(&fz_routes[k / 3u & 1u], (int)(k / 3u & 1u), 0, (const uint8_t *)call.s, k, 0, FZ_TOOLS | (k / 6u & 1u ? FZ_STREAM : 0), 200, &t);
+}
+
+static void live_health(void) {   /* L1, at the end of a round */
+    static const char req[] = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    fz_buf answer = {0};
+    exchange((const uint8_t *)req, sizeof(req) - 1u, 0, &answer);
+    if (answer.len < 13u || memcmp(answer.data, "HTTP/1.1 200 ", 13u) != 0 || !fz_find(answer.data, answer.len, "\"status\":\"ok\"", 13u))
+        fz_fail("L1, round %s: GET /health does not answer ok", live_round->name);
+    fz_free(&answer);
+}
+
+static void stage_live(unsigned long iterations) {
+    fz_tally t = {0, 0, 0};
+    (void)iterations;
+    fz_reseed();
+    for (size_t r = 0; r + 1u < FZ_ROUNDS; ++r) {
+        server_start(&fz_rounds[r]);
+        live_seeds();
+        live_health();
+        server_stop();
+    }
+    printf("server fuzz live: %lu cases, %lu reached the backend, %lu refused\n", t.cases, t.reached, t.refused);
+    fflush(stdout);
+}
+
 /* ------------------------------------------------------------------ regression inputs, run first in every run */
 
 enum { FZ_KEY, FZ_JSON, FZ_UTF8 };
@@ -905,12 +1335,13 @@ static int number_arg(const char *s, int base, uint64_t *out) {
 int main(int argc, char **argv) {
     uint64_t iterations = 2000u;
     const char *stage = NULL, *replay_path = NULL;
+    fz_err = stderr;
     for (int i = 1; i < argc; i += 2) {
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(argv[i], "--help") == 0) { fputs(FZ_USAGE, stdout); return 0; }
         if (strcmp(argv[i], "--iterations") == 0 && number_arg(v, 10, &iterations)) continue;
         if (strcmp(argv[i], "--seed") == 0 && number_arg(v, 0, &fz_seed)) continue;
-        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0 || strcmp(v, "limits") == 0)) { stage = v; continue; }
+        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0 || strcmp(v, "limits") == 0 || strcmp(v, "live") == 0)) { stage = v; continue; }
         if (strcmp(argv[i], "--replay") == 0 && v) { replay_path = v; continue; }
         fputs(FZ_USAGE, stderr);
         return 2;
@@ -929,6 +1360,7 @@ int main(int argc, char **argv) {
         if (!stage || strcmp(stage, "key") == 0) stage_key((unsigned long)(iterations / 10u));
         if (!stage || strcmp(stage, "parse") == 0) stage_parse((unsigned long)iterations);
         if (!stage || strcmp(stage, "limits") == 0) stage_limits();
+        if (!stage || strcmp(stage, "live") == 0) stage_live((unsigned long)iterations);
     }
     alarm(0);
     if (!rc) printf("server fuzz: OK (seed 0x%" PRIx64 ", %" PRIu64 " iterations)\n", fz_seed, iterations);
