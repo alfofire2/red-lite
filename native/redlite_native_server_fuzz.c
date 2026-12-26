@@ -353,6 +353,134 @@ static void stage_key(unsigned long iterations) {
     stage_line("key", iterations, accepted);
 }
 
+/* ------------------------------------------------------------------ stage parse: the seeds
+ * Real shapes of the protocol tests (tests/test_native_server*.py). Each ends in its last '}' (P2). */
+
+#define SCHEMA "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\" The city \"},\"days\":{\"type\":\"integer\",\"minimum\":1," \
+    "\"enum\":[1,2.5,1e5]}},\"required\":[\"city\"],\"additionalProperties\":false}"
+
+static const char *const fz_openai[] = {
+    "{\"model\":\"redlite\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Weather in Rome?\"}],"
+    "\"max_tokens\":64,\"temperature\":0.7,\"top_p\":0.8,\"top_k\":20,\"min_p\":0.05,\"presence_penalty\":0.5,\"frequency_penalty\":-0.5,\"seed\":7}",
+
+    "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is this?\"},{\"type\":\"image_url\",\"image_url\":"
+    "{\"url\":\"data:image/png;base64,AAAA\"}},{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"AA\",\"format\":\"wav\"}},"
+    "{\"type\":\"text\",\"text\":\"And this?\"}]}],\"max_completion_tokens\":100,\"n\":1,\"user\":\"u1\"}",
+
+    "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"S\"},{\"role\":\"user\",\"content\":\"Weather?\"}],\"tools\":[{\"type\":\"function\","
+    "\"function\":{\"name\":\"get_weather\",\"description\":\" Weather of a city.\\n\",\"parameters\":" SCHEMA ",\"strict\":true}},{\"type\":\"function\","
+    "\"function\":{\"name\":\"search\"}}],\"tool_choice\":\"auto\",\"stream\":false}",
+
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"Read both\"},{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"Two files.\\n\","
+    "\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\": \\\"a.py\\\", \\\"limit\\\": 20}\"}},"
+    "{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls -l\\\",\\\"timeout\\\":1.50}\"}}]},"
+    "{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"total 0\"},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"print(1)\\n\"},"
+    "{\"role\":\"user\",\"content\":\"Thanks\"}],\"max_tokens\":200}",
+
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"Count to ten\"}],\"stop\":\"seven\",\"stream\":true,\"stream_options\":{\"include_usage\":true}}",
+
+    "{\"stop\":[\"\\n\\n\",\"</s>\",\"END\"],\"messages\":[{\"role\":\"user\",\"content\":\"List the planets\"}],\"presence_penalty\":0,\"frequency_penalty\":2,"
+    "\"seed\":9007199254740991,\"logit_bias\":{\"50256\":-100},\"metadata\":[true,false,null,{}]}",
+
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"No tools please\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":"
+    SCHEMA "}}],\"tool_choice\":\"none\"}",
+
+    "{\"messages\":[{\"role\":\"system\",\"content\":\"\"},{\"role\":\"user\",\"content\":\"Think\"}],\"reasoning_effort\":\"low\","
+    "\"chat_template_kwargs\":{\"enable_thinking\":true,\"other\":[1]}}",
+
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"caff\\u00e8 \\ud83d\\ude00 \\\"q\\\" \\\\ \\/ \\b\\f\\n\\r\\t \\u0001 \xC3\xA8 \xE2\x82\xAC\"}],\"temperature\":0}",
+
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"Go\"},{\"role\":\"assistant\",\"content\":\" Checking. \",\"tool_calls\":[{\"id\":\"a\",\"index\":0,\"function\":"
+    "{\"name\":\"f\",\"arguments\":{\"x\":1.5,\"y\":[1e5,-3,0.00001,1e22],\"z\":{\"k\":null,\"t\":true},\"s\":\"two\\nlines\"}}},{\"id\":\"b\",\"function\":"
+    "{\"name\":\"g\",\"arguments\":\"not json\"}},{\"id\":null,\"function\":{\"name\":\"h\"}}]},{\"role\":\"tool\",\"content\":[{\"type\":\"text\",\"text\":\"R1\"}],"
+    "\"tool_call_id\":\"a\"},{\"role\":\"tool\",\"content\":\"R2\"}],\"tools\":[{\"name\":\"bare\",\"description\":5,\"parameters\":{\"properties\":{\"p\":3}}}]}",
+
+    "{\"model\":null,\"messages\":[{\"role\":\"developer\",\"content\":\"D\",\"name\":\"dev\"},{\"role\":\"user\",\"content\":\"u\"},{\"role\":\"assistant\","
+    "\"content\":\"a\",\"tool_calls\":null,\"function_call\":null},{\"role\":\"user\",\"content\":\"v\"}],\"stream\":null,\"max_tokens\":null,\"temperature\":null,"
+    "\"top_p\":null,\"top_k\":null,\"min_p\":null,\"seed\":null,\"n\":null,\"stop\":null,\"tools\":null,\"functions\":null,\"presence_penalty\":null}",
+
+    " { \"chat_template_kwargs\" : { \"enable_thinking\" : false } ,\r\n\t\"messages\" : [ { \"role\" : \"user\" , \"content\" : [ ] } , { \"role\" : \"tool\" , "
+    "\"content\" : \"alone\" } , { \"role\" : \"system\" , \"content\" : \"late\" } ] , \"stop\" : [ ] , \"reasoning_effort\" : \"none\" }",
+};
+
+static const char *const fz_anthropic[] = {
+    "{\"model\":\"claude-x\",\"max_tokens\":4096,\"system\":\"Be brief.\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}",
+
+    "{\"model\":\"m\",\"max_tokens\":32000,\"system\":[{\"type\":\"text\",\"text\":\"x-anthropic-billing-header: cch=1\"},{\"type\":\"text\",\"text\":\"You are an agent.\","
+    "\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"Be brief.\\n\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"One\"},"
+    "{\"type\":\"text\",\"text\":\"Two\"}]}],\"metadata\":{\"user_id\":\"u\"},\"stream\":true}",
+
+    "{\"max_tokens\":100,\"tools\":[{\"name\":\"get_weather\",\"description\":\"Weather.\",\"input_schema\":" SCHEMA "},{\"type\":\"web_search_20250305\",\"name\":\"web_search\"},"
+    "{\"name\":\"t2\",\"input_schema\":{}}],\"tool_choice\":{\"type\":\"auto\"},\"messages\":[{\"role\":\"user\",\"content\":\"Weather in Rome?\"}]}",
+
+    "{\"max_tokens\":50,\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\",\"signature\":\"s\"},"
+    "{\"type\":\"text\",\"text\":\"Checking\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Rome\",\"days\":2.50}}]},{\"role\":\"user\",\"content\":"
+    "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"18 C\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"AA\"}},"
+    "{\"type\":\"text\",\"text\":\"sunny\"}]},{\"type\":\"text\",\"text\":\"Thanks\"}]}]}",
+
+    "{\"max_tokens\":16,\"thinking\":{\"type\":\"disabled\"},\"stop_sequences\":[\"END\",\"\\n\\nHuman:\"],\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Go\"}],"
+    "\"temperature\":1,\"top_p\":0.95,\"top_k\":40}",
+
+    "{\"max_tokens\":1000,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024},\"output_config\":{\"effort\":\"max\"},\"messages\":[{\"role\":\"user\",\"content\":"
+    "\"caff\\u00e8 \\ud83d\\ude00 \\\"q\\\" \xC3\xA8\"}]}",
+
+    "{\"max_tokens\":10,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"http://x\"}},{\"type\":\"document\",\"title\":\"d\"},"
+    "{\"type\":\"container_upload\"},{\"type\":\"text\",\"text\":\"See\"}]},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"Reminder.\"}]},{\"role\":\"assistant\","
+    "\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"zz\"},{\"type\":\"text\",\"text\":\"ok\"}]},{\"role\":\"user\",\"content\":\"next\"}]}",
+
+    "{\"max_tokens\":10,\"tools\":[{\"name\":\"a\",\"input_schema\":{\"type\":\"object\"}}],\"tool_choice\":{\"type\":\"none\"},\"messages\":[{\"role\":\"user\",\"content\":\"both\"},"
+    "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"a\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"b\",\"input\":{\"l\":[1,{\"k\":\"v\"}]}}]},"
+    "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":\"B\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"t1\"}]}]}",
+
+    " {\"messages\" : [ {\"role\":\"user\",\"content\":\"a\"} , {\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":[ ]}] ,\n\"system\" : null, \"tools\":null,"
+    "\"temperature\":null, \"stop_sequences\":[] }",
+};
+
+#define FZ_OPENAI (sizeof(fz_openai) / sizeof(fz_openai[0]))
+#define FZ_ANTHROPIC (sizeof(fz_anthropic) / sizeof(fz_anthropic[0]))
+
+static const char *fz_seed_body(int anthropic, size_t i) { return anthropic ? fz_anthropic[i] : fz_openai[i]; }
+static size_t fz_seed_count(int anthropic) { return anthropic ? FZ_ANTHROPIC : FZ_OPENAI; }
+
+/* One body through one parser, P3 to P7. Returns whether it was accepted. */
+static int parse_case(int anthropic, const uint8_t *p, size_t n, size_t error_cap) {
+    int (*parse)(const char *, size_t, rl_chat_request *, char *, size_t) = anthropic ? rl_messages_request_parse : rl_chat_request_parse;
+    char *body = (char *)fz_alloc(n), *error = (char *)fz_alloc(error_cap);   /* exact sizes: the sanitizer sees one byte past them */
+    memcpy(body, p, n);
+    memset(error, 'Z', error_cap);
+    rl_chat_request r;
+    memset(&r, 0xA5, sizeof(r));
+    const int ok = parse(body, n, &r, error, error_cap);
+    free(body);   /* as handle_connection does before it uses the request */
+    if (!memchr(error, 0, error_cap)) fz_fail("P3: the error is not NUL-terminated in its %zu bytes", error_cap);
+    if (ok) rl_chat_request_free(&r);
+    free(error);
+    return ok;
+}
+
+static void parse_seeds(void) {
+    for (int a = 0; a < 2; ++a) {
+        for (size_t i = 0; i < fz_seed_count(a); ++i) {
+            const char *s = fz_seed_body(a, i);
+            const size_t n = strlen(s);
+            for (size_t k = 0; k <= n; ++k) {
+                case_begin("parse", (unsigned long)i, s, k);
+                const int ok = parse_case(a, fz_input, k, k & 1u ? 1u : 256u);
+                if (k == n && !ok) fz_fail("P1: %s seed %zu was rejected", a ? "Anthropic" : "OpenAI", i);
+                if (k < n && ok) fz_fail("P2: the first %zu of %zu bytes of %s seed %zu were accepted", k, n, a ? "Anthropic" : "OpenAI", i);
+                case_end();
+            }
+            if (!fz_json_valid(s, n)) fz_fail("%s seed %zu is not JSON for the harness", a ? "Anthropic" : "OpenAI", i);
+        }
+    }
+}
+
+static void stage_parse(unsigned long iterations) {
+    (void)iterations;
+    fz_reseed();
+    parse_seeds();
+}
+
 /* ------------------------------------------------------------------ regression inputs, run first in every run */
 
 enum { FZ_KEY, FZ_JSON, FZ_UTF8 };
@@ -426,7 +554,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--help") == 0) { fputs(FZ_USAGE, stdout); return 0; }
         if (strcmp(argv[i], "--iterations") == 0 && number_arg(v, 10, &iterations)) continue;
         if (strcmp(argv[i], "--seed") == 0 && number_arg(v, 0, &fz_seed)) continue;
-        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0)) { stage = v; continue; }
+        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0)) { stage = v; continue; }
         if (strcmp(argv[i], "--replay") == 0 && v) { replay_path = v; continue; }
         fputs(FZ_USAGE, stderr);
         return 2;
@@ -443,6 +571,7 @@ int main(int argc, char **argv) {
     if (replay_path) rc = replay(stage, replay_path);
     else {
         if (!stage || strcmp(stage, "key") == 0) stage_key((unsigned long)(iterations / 10u));
+        if (!stage || strcmp(stage, "parse") == 0) stage_parse((unsigned long)iterations);
     }
     alarm(0);
     if (!rc) printf("server fuzz: OK (seed 0x%" PRIx64 ", %" PRIu64 " iterations)\n", fz_seed, iterations);
