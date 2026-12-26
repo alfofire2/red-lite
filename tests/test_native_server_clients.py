@@ -520,6 +520,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual((resp.status, err["type"]), (413, "request_too_large"))
         self.assertIn("1048576", err["message"])
 
+    def test_the_count_limit_grows_with_the_context(self):
+        srv = self.server("--context", "262144")   # 8 bytes per token: 2 MiB, above the floor of 1 MiB
+        self.assertGreater(self.count(srv, "x" * 1049000), 1 << 20)
+        self.assertGreater(self.count(srv, "x" * 2097000), 2097000)
+        resp, data = self.post(srv, self.COUNT, "x" * 2098000)
+        err = json.loads(data)["error"]
+        self.assertEqual((resp.status, err["type"]), (413, "request_too_large"))
+        self.assertIn("2097152", err["message"])
+
     def test_a_backend_without_a_tokenizer_answers_404(self):
         srv = self.server("--no-count-tokens")
         self.assertEqual(self.post(srv, self.COUNT, "hi")[0].status, 404)
