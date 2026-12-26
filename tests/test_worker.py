@@ -270,6 +270,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--session-id") + 1], "fix1")
         self.assertIn("--no-context-files", cmd)
 
+    def test_a_prompt_that_looks_like_an_option_or_a_file_reaches_pi_as_text(self):
+        for prompt in ("- a", "--dry-run x", "@a.py x"):
+            with self.subTest(prompt=prompt):
+                last = worker.pi_command("m", prompt, None, None, None, True)[-1]
+                self.assertNotIn(last[0], "-@")
+                self.assertEqual(last.lstrip(), prompt)
+        self.assertEqual(worker.pi_command("m", "fix - and @a.py", None, None, None, True)[-1], "fix - and @a.py")
+
     def test_report_text(self):
         base = {"ok": True, "exit": 0, "final": "All tests pass.", "changed": [" M a.py"], "wall_s": 6.7, "turns": 5,
                 "tool_calls": 4, "tool_errors": 0, "pi_output_tokens": 517, "thinking_chars": 45, "session": "", "stopped": ""}

@@ -396,7 +396,8 @@ def pi_command(model_id: str, prompt: str, thinking: str | None, session: tuple[
         cmd += ["--thinking", thinking]
     if append_system:
         cmd += ["--append-system-prompt", append_system]
-    return cmd + ["-p", prompt]
+    # pi takes what follows -p as an option or a file when it starts with - or @ (and @ also after --)
+    return cmd + ["-p", "\n" + prompt if prompt.startswith(("-", "@")) else prompt]
 
 
 def descendants(pid: int) -> list[tuple[int, int]]:
