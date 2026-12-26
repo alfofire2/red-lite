@@ -145,12 +145,16 @@ of `scripts/sanitize_offline.sh`, the plain one `-O2`. One run at a time, behind
 | sanitized | 1 | 400,000 | 201,000 | 100,872 (50.2 %) | 71,808 | 293 s | 687 | OK |
 | sanitized | 2 | 400,000 | 201,000 | 100,886 (50.2 %) | 72,037 | 289 s | 695 | OK |
 | sanitized | 3 | 400,000 | 201,000 | 100,706 (50.1 %) | 71,933 | 292 s | 689 | OK |
+| sanitized, `95eb77d` | 1 | 400,000 | 201,000 | 100,872 (50.2 %) | 71,808 | 292 s | 688 | OK |
 | plain | 4 | 2,000,000 | 1,005,000 | 504,716 (50.2 %) | 358,602 | 1,241 s | 810 | OK |
+
+The fourth sanitized run is the code after integration (the last commit that changed it): the same random cases as the
+first, with the same counts, and L9 counted across the restarts.
 
 A case that reaches `generate` is three requests, and about one case in sixteen is a seed as it is. More than half of
 the wall time is the stall round, where nearly every case waits.
 
-In these three sanitized runs 603,000 mutated requests ran through the whole server under ASan and UBSan without a
+In the first three sanitized runs 603,000 mutated requests ran through the whole server under ASan and UBSan without a
 report and without a violated invariant (Apple M4 Max 48 GiB, 2026-12-26). In the runs of H1 10,000,000 mutated bodies
 ran through the parsers and the renderers under both, also without a report (same Mac and day). They ran before the
 fix below, which changes `rl_stop_scan` and nothing of the parsers; `parse` with seed 1 ran again after it, with
@@ -237,6 +241,8 @@ L9 across restarts, planted the same way at integration, with `--stage live --it
 | --- | ---: | --- |
 | an extra `dup` of every 300th client socket, never closed | 1 | `server fuzz live: FAIL case 3999 (seed 0x1): L9, round json: 34 open files, 4 before its first case` |
 | the same for every 3,000th | 1 | `server fuzz live: FAIL case 7999 (seed 0x1): L9, round json: 10 open files, 4 before its first case` |
+
+The harness before that change passes the second one (OK, 80,400 cases): it counted again at every restart.
 
 Two planted defects passed, because they change the answer the same way for every chunking and nothing here knows the
 right one: the space at the start of the reasoning kept, and the last byte of a streamed call's arguments cut. The
