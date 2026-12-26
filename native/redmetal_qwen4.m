@@ -956,6 +956,10 @@ typedef struct {
      * the two- / three-row pass runs; vrows: the rows of the pass being encoded (0 outside one). The pipelines' [k]
      * take k + 2 vectors. */
     int verify, verify3;
+    int vconc;                          /* dev88: RL_QWEN4_VERIFY_CONC: verify passes on a concurrent encoder */
+    uint32_t vgroups;                   /* RL_QWEN4_VERIFY_GROUPS: the groups of dispatches that may overlap (Q4G_*) */
+    int enc_conc;                       /* the open encoder is concurrent (a verify pass with vconc) */
+    uint32_t grp_open;                  /* the groups open now; 0: a barrier follows every dispatch */
     uint32_t vrows;
     id<MTLComputePipelineState> p_rows_wide2[2], p_sh_gu2[2], p_v_q4k[2], p_v_q5k[2], p_v_q6k[2], p_v_iq2xxs[2], p_v_iq3[2], p_v_q8[2];
     id<MTLBuffer> vplan_slots[2], vplan_weights[2], vplan_ids[2], vplan_miss[2];   /* the plans of rows 1 and 2 */
@@ -2155,9 +2159,26 @@ int rl_qwen4_metal_gather_selftest(double *worst_out, char *error, size_t cap) {
 /* ---- encoders: each over the ntok tokens of a chunk (a decode step is one token), into g->enc ---- */
 
 static id<MTLComputeCommandEncoder> q4m_encoder(Q4Metal *g, id<MTLCommandBuffer> cb) {
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    g->enc_conc = g->vconc && g->vrows;
+    g->grp_open = 0;
+    id<MTLComputeCommandEncoder> enc = g->enc_conc ? [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent] : [cb computeCommandEncoder];
     [enc setBuffer:g->flag offset:0 atIndex:30];   /* the engine's kernels read their early-out flag there (set only by rl_route on a miss) */
     return enc;
+}
+
+/* dev88: every dispatch of these encoders goes through the two functions below. On a concurrent encoder (a verify pass with
+ * RL_QWEN4_VERIFY_CONC) a barrier follows each one, unless a group of independent dispatches is open. */
+static void q4m_after(Q4Metal *g) {
+    g->n_disp++;
+    if (g->enc_conc && !g->grp_open) [g->enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+}
+static void q4m_dispatch_groups(Q4Metal *g, MTLSize groups, MTLSize tg) {
+    [g->enc dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+    q4m_after(g);
+}
+static void q4m_dispatch_threads(Q4Metal *g, MTLSize threads, MTLSize tg) {
+    [g->enc dispatchThreads:threads threadsPerThreadgroup:tg];
+    q4m_after(g);
 }
 
 /* a new command buffer with an open encoder, whose work belongs to `stage` (the profile's attribution) */
@@ -2200,8 +2221,7 @@ static void q4m_split(Q4Metal *g, int stage, int gemv_type) {
 static void q4m_1d(Q4Metal *g, id<MTLComputePipelineState> p, NSUInteger n) {
     const NSUInteger tg = MIN((NSUInteger)256u, p.maxTotalThreadsPerThreadgroup);
     [g->enc setComputePipelineState:p];
-    [g->enc dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_threads(g, MTLSizeMake(n, 1, 1), MTLSizeMake(tg, 1, 1));
 }
 
 /* profile 2: a matrix product in a command buffer of its own (before), back to the stage's kernels (after) */
@@ -2237,8 +2257,7 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
         [enc setBuffer:out offset:ooff atIndex:3];
         [enc setBytes:&w->type length:sizeof(w->type) atIndex:4];
         [enc setBuffer:w->buf offset:w->off atIndex:5]; [enc setBuffer:out offset:ooff atIndex:6]; [enc setBytes:&w->rows length:4 atIndex:7];
-        [enc dispatchThreadgroups:MTLSizeMake(w->rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake(w->rows, 1, 1), MTLSizeMake(tg, 1, 1));
         q4m_gemv_mark(g, w, 0, 1u);
         return;
     }
@@ -2267,8 +2286,7 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
     if (w->type == 16u) [enc setBuffer:e->grid offset:0 atIndex:6];
     if (rl_iq3_supported(w->type)) [enc setBytes:&w->type length:sizeof(w->type) atIndex:7];
     const NSUInteger threads = (((NSUInteger)w->rows * lanes) + 31u) & ~(NSUInteger)31u;
-    [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_threads(g, MTLSizeMake(threads, 1, 1), MTLSizeMake(32, 1, 1));
     q4m_gemv_mark(g, w, 0, 1u);
 }
 
@@ -2294,8 +2312,7 @@ static void q4m_rowsv(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger 
         [enc setBuffer:w->buf offset:w->off atIndex:5]; [enc setBuffer:out offset:ooff atIndex:6]; [enc setBytes:&w->rows length:4 atIndex:7];
         [enc setBuffer:x offset:xoff + xs atIndex:8]; [enc setBuffer:out offset:ooff + os atIndex:9]; [enc setBuffer:out offset:ooff + os atIndex:10];
         if (k) { [enc setBuffer:x offset:xoff + 2u * xs atIndex:11]; [enc setBuffer:out offset:ooff + 2u * os atIndex:12]; [enc setBuffer:out offset:ooff + 2u * os atIndex:13]; }
-        [enc dispatchThreadgroups:MTLSizeMake(w->rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(w->cols), 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake(w->rows, 1, 1), MTLSizeMake(q4m_wide_tg(w->cols), 1, 1));
         return;
     }
     id<MTLComputePipelineState> p = nil;
@@ -2324,8 +2341,7 @@ static void q4m_rowsv(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger 
     [enc setBuffer:x offset:xoff + xs atIndex:8]; [enc setBuffer:out offset:ooff + os atIndex:9];
     if (k) { [enc setBuffer:x offset:xoff + 2u * xs atIndex:10]; [enc setBuffer:out offset:ooff + 2u * os atIndex:11]; }
     const NSUInteger threads = (((NSUInteger)w->rows * lanes) + 31u) & ~(NSUInteger)31u;
-    [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_threads(g, MTLSizeMake(threads, 1, 1), MTLSizeMake(32, 1, 1));
 }
 
 static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
@@ -2353,10 +2369,10 @@ static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInt
         if (w->type == 16u) [enc setBuffer:g->eng->grid offset:0 atIndex:4];
         if (k == 6) {   /* one thread per 8-value group */
             [enc setBytes:&w->type length:4 atIndex:5];
-            [enc dispatchThreads:MTLSizeMake(w->cols / 8u, w->rows, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+            q4m_dispatch_threads(g, MTLSizeMake(w->cols / 8u, w->rows, 1), MTLSizeMake(32, 8, 1));
         } else {
             const NSUInteger blocks = w->cols / (w->type == 8u ? 32u : 256u), tgx = blocks < 32u ? blocks : 32u;
-            [enc dispatchThreads:MTLSizeMake(blocks, w->rows, 1) threadsPerThreadgroup:MTLSizeMake(tgx, 256u / tgx, 1)];
+            q4m_dispatch_threads(g, MTLSizeMake(blocks, w->rows, 1), MTLSizeMake(tgx, 256u / tgx, 1));
         }
     }
     [enc endEncoding];
@@ -2391,8 +2407,7 @@ static void q4m_mm(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xof
     if (w->type == 16u) [enc setBuffer:g->eng->grid offset:0 atIndex:7];
     if (rl_iq3_supported(w->type)) [enc setBytes:&w->type length:sizeof(w->type) atIndex:8];
     const NSUInteger threads = (((NSUInteger)w->rows * lanes) + 31u) & ~(NSUInteger)31u;
-    [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_threads(g, MTLSizeMake(threads, 1, 1), MTLSizeMake(32, 1, 1));
     q4m_gemv_mark(g, w, 0, ntok);
 }
 
@@ -2401,8 +2416,7 @@ static void q4m_rms(Q4Metal *g, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> 
     [enc setComputePipelineState:g->p_rms];
     [enc setBuffer:x offset:xoff atIndex:0]; [enc setBuffer:w offset:0 atIndex:1]; [enc setBuffer:y offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
-    [enc dispatchThreads:MTLSizeMake((NSUInteger)p.groups * 256u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_threads(g, MTLSizeMake((NSUInteger)p.groups * 256u, 1, 1), MTLSizeMake(256, 1, 1));
 }
 
 /* read of the streams of ntok tokens (g->res from byte offset roff): mixed [ntok][hidden]; the write weights go to
@@ -2453,8 +2467,7 @@ static void q4m_deltanet(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t
     if (g->state_sg) {   /* 2: 4 rows per SIMD group, 16 per threadgroup */
         const int r4 = g->state_sg == 2;
         [enc setComputePipelineState:r4 ? g->p_dn_state_r4 : g->p_dn_state_sg];
-        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)nv * S / (r4 ? 16u : 4u), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake((NSUInteger)nv * S / (r4 ? 16u : 4u), 1, 1), MTLSizeMake(128, 1, 1));
         g->stats.dn_r4 += (uint64_t)r4;
     } else q4m_1d(g, g->p_dn_state, (NSUInteger)nv * S);
     [enc setBuffer:g->core offset:0 atIndex:0]; [enc setBuffer:t->ssm_norm offset:0 atIndex:1];
@@ -2498,8 +2511,7 @@ static void q4m_indexer(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
          * last, g->qi has 32 spare rows) and pooled keys below nf1 rounded up to 32 (t->idx_pool has 33 spare rows).
          * Writes: only b < (p0 + t + 1) / kpool <= nf1 of the token's row. */
         [enc setComputePipelineState:g->p_idx_score_m1];
-        [enc dispatchThreadgroups:MTLSizeMake((nf1 + 31u) / 32u, ntok, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake((nf1 + 31u) / 32u, ntok, 1), MTLSizeMake(32, 1, 1));
         g->stats.idx_m1++;
         return;
     }
@@ -2511,8 +2523,7 @@ static void q4m_indexer(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
     const uint32_t tt = 32u / in->idx_heads;
     [enc setComputePipelineState:g->p_idx_score_mm];
     [enc setBytes:&ntok length:sizeof(ntok) atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake((nf1 + 31u) / 32u, (ntok + tt - 1u) / tt, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_groups(g, MTLSizeMake((nf1 + 31u) / 32u, (ntok + tt - 1u) / tt, 1), MTLSizeMake(32, 1, 1));
     g->stats.idx_mm++;
 }
 
@@ -2528,8 +2539,7 @@ static void q4m_select(Q4Metal *g, const rl_qwen4_info *in, uint32_t att, uint32
     [enc setBuffer:g->blk_score offset:0 atIndex:0]; [enc setBuffer:g->cells offset:0 atIndex:1];
     [enc setBuffer:g->sel_dev offset:(NSUInteger)att * g->scratch_tokens * n_top * 4u atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(ntok, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_groups(g, MTLSizeMake(ntok, 1, 1), MTLSizeMake(tg, 1, 1));
 }
 
 /* one token (row `row` of the chunk's scratch) over the n_cells positions of its row of g->cells: the naive kernels with
@@ -2548,13 +2558,12 @@ static void q4m_attn_cells(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer 
         [enc setBuffer:g->attn_ml offset:0 atIndex:3]; [enc setBuffer:g->attn_acc offset:0 atIndex:4];
         [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
         [enc setBytes:&blk length:4 atIndex:9]; [enc setBuffer:g->cells offset:co atIndex:10];
-        [enc dispatchThreadgroups:MTLSizeMake(nblocks, grouped ? nkv : nq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        q4m_dispatch_groups(g, MTLSizeMake(nblocks, grouped ? nkv : nq, 1), MTLSizeMake(256, 1, 1));
         [enc setComputePipelineState:g->p_attn_merge];
         [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
         [enc setBuffer:g->agate offset:qo atIndex:2]; [enc setBuffer:g->gated offset:qo atIndex:3];
         [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&seq_len length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
-        [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
-        g->n_disp += 2u;
+        q4m_dispatch_groups(g, MTLSizeMake(nq, 1, 1), MTLSizeMake(D, 1, 1));
         return;
     }
     [enc setBuffer:g->query offset:qo atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:g->cells offset:co atIndex:2];
@@ -2604,20 +2613,18 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
             [enc setBuffer:g->attn_ml offset:0 atIndex:3]; [enc setBuffer:g->attn_acc offset:0 atIndex:4];
             [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
             [enc setBytes:&blk length:4 atIndex:9];
-            [enc dispatchThreadgroups:MTLSizeMake(nblocks, grouped ? nkv : nq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            q4m_dispatch_groups(g, MTLSizeMake(nblocks, grouped ? nkv : nq, 1), MTLSizeMake(256, 1, 1));
             [enc setComputePipelineState:g->p_attn_merge];
             [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
             [enc setBuffer:g->agate offset:0 atIndex:2]; [enc setBuffer:g->gated offset:0 atIndex:3];
             [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&seq_len length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
-            [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
-            g->n_disp += 2u;
+            q4m_dispatch_groups(g, MTLSizeMake(nq, 1, 1), MTLSizeMake(D, 1, 1));
         } else {
             [enc setComputePipelineState:g->p_attn_gqa];
             [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
             [enc setBuffer:g->agate offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4];
             [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
-            [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-            g->n_disp++;
+            q4m_dispatch_groups(g, MTLSizeMake(nq, 1, 1), MTLSizeMake(256, 1, 1));
         }
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
@@ -2639,20 +2646,18 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
                 [enc setBuffer:g->attn_ml offset:0 atIndex:3]; [enc setBuffer:g->attn_acc offset:0 atIndex:4];
                 [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
                 [enc setBytes:&blk length:4 atIndex:9];
-                [enc dispatchThreadgroups:MTLSizeMake(nblocks, grouped ? nkv : nq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                q4m_dispatch_groups(g, MTLSizeMake(nblocks, grouped ? nkv : nq, 1), MTLSizeMake(256, 1, 1));
                 [enc setComputePipelineState:g->p_attn_merge];
                 [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
                 [enc setBuffer:g->agate offset:qo atIndex:2]; [enc setBuffer:g->gated offset:qo atIndex:3];
                 [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&seq_len length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
-                [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
-                g->n_disp += 2u;
+                q4m_dispatch_groups(g, MTLSizeMake(nq, 1, 1), MTLSizeMake(D, 1, 1));
             } else {
                 [enc setComputePipelineState:g->p_attn_gqa];
                 [enc setBuffer:g->query offset:qo atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
                 [enc setBuffer:g->agate offset:qo atIndex:3]; [enc setBuffer:g->gated offset:qo atIndex:4];
                 [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
-                [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-                g->n_disp++;
+                q4m_dispatch_groups(g, MTLSizeMake(nq, 1, 1), MTLSizeMake(256, 1, 1));
             }
         }
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
@@ -2673,8 +2678,7 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         [enc setBuffer:g->agate offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4];
         [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7];
         [enc setBytes:&p0 length:4 atIndex:8]; [enc setBytes:&nd length:4 atIndex:9];
-        [enc dispatchThreadgroups:MTLSizeMake(nq, (nd + 15u) / 16u, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake(nq, (nd + 15u) / 16u, 1), MTLSizeMake(128, 1, 1));
         if (nd == ntok) {
             q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
             return;
@@ -2701,14 +2705,13 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
             [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&mc length:4 atIndex:8];
             [enc setBytes:&blk length:4 atIndex:9]; [enc setBuffer:g->cells offset:(NSUInteger)z0 * mc * 4u atIndex:10];
             [enc setBuffer:g->ncells offset:(NSUInteger)z0 * 4u atIndex:11]; [enc setBytes:&nbmax length:4 atIndex:12];
-            [enc dispatchThreadgroups:MTLSizeMake(nbmax, nkv, nz) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            q4m_dispatch_groups(g, MTLSizeMake(nbmax, nkv, nz), MTLSizeMake(256, 1, 1));
             [enc setComputePipelineState:g->p_attn_gmerge];
             [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
             [enc setBuffer:g->agate offset:qo atIndex:2]; [enc setBuffer:g->gated offset:qo atIndex:3];
             [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&nq length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
             [enc setBuffer:g->ncells offset:(NSUInteger)z0 * 4u atIndex:7]; [enc setBytes:&nbmax length:4 atIndex:8];
-            [enc dispatchThreadgroups:MTLSizeMake(nq, nz, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
-            g->n_disp += 2u;
+            q4m_dispatch_groups(g, MTLSizeMake(nq, nz, 1), MTLSizeMake(D, 1, 1));
         }
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
@@ -2755,8 +2758,7 @@ static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
         [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->router_logits offset:0 atIndex:3]; [enc setBytes:&t->router.type length:4 atIndex:4];
         [enc setBuffer:t->sh_gate_inp.buf offset:t->sh_gate_inp.off atIndex:5]; [enc setBuffer:g->scalar offset:0 atIndex:6];
         [enc setBytes:&t->router.rows length:4 atIndex:7];
-        [enc dispatchThreadgroups:MTLSizeMake(t->router.rows + 1u, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->router.cols), 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake(t->router.rows + 1u, 1, 1), MTLSizeMake(q4m_wide_tg(t->router.cols), 1, 1));
         q4m_gemv_mark(g, &t->router, 0, 1u);
         q4m_gemv_mark(g, &t->sh_gate, 1, 1u);
         enc = g->enc;
@@ -2764,8 +2766,7 @@ static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
         [enc setBuffer:t->sh_gate.buf offset:t->sh_gate.off atIndex:0]; [enc setBytes:&t->sh_gate.cols length:4 atIndex:1];
         [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->shact offset:0 atIndex:3]; [enc setBytes:&t->sh_gate.type length:4 atIndex:4];
         [enc setBuffer:t->sh_up.buf offset:t->sh_up.off atIndex:5];
-        [enc dispatchThreadgroups:MTLSizeMake(t->sh_gate.rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1)];
-        g->n_disp++;
+        q4m_dispatch_groups(g, MTLSizeMake(t->sh_gate.rows, 1, 1), MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1));
         q4m_gemv_mark(g, &t->sh_gate, 0, 1u);
         q4m_mm(g, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
         return;
@@ -2781,14 +2782,13 @@ static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
         [enc setBytes:&t->router.rows length:4 atIndex:7];
         [enc setBuffer:g->mixed offset:H4 atIndex:8]; [enc setBuffer:g->router_logits offset:E4 atIndex:9]; [enc setBuffer:g->scalar offset:4 atIndex:10];
         if (k) { [enc setBuffer:g->mixed offset:2u * H4 atIndex:11]; [enc setBuffer:g->router_logits offset:2u * E4 atIndex:12]; [enc setBuffer:g->scalar offset:8 atIndex:13]; }
-        [enc dispatchThreadgroups:MTLSizeMake(t->router.rows + 1u, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->router.cols), 1, 1)];
+        q4m_dispatch_groups(g, MTLSizeMake(t->router.rows + 1u, 1, 1), MTLSizeMake(q4m_wide_tg(t->router.cols), 1, 1));
         [enc setComputePipelineState:g->p_sh_gu2[k]];
         [enc setBuffer:t->sh_gate.buf offset:t->sh_gate.off atIndex:0]; [enc setBytes:&t->sh_gate.cols length:4 atIndex:1];
         [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->shact offset:0 atIndex:3]; [enc setBytes:&t->sh_gate.type length:4 atIndex:4];
         [enc setBuffer:t->sh_up.buf offset:t->sh_up.off atIndex:5]; [enc setBuffer:g->mixed offset:H4 atIndex:6]; [enc setBuffer:g->shact offset:F4 atIndex:7];
         if (k) { [enc setBuffer:g->mixed offset:2u * H4 atIndex:8]; [enc setBuffer:g->shact offset:2u * F4 atIndex:9]; }
-        [enc dispatchThreadgroups:MTLSizeMake(t->sh_gate.rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1)];
-        g->n_disp += 2u;
+        q4m_dispatch_groups(g, MTLSizeMake(t->sh_gate.rows, 1, 1), MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1));
         q4m_mm(g, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
         return;
     }
@@ -2813,8 +2813,7 @@ static void q4m_ple(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uin
     [enc setBuffer:t->ple_norm_key offset:0 atIndex:3]; [enc setBuffer:t->ple_norm_query offset:0 atIndex:4]; [enc setBuffer:t->ple_norm_conv offset:0 atIndex:5];
     [enc setBuffer:g->ple_gated offset:0 atIndex:6]; [enc setBuffer:g->ple_normed offset:0 atIndex:7]; [enc setBytes:&p length:sizeof(p) atIndex:8];
     [enc setComputePipelineState:g->p_ple_gate];
-    [enc dispatchThreads:MTLSizeMake((NSUInteger)hc * ntok * 256u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-    g->n_disp++;
+    q4m_dispatch_threads(g, MTLSizeMake((NSUInteger)hc * ntok * 256u, 1, 1), MTLSizeMake(256, 1, 1));
     [enc setBuffer:g->res offset:0 atIndex:0]; [enc setBuffer:g->ple_gated offset:0 atIndex:1]; [enc setBuffer:g->ple_normed offset:0 atIndex:2];
     [enc setBuffer:g->ple_ring offset:0 atIndex:3]; [enc setBuffer:t->ple_conv offset:0 atIndex:4]; [enc setBytes:&p length:sizeof(p) atIndex:5];
     q4m_1d(g, g->p_ple_conv, (NSUInteger)H * hc * ntok);
@@ -2841,7 +2840,7 @@ static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, ui
     [enc setBuffer:ps offset:so atIndex:2]; [enc setBuffer:pw offset:wo atIndex:3];
     [enc setBuffer:pi offset:(NSUInteger)l * 64u * sizeof(uint32_t) atIndex:4]; [enc setBuffer:pm offset:(NSUInteger)l * sizeof(uint32_t) atIndex:5];
     [enc setBytes:&E length:4 atIndex:6]; [enc setBytes:&K length:4 atIndex:7]; [enc setBytes:&bias length:4 atIndex:8];
-    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    q4m_dispatch_groups(g, MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
     const q4m_layer *t = &g->layers[l];
     if (g->ffn_fuse) {   /* down + weighted sum + the residual write in one dispatch; -1: shape not supported, the dispatches below */
         const int r = redmetal_topk_pool_encode_device_hc(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)ps, so,
