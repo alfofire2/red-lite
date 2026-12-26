@@ -1047,7 +1047,7 @@ static void exchange(const uint8_t *p, size_t n, int half_close, fz_buf *answer)
     close(fd);
 }
 
-typedef struct { fz_buf raw; int status; const uint8_t *body; size_t body_len; int sse; } fz_answer;   /* status 0: empty */
+typedef struct { fz_buf raw; int status; const uint8_t *body; size_t body_len; int json, sse; } fz_answer;   /* status 0: empty */
 
 static int status_allowed(int status) {
     static const int allowed[] = {200, 400, 401, 404, 405, 408, 411, 413, 501};
@@ -1055,7 +1055,18 @@ static int status_allowed(int status) {
     return 0;
 }
 
-/* L2, L3 */
+/* What follows "data: " in each such line of a stream. */
+static int next_event(const fz_answer *a, size_t *at, fz_word *event) {
+    while (*at < a->body_len) {
+        const uint8_t *p = a->body + *at, *nl = (const uint8_t *)memchr(p, '\n', a->body_len - *at);
+        const size_t n = nl ? (size_t)(nl - p) : a->body_len - *at;
+        *at += n + 1u;
+        if (n >= 6u && memcmp(p, "data: ", 6u) == 0) { *event = (fz_word){(const char *)p + 6, n - 6u}; return 1; }
+    }
+    return 0;
+}
+
+/* L2, L3, L4 */
 static void check_answer(fz_answer *a, const uint8_t *req, size_t req_len, int waits) {
     const char *round = live_round->name;
     const uint8_t *p = a->raw.data ? a->raw.data : (const uint8_t *)"";
@@ -1068,7 +1079,7 @@ static void check_answer(fz_answer *a, const uint8_t *req, size_t req_len, int w
             p += sizeof(interim) - 1u; n -= sizeof(interim) - 1u;
             break;
         }
-    a->status = 0; a->body = p; a->body_len = 0; a->sse = 0;
+    a->status = 0; a->body = p; a->body_len = 0; a->json = a->sse = 0;
     if (!n) {
         if (!waits && !live_round->stall) fz_fail("L2, round %s: no answer to a whole request", round);
         return;
@@ -1083,10 +1094,18 @@ static void check_answer(fz_answer *a, const uint8_t *req, size_t req_len, int w
     for (size_t at = 0; next_header(p, &at, end, &name, &value);) {
         if (is_name(name, "Content-Length") && strtoull(value.s, NULL, 10) != a->body_len)
             fz_fail("L2, round %s: status %d, Content-Length %.*s and %zu bytes", round, a->status, (int)value.n, value.s, a->body_len);
-        if (is_name(name, "Content-Type")) a->sse = value.n == 17u && memcmp(value.s, "text/event-stream", 17u) == 0;
+        if (is_name(name, "Content-Type")) {
+            a->json = value.n == 16u && memcmp(value.s, "application/json", 16u) == 0;
+            a->sse = value.n == 17u && memcmp(value.s, "text/event-stream", 17u) == 0;
+        }
     }
     if (live_round->stall) return;
     if (!status_allowed(a->status)) fz_fail("L3, round %s: status %d", round, a->status);
+    if (!a->json && !a->sse) fz_fail("L4, round %s: status %d with another Content-Type", round, a->status);
+    if (a->json && !fz_json_valid((const char *)a->body, a->body_len)) fz_fail("L4, round %s: the body of status %d is not JSON", round, a->status);
+    fz_word event;
+    for (size_t at = 0; a->sse && next_event(a, &at, &event);)
+        if (!is_name(event, "[DONE]") && !fz_json_valid(event.s, event.n)) fz_fail("L4, round %s: an event is not JSON", round);
 }
 
 /* ---- the seeds: a route, a body of the stage parse, a model output in place of the last message's content */
@@ -1174,18 +1193,108 @@ static const fz_route fz_routes[] = {
 static const int fz_route_status[] = {200, 200, 200, 200, 200, 404, 405};
 #define FZ_ROUTES (sizeof(fz_routes) / sizeof(fz_routes[0]))
 
-static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body) {
-    char line[256];
+#define PICK(list) (list)[fz_below(sizeof(list) / sizeof((list)[0]))]
+
+/* The mutations of a request's head; FZ_HEAD_AS_IS is none. */
+enum { FZ_HEAD_AS_IS, H_METHOD, H_PATH, H_VERSION, H_NAME, H_VALUE, H_LENGTH, H_TWO_LENGTHS, H_CHUNKED, H_EXPECT, H_BARE_LF, H_LONG_LINE, H_NUL, H_FOLDED,
+       H_MANY_LINES, H_RAW, FZ_HEADS };
+
+static void put_header(fz_buf *out, const char *name, const char *value) {
+    fz_puts(out, name); fz_puts(out, ": "); fz_puts(out, value); fz_puts(out, "\r\n");
+}
+
+/* The whole request into out; body_len is what Content-Length says. */
+static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body, size_t body_len, int change) {
+    static const fz_word methods[] = {W(""), W("GET"), W("PUT"), W("HEAD"), W("OPTIONS"), W("post"), W("POST "), W("POSTPOSTPOSTPOSTPOST")};
+    static const fz_word paths[] = {W(""), W("/"), W("*"), W("/health?x=1"), W("/v1/health"), W("//health"), W("/health/"), W("/v1/models/fuzz"), W("/v1/models/"),
+        W("/v1/models/\xF0\x9F\x98"), W("/v1/modelsx"), W("/v1/chat/completions?a=b"), W("/v1/chat/completions/"), W("/v1/messages#x"), W("/v1/messages%20"),
+        W("http://127.0.0.1/health"), W("/" K64 K64 K64 K64)};
+    static const fz_word versions[] = {W(""), W("HTTP/1.0"), W("HTTP/1."), W("HTTP/2"), W("http/1.1"), W("HTTP/1.1 "), W("HTTP/1.1 HTTP/1.1")};
+    static const fz_word names[] = {W("Content-Length"), W("Content-Type"), W("Authorization"), W("anthropic-version"), W("Transfer-Encoding"), W("Expect"), W("x-api-key")};
+    static const fz_word lengths[] = {W("-1"), W("+5"), W("0x10"), W("99999999999999999999"), W(" 5"), W("5 "), W("5, 5"), W(""), W("0"), W("40000000"), W("70000000")};
+    fz_word method = {r->method, strlen(r->method)}, path = {r->path, strlen(r->path)}, version = W("HTTP/1.1");
+    char length[32];
+    snprintf(length, sizeof(length), "%zu", body_len);
+    const char *second = NULL, *first = length;
+    const int dictionary = fz_below(3u) == 0;
+    if (change == H_METHOD) method = dictionary ? fz_pick_word() : PICK(methods);
+    if (change == H_PATH) path = dictionary ? fz_pick_word() : PICK(paths);
+    if (change == H_VERSION) version = dictionary ? fz_pick_word() : PICK(versions);
+    if (change == H_LENGTH) first = PICK(lengths).s;
+    if (change == H_TWO_LENGTHS) second = dictionary ? length : PICK(lengths).s;
     out->len = 0;
-    snprintf(line, sizeof(line), "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n", r->method, r->path);
-    fz_puts(out, line);
-    if (live_round->key) fz_puts(out, "Authorization: Bearer " FZ_LIVE_KEY "\r\n");
-    if (r->body) {
-        snprintf(line, sizeof(line), "Content-Type: application/json\r\nContent-Length: %zu\r\n", body->len);
-        fz_puts(out, line);
+    fz_put(out, method.s, method.n); fz_puts(out, " ");
+    fz_put(out, path.s, path.n); fz_puts(out, " ");
+    fz_put(out, version.s, version.n); fz_puts(out, "\r\n");
+    put_header(out, "Host", "127.0.0.1");
+    if (live_round->key) put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY);
+    if (r->body == 2) put_header(out, "anthropic-version", "2023-06-01");
+    if (change == H_NAME || change == H_VALUE) {   /* a word in one of the two, a known header half of the time */
+        const fz_word word = fz_pick_word(), known = PICK(names);
+        const fz_word name = change == H_NAME ? word : known;
+        fz_put(out, name.s, name.n); fz_puts(out, ": ");
+        if (change == H_VALUE) fz_put(out, word.s, word.n); else fz_puts(out, "5");
+        fz_puts(out, "\r\n");
     }
+    if (change == H_CHUNKED) put_header(out, "Transfer-Encoding", "chunked");
+    if (change == H_EXPECT) put_header(out, "Expect", "100-continue");
+    if (change == H_FOLDED) put_header(out, "X-Folded", "a\r\n\tContent-Length: 3");
+    if (change == H_LONG_LINE) { fz_puts(out, "X-Long: "); fz_put(out, fz_long_word, sizeof(fz_long_word)); fz_puts(out, "\r\n"); }
+    if (change == H_MANY_LINES) for (int i = 0; i < 200; ++i) put_header(out, "X-Many", "a: b");
+    if (r->body) {
+        put_header(out, "Content-Type", "application/json");
+        put_header(out, "Content-Length", first);
+        if (second) put_header(out, "Content-Length", second);
+    }
+    if (change == H_BARE_LF) {   /* one of its line ends */
+        size_t at = fz_below(out->len);
+        while (out->data[at] != '\r') at = at ? at - 1u : out->len - 1u;
+        memmove(out->data + at, out->data + at + 1u, out->len - at - 1u);
+        out->len--;
+    }
+    if (change == H_NUL) out->data[fz_below(out->len)] = 0;
     fz_puts(out, "\r\n");
-    if (r->body) fz_put(out, body->data, body->len);
+    if (change == H_RAW) {
+        fz_buf m = {0};
+        fz_mutate_raw(&m, out->data, out->len, out->data, out->len);
+        fz_free(out);
+        *out = m;
+    }
+    if (r->body && body->len) fz_put(out, body->data, body->len);
+}
+
+/* A request of the random part: in 16 cases 8 change the model's output, 4 the body, 3 the head, 1 is cut. */
+static void live_mutant(fz_buf *req) {
+    static fz_buf output, body, changed;
+    const size_t kind = fz_below(16u), pick = fz_below(9u);
+    const fz_route *r = kind >= 12u ? &fz_routes[fz_below(FZ_ROUTES)] : &fz_routes[pick / 4u];
+    const int anthropic = r->body == 2;
+    const fz_output *o = &PICK(fz_outputs);
+    int escaped = o->escaped, extra = 0;
+    output.len = 0;
+    fz_put(&output, o->w.s, o->w.n);
+    if (kind < 8u && fz_below(8u)) {   /* an escaped one becomes text: its backslashes are escaped again */
+        const fz_output *other = &PICK(fz_outputs);
+        fz_mutate_raw(&output, (const uint8_t *)o->w.s, o->w.n, (const uint8_t *)other->w.s, other->w.n);
+        escaped = 0;
+    }
+    if (fz_below(2u)) extra |= FZ_STREAM;
+    if (fz_below(4u) == 0) extra |= FZ_STOP;
+    if (fz_below(2u)) extra |= FZ_TOOLS;
+    live_body(&body, anthropic, fz_below(fz_seed_count(anthropic)), output.data ? output.data : (const uint8_t *)"", output.len, escaped, extra);
+    const fz_buf *sent = &body;
+    size_t length = body.len;
+    if (kind >= 8u && kind < 12u) {
+        if (fz_below(2u)) fz_mutate_value(&changed, body.data, body.len);
+        else {
+            const char *other = fz_seed_body(anthropic, fz_below(fz_seed_count(anthropic)));
+            fz_mutate_raw(&changed, body.data, body.len, (const uint8_t *)other, strlen(other));
+        }
+        sent = &changed;
+        if (fz_below(2u)) length = changed.len;
+    }
+    live_request(req, r, sent, length, kind >= 12u && kind < 15u ? 1 + (int)fz_below(FZ_HEADS - 1u) : FZ_HEAD_AS_IS);
+    if (kind == 15u) req->len = fz_below(req->len);
 }
 
 /* ---- the cases */
@@ -1212,7 +1321,7 @@ static int live_case(unsigned long index, const uint8_t *p, size_t n, fz_tally *
 static void seed_case(const fz_route *r, int anthropic, size_t seed, const uint8_t *output, size_t n, int escaped, int extra, int status, fz_tally *t) {
     static fz_buf body, req;
     live_body(&body, anthropic, seed, output, n, escaped, extra);
-    live_request(&req, r, &body);
+    live_request(&req, r, &body, body.len, FZ_HEAD_AS_IS);
     const int got = live_case(t->cases, req.data, req.len, t);
     if (got != status) fz_fail("round %s: a seed of %s %s got %d, not %d", live_round->name, r->method, r->path, got, status);
 }
@@ -1248,14 +1357,25 @@ static void live_health(void) {   /* L1, at the end of a round */
 
 static void stage_live(unsigned long iterations) {
     fz_tally t = {0, 0, 0};
-    (void)iterations;
+    fz_buf req = {0};
     fz_reseed();
     for (size_t r = 0; r + 1u < FZ_ROUNDS; ++r) {
+        const unsigned long cases = iterations / 8u;
+        fz_tally round = {0, 0, 0};
         server_start(&fz_rounds[r]);
         live_seeds();
+        for (unsigned long i = 0; i < cases; ++i) {
+            if (i && i % FZ_SERVER_CASES == 0) { live_health(); server_stop(); server_start(&fz_rounds[r]); }
+            live_mutant(&req);
+            (void)live_case(i, req.data, req.len, &round);
+        }
         live_health();
         server_stop();
+        if (cases >= 100u && round.reached * 10u < round.cases * 3u)
+            fz_fail("only %lu of %lu cases of round %s reached the backend", round.reached, round.cases, fz_rounds[r].name);
+        t.cases += round.cases; t.reached += round.reached; t.refused += round.refused;
     }
+    fz_free(&req);
     printf("server fuzz live: %lu cases, %lu reached the backend, %lu refused\n", t.cases, t.reached, t.refused);
     fflush(stdout);
 }
