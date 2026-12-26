@@ -149,7 +149,8 @@ changed anyway are recorded.
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
 50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
-was left to say why.
+was left to say why. Logs, sessions and the server log quote tasks, source files and command output, so `delegate`
+sets `~/.cache/redlite` to mode 0700, also when it is there already: no other user of the Mac reads them (dev88).
 
 ### dev87 (2026-12-23): the native server and an API key
 

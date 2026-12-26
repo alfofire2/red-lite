@@ -127,12 +127,24 @@ def read_pi_events(text: str) -> dict:
     return out
 
 
+def private_state_dir() -> Path:
+    """STATE_DIR, there and closed to other users (what is kept in it quotes tasks, source files and command output):
+    called before the first write of the event logs, the sessions and the server log."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o700)   # one made before dev88, with what is in it
+    except OSError as e:             # somebody else's folder: a run is not lost for it
+        print(f"[redlite] warning: {STATE_DIR} may be readable by other users: {e.strerror}", file=sys.stderr)
+    return STATE_DIR
+
+
 def save_log(text: str, log_dir: str | Path | None = None) -> str:
     """Keeps a run's pi event stream, so that a stopped run can be looked at afterwards. Returns the file's path."""
-    d = Path(log_dir) if log_dir else STATE_DIR / "delegate-logs"
+    d = Path(log_dir) if log_dir else private_state_dir() / "delegate-logs"
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{time.monotonic_ns() % 1000000:06d}.jsonl"
-    path.write_text(text)
+    with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+        f.write(text)
     if not log_dir:
         for old in sorted(d.glob("*.jsonl"))[:-LOG_KEEP]:
             old.unlink(missing_ok=True)
@@ -258,7 +270,7 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
                 return True
             time.sleep(2)
         return False
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    private_state_dir()
     # one lock per port, held while the server is being started. The kernel frees it when its owner dies, so the file
     # is never deleted; closing it, on every way out, frees it too
     with open(STATE_DIR / f"qwen4-server-{port}.lock", "a") as lock:
@@ -594,7 +606,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     before_git, before, head = file_state(cwd)
     sess = None
     if session:
-        sdir = STATE_DIR / "delegate-sessions"
+        sdir = private_state_dir() / "delegate-sessions"
         sdir.mkdir(parents=True, exist_ok=True)
         sess = (str(sdir), session)
     t0 = time.monotonic()

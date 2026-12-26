@@ -453,6 +453,75 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "conte
 """
 
 
+class PrivateStateTests(unittest.TestCase):
+    """What delegate keeps quotes tasks, source files and command output: no other account of the Mac reads it."""
+
+    def run_in(self, d: str, **kw) -> Path:
+        """One run with the fake pi and a state folder that is there already, open to everybody; returns that folder."""
+        bin_dir, work, state = Path(d) / "bin", Path(d) / "work", Path(d) / "state"
+        for folder in (bin_dir, work, state):
+            folder.mkdir()
+        self.assertEqual(state.stat().st_mode & 0o777, 0o755)
+        (bin_dir / "pi").write_text(FAKE_PI)
+        (bin_dir / "pi").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(worker, "STATE_DIR", state), mock.patch.object(worker, "foreign_server", return_value=None), \
+                mock.patch.object(worker, "server_ok", return_value=True):
+            r = worker.delegate("task", work, port=8099, timeout=60, **kw)
+        self.assertTrue(r["ok"], r)
+        self.log = Path(r["logs"][0])
+        return state
+
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+
+    def test_the_state_folder_is_closed_before_logs_and_sessions_are_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = self.run_in(d)
+            self.assertEqual(self.log.parent, state / "delegate-logs")
+            self.assertEqual(state.stat().st_mode & 0o077, 0)
+        with tempfile.TemporaryDirectory() as d:
+            state = self.run_in(d, session="s", log_dir=Path(d) / "logs")
+            self.assertTrue((state / "delegate-sessions").is_dir())
+            self.assertEqual(state.stat().st_mode & 0o077, 0)
+
+    def test_a_log_in_a_folder_the_caller_names_is_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d) / "logs"
+            logs.mkdir()
+            self.run_in(d, log_dir=logs)
+            self.assertEqual(self.log.parent, logs)
+            self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(logs.stat().st_mode & 0o777, 0o755)   # the caller's folder is left as it is
+
+    def test_the_state_folder_is_closed_before_the_server_log_is_written(self):
+        for there in (True, False):
+            with self.subTest(there=there), tempfile.TemporaryDirectory() as d:
+                state = Path(d) / "state"
+                if there:
+                    state.mkdir()
+                modes = []
+
+                def popen(*a, **k):
+                    modes.append(state.stat().st_mode & 0o777)
+                    return mock.Mock(poll=lambda: None)
+
+                with mock.patch.object(worker, "STATE_DIR", state), \
+                        mock.patch.object(worker, "server_ok", side_effect=[False, False, True]), \
+                        mock.patch.object(worker.subprocess, "Popen", side_effect=popen), \
+                        mock.patch("redlite.service.serves", return_value=False), \
+                        mock.patch("redlite.service.port_busy", return_value=None), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO):
+                    self.assertTrue(worker.ensure_server(8099, 1024))
+                self.assertEqual(modes, [0o700])
+
+    def test_a_state_folder_of_another_owner_does_not_lose_the_report(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker.os, "chmod", side_effect=PermissionError(1, "no")), \
+                mock.patch.object(worker, "STATE_DIR", Path(d)), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertTrue(Path(worker.save_log("x")).is_file())
+        self.assertIn(f"{d} may be readable by other users", err.getvalue())
+
+
 class RefusedRequestTests(unittest.TestCase):
     """pi exits 0 when the server refuses the request (a key it was not given, a server error): not a DONE."""
 
