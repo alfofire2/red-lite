@@ -859,6 +859,10 @@ static struct {
     int chunking;                         /* of the next generation: 0 one piece, 1 a byte each, 2 random sizes from 1 to 16 */
     uint64_t chunk_seed;
     unsigned long generated, counted;     /* requests that reached the backend */
+    fz_buf output;                        /* the last generation: the whole model output, its request's stops, whether it had tools */
+    char stops[RL_SERVER_MAX_STOP][RL_SERVER_MAX_STOP_BYTES + 1u];
+    uint32_t stop_count;
+    int tools;
     int ended, rc;                        /* rl_server_run returned */
     volatile sig_atomic_t stop;
 } live = {.mu = PTHREAD_MUTEX_INITIALIZER};
@@ -881,10 +885,15 @@ static int live_generate(void *ctx, const rl_chat_request *r, rl_server_emit_fn 
     pthread_mutex_lock(&live.mu);
     const int chunking = live.chunking;
     uint64_t x = live.chunk_seed;
-    live.generated++;
-    pthread_mutex_unlock(&live.mu);
     const char *s = r->messages[r->message_count - 1u].content;
     size_t n = strlen(s);
+    live.generated++;
+    live.output.len = 0;
+    fz_put(&live.output, s, n);
+    live.stop_count = r->stop_count;
+    for (uint32_t i = 0; i < r->stop_count; ++i) snprintf(live.stops[i], sizeof(live.stops[i]), "%s", r->stop[i]);
+    live.tools = r->tools != NULL;
+    pthread_mutex_unlock(&live.mu);
     result->prompt_tokens = r->message_count;
     result->finish_length = 0;
     while (n) {
@@ -925,15 +934,24 @@ static int live_ended(void) {
     return ended;
 }
 
-static unsigned long live_reached(void) {
+static void live_counts(unsigned long *generated, unsigned long *counted) {
     pthread_mutex_lock(&live.mu);
-    const unsigned long n = live.generated + live.counted;
+    *generated = live.generated;
+    *counted = live.counted;
     pthread_mutex_unlock(&live.mu);
+}
+
+static int open_files(void) {
+    int n = 0;
+    for (int fd = 0; fd < 1024; ++fd) n += fcntl(fd, F_GETFD) != -1;
     return n;
 }
 
+static int live_files;   /* L9: open before the server of this round takes its port */
+
 static void server_start(const fz_round *r) {
     live_round = r;
+    live_files = open_files();
     rl_server_config_default(&live_cfg);
     live_cfg.port = 0;
     live_cfg.write_timeout_s = 2;
@@ -952,9 +970,17 @@ static void server_start(const fz_round *r) {
     if (pthread_create(&live_thread, NULL, live_main, NULL) != 0) fz_fail("round %s: no thread", r->name);
 }
 
-static void server_stop(void) {   /* L1: within 5 s, and rl_server_run returned 1 */
+static void live_health(void);
+
+static void server_stop(void) {   /* the end of a round. L1: GET /health answers, the server stops within 5 s and rl_server_run returns 1 */
+    live_health();
+    int files = 0;   /* the server closes its side after the client saw the end: 200 ms for that */
+    for (int ms = 0; ms < 200 && (files = open_files()) > live_files + 4; ms += 5) fz_sleep_ms(5);
+    if (files > live_files + 4) fz_fail("L9, round %s: %d open files, %d before its first case", live_round->name, files, live_files);
     const double t0 = fz_now_ms();
     live.stop = 1;
+    const int wake = socket(AF_INET, SOCK_STREAM, 0);   /* a connection ends the server's 250 ms wait for one; it may be gone already */
+    if (wake >= 0) { (void)!connect(wake, (const struct sockaddr *)&live_at, sizeof(live_at)); close(wake); }
     while (!live_ended()) {
         if (fz_now_ms() - t0 > FZ_LIVE_MS) fz_fail("L1, round %s: the server does not stop", live_round->name);
         fz_sleep_ms(2);
@@ -1044,6 +1070,8 @@ static void exchange(const uint8_t *p, size_t n, int half_close, fz_buf *answer)
         if (k <= 0) break;
         fz_put(answer, chunk, (size_t)k);
     }
+    const struct linger now = {1, 0};   /* closed with a reset: neither side keeps the ports for half a minute, which every program here shares */
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, sizeof(now));
     close(fd);
 }
 
@@ -1106,6 +1134,80 @@ static void check_answer(fz_answer *a, const uint8_t *req, size_t req_len, int w
     fz_word event;
     for (size_t at = 0; a->sse && next_event(a, &at, &event);)
         if (!is_name(event, "[DONE]") && !fz_json_valid(event.s, event.n)) fz_fail("L4, round %s: an event is not JSON", round);
+}
+
+/* ---- what an answer says: the text and the reasoning a client puts together, still with their JSON escapes, and the rest */
+
+typedef struct { fz_buf text, reasoning, rest; } fz_facts;
+
+static int is_word(fz_word w, const char *const *list) {
+    for (; *list; ++list) if (w.n == strlen(*list) && memcmp(w.s, *list, w.n) == 0) return 1;
+    return 0;
+}
+
+/* One JSON value. Whole (an answer that is no stream): rest is all of it without the values that differ from one request to
+ * the next by design. An event of a stream: rest takes only the members named in kept, each once per event. */
+static void add_facts(fz_facts *f, const char *p, size_t n, int whole) {
+    static const char *const varies[] = {"id", "created", "completion_tokens", "total_tokens", "output_tokens", NULL};
+    static const char *const kept[] = {"name", "arguments", "partial_json", "finish_reason", "stop_reason", "stop_sequence", "message", NULL};
+    static const char *const text[] = {"content", "text", NULL}, *const reasoning[] = {"reasoning_content", "thinking", NULL};
+    size_t copied = 0;
+    fz_word key = {NULL, 0};
+    for (size_t i = 0; i < n; ++i) {
+        const size_t from = i;
+        fz_word v;
+        if (p[i] == '"') {
+            for (++i; p[i] != '"'; ++i) if (p[i] == '\\') ++i;
+            v = (fz_word){p + from + 1u, i - from - 1u};
+            size_t next = i + 1u;
+            while (next < n && isspace((unsigned char)p[next])) next++;
+            if (!key.s && next < n && p[next] == ':') { key = v; i = next; continue; }
+        } else if (p[i] == '-' || isdigit((unsigned char)p[i])) {
+            while (i + 1u < n && strchr("0123456789+-.eE", p[i + 1u])) ++i;
+            v = (fz_word){p + from, i - from + 1u};
+        } else {
+            if (!isspace((unsigned char)p[i])) key.s = NULL;   /* an object, an array or a word: no value to look at */
+            continue;
+        }
+        if (key.s && p[from] == '"' && is_word(key, text)) fz_put(&f->text, v.s, v.n);
+        if (key.s && p[from] == '"' && is_word(key, reasoning)) fz_put(&f->reasoning, v.s, v.n);
+        if (key.s && whole && is_word(key, varies)) { fz_put(&f->rest, p + copied, from - copied); copied = i + 1u; }
+        if (key.s && !whole && is_word(key, kept)) { fz_put(&f->rest, key.s, key.n); fz_puts(&f->rest, "="); fz_put(&f->rest, v.s, v.n); fz_puts(&f->rest, "\n"); }
+        key.s = NULL;
+    }
+    if (whole) fz_put(&f->rest, p + copied, n - copied);
+}
+
+static void read_facts(fz_facts *f, const fz_answer *a) {
+    f->text.len = f->reasoning.len = f->rest.len = 0;
+    if (!a->sse) { add_facts(f, (const char *)a->body, a->body_len, 1); return; }
+    fz_word event;
+    for (size_t at = 0; next_event(a, &at, &event);) if (event.s[0] == '{') add_facts(f, event.s, event.n, 0);
+}
+
+static int same_bytes(const fz_buf *a, const fz_buf *b) { return a->len == b->len && (!a->len || memcmp(a->data, b->data, a->len) == 0); }
+
+/* L6: the text of an answer is the model's output up to the earliest stop. For a request without tools, where output and stops
+ * are UTF-8 and the output holds none of the dictionary's markers. */
+static void check_stops(const fz_facts *f) {
+    const uint8_t *s = live.output.data ? live.output.data : (const uint8_t *)"";   /* the worker is done with it: the answer has ended */
+    size_t n = live.output.len, at = 0;
+    if (live.tools || !fz_utf8_valid(s, n)) return;
+    for (size_t i = 0; i < FZ_WORDS; ++i) if (fz_dict[i].s[0] == '<' && fz_find(s, n, fz_dict[i].s, fz_dict[i].n)) return;
+    for (uint32_t i = 0; i < live.stop_count; ++i) if (!fz_utf8_valid((const uint8_t *)live.stops[i], strlen(live.stops[i]))) return;
+    for (uint32_t i = 0; i < live.stop_count; ++i) {
+        const uint8_t *hit = fz_find(s, n, live.stops[i], strlen(live.stops[i]));
+        if (hit) n = (size_t)(hit - s);
+    }
+    for (size_t i = 0; i < f->text.len; ++i, ++at) {   /* the text of the answer, decoded on the way: the core writes \\u for control characters only */
+        static const char from[] = "\"\\/bfnrt", to[] = "\"\\/\b\f\n\r\t";
+        const char *t = (const char *)f->text.data + i;
+        unsigned c = (uint8_t)*t;
+        if (c == '\\' && t[1] == 'u') { char hex[5] = {t[2], t[3], t[4], t[5], 0}; c = (unsigned)strtoul(hex, NULL, 16); i += 5u; }
+        else if (c == '\\') { c = (uint8_t)to[strchr(from, t[1]) - from]; i++; }
+        if (at >= n || s[at] != c) { at = SIZE_MAX; break; }
+    }
+    if (at != n) fz_fail("L6, round %s: the text of the answer is not the model's output up to byte %zu", live_round->name, n);
 }
 
 /* ---- the seeds: a route, a body of the stage parse, a model output in place of the last message's content */
@@ -1203,8 +1305,60 @@ static void put_header(fz_buf *out, const char *name, const char *value) {
     fz_puts(out, name); fz_puts(out, ": "); fz_puts(out, value); fz_puts(out, "\r\n");
 }
 
+/* The key's header lines: one case in four the right one, else one of fourteen changes of it (three of them still carry the key). */
+static void put_key(fz_buf *out) {
+    static const char key[] = FZ_LIVE_KEY;
+    const size_t n = sizeof(key) - 1u, at = fz_below(n);
+    uint8_t changed[sizeof(key)];
+    memcpy(changed, key, sizeof(key));
+    changed[at] ^= (uint8_t)(1u << fz_below(7u));
+    const uint8_t after = (uint8_t)(fz_rng() >> 56);
+    switch (fz_below(4u) ? fz_below(14u) : 14u) {
+        case 0: break;
+        case 1: fz_puts(out, "aUTHORIZATION:bEARER \t " FZ_LIVE_KEY " \t\r\n"); break;
+        case 2: fz_puts(out, "Authorization: Bearer "); fz_put(out, key, at); fz_puts(out, "\r\n"); break;
+        case 3: fz_puts(out, "Authorization: Bearer " FZ_LIVE_KEY); fz_put(out, &after, 1u); fz_puts(out, "\r\n"); break;
+        case 4: fz_puts(out, "Authorization: Bearer "); fz_put(out, changed, n); fz_puts(out, "\r\n"); break;
+        case 5: fz_puts(out, "x-api-key: "); fz_put(out, changed, n); fz_puts(out, "\r\n"); break;
+        case 6: put_header(out, "X-Api-Key", FZ_LIVE_KEY); break;
+        case 7: put_header(out, "Proxy-Authorization", "Bearer " FZ_LIVE_KEY); break;
+        case 8: put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY); put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY); break;
+        case 9: put_header(out, "Authorization", "Bearer x"); put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY); break;
+        case 10: put_header(out, "Authorization", "Basic " FZ_LIVE_KEY); break;
+        case 11: put_header(out, "Authorization", FZ_LIVE_KEY); break;
+        case 12: put_header(out, "Authorization", "Bearer" FZ_LIVE_KEY); break;
+        case 13: put_header(out, "Authorization ", "Bearer " FZ_LIVE_KEY); break;
+        default: put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY); break;
+    }
+}
+
+/* L7: the harness's own strict reading of "this request carries the key". */
+static int carries_key(const uint8_t *p, size_t n) {
+    static const char key[] = FZ_LIVE_KEY;
+    const size_t head = header_block(p, n), k = sizeof(key) - 1u;
+    fz_word name, v;
+    for (size_t at = 0; head != SIZE_MAX && next_header(p, &at, head, &name, &v);) {
+        if (is_name(name, "Authorization") && v.n > 7u && strncasecmp(v.s, "Bearer", 6u) == 0 && (v.s[6] == ' ' || v.s[6] == '\t')) {
+            size_t from = 7u;
+            while (from < v.n && (v.s[from] == ' ' || v.s[from] == '\t')) from++;
+            if (v.n - from == k && memcmp(v.s + from, key, k) == 0) return 1;
+        }
+        if (is_name(name, "x-api-key") && v.n == k && memcmp(v.s, key, k) == 0) return 1;   /* Anthropic's header (redlite_native_server.h) */
+    }
+    return 0;
+}
+
+static int asks_health(const uint8_t *p, size_t n) {   /* the one request that needs no key */
+    static const char *const start[] = {"GET /health", "GET /v1/health"};
+    for (size_t i = 0; i < 2u; ++i) {
+        const size_t k = strlen(start[i]);
+        if (n > k && memcmp(p, start[i], k) == 0 && (p[k] == ' ' || p[k] == '?')) return 1;
+    }
+    return 0;
+}
+
 /* The whole request into out; body_len is what Content-Length says. */
-static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body, size_t body_len, int change) {
+static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body, size_t body_len, int right_key, int change) {
     static const fz_word methods[] = {W(""), W("GET"), W("PUT"), W("HEAD"), W("OPTIONS"), W("post"), W("POST "), W("POSTPOSTPOSTPOSTPOST")};
     static const fz_word paths[] = {W(""), W("/"), W("*"), W("/health?x=1"), W("/v1/health"), W("//health"), W("/health/"), W("/v1/models/fuzz"), W("/v1/models/"),
         W("/v1/models/\xF0\x9F\x98"), W("/v1/modelsx"), W("/v1/chat/completions?a=b"), W("/v1/chat/completions/"), W("/v1/messages#x"), W("/v1/messages%20"),
@@ -1227,7 +1381,7 @@ static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body, siz
     fz_put(out, path.s, path.n); fz_puts(out, " ");
     fz_put(out, version.s, version.n); fz_puts(out, "\r\n");
     put_header(out, "Host", "127.0.0.1");
-    if (live_round->key) put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY);
+    if (live_round->key && right_key) put_header(out, "Authorization", "Bearer " FZ_LIVE_KEY); else if (live_round->key) put_key(out);
     if (r->body == 2) put_header(out, "anthropic-version", "2023-06-01");
     if (change == H_NAME || change == H_VALUE) {   /* a word in one of the two, a known header half of the time */
         const fz_word word = fz_pick_word(), known = PICK(names);
@@ -1264,81 +1418,112 @@ static void live_request(fz_buf *out, const fz_route *r, const fz_buf *body, siz
 }
 
 /* A request of the random part: in 16 cases 8 change the model's output, 4 the body, 3 the head, 1 is cut. */
+static fz_buf lm_output, lm_body, lm_changed;   /* freed at the end of the stage */
+
 static void live_mutant(fz_buf *req) {
-    static fz_buf output, body, changed;
     const size_t kind = fz_below(16u), pick = fz_below(9u);
     const fz_route *r = kind >= 12u ? &fz_routes[fz_below(FZ_ROUTES)] : &fz_routes[pick / 4u];
     const int anthropic = r->body == 2;
     const fz_output *o = &PICK(fz_outputs);
     int escaped = o->escaped, extra = 0;
-    output.len = 0;
-    fz_put(&output, o->w.s, o->w.n);
+    lm_output.len = 0;
+    fz_put(&lm_output, o->w.s, o->w.n);
     if (kind < 8u && fz_below(8u)) {   /* an escaped one becomes text: its backslashes are escaped again */
         const fz_output *other = &PICK(fz_outputs);
-        fz_mutate_raw(&output, (const uint8_t *)o->w.s, o->w.n, (const uint8_t *)other->w.s, other->w.n);
+        fz_mutate_raw(&lm_output, (const uint8_t *)o->w.s, o->w.n, (const uint8_t *)other->w.s, other->w.n);
         escaped = 0;
     }
     if (fz_below(2u)) extra |= FZ_STREAM;
     if (fz_below(4u) == 0) extra |= FZ_STOP;
     if (fz_below(2u)) extra |= FZ_TOOLS;
-    live_body(&body, anthropic, fz_below(fz_seed_count(anthropic)), output.data ? output.data : (const uint8_t *)"", output.len, escaped, extra);
-    const fz_buf *sent = &body;
-    size_t length = body.len;
+    live_body(&lm_body, anthropic, fz_below(fz_seed_count(anthropic)), lm_output.data ? lm_output.data : (const uint8_t *)"", lm_output.len, escaped, extra);
+    const fz_buf *sent = &lm_body;
+    size_t length = lm_body.len;
     if (kind >= 8u && kind < 12u) {
-        if (fz_below(2u)) fz_mutate_value(&changed, body.data, body.len);
+        if (fz_below(2u)) fz_mutate_value(&lm_changed, lm_body.data, lm_body.len);
         else {
             const char *other = fz_seed_body(anthropic, fz_below(fz_seed_count(anthropic)));
-            fz_mutate_raw(&changed, body.data, body.len, (const uint8_t *)other, strlen(other));
+            fz_mutate_raw(&lm_changed, lm_body.data, lm_body.len, (const uint8_t *)other, strlen(other));
         }
-        sent = &changed;
-        if (fz_below(2u)) length = changed.len;
+        sent = &lm_changed;
+        if (fz_below(2u)) length = lm_changed.len;
     }
-    live_request(req, r, sent, length, kind >= 12u && kind < 15u ? 1 + (int)fz_below(FZ_HEADS - 1u) : FZ_HEAD_AS_IS);
-    if (kind == 15u) req->len = fz_below(req->len);
+    live_request(req, r, sent, length, 0, kind >= 12u && kind < 15u ? 1 + (int)fz_below(FZ_HEADS - 1u) : FZ_HEAD_AS_IS);
+    if (kind == 15u || live_round->stall) req->len = fz_below(req->len);   /* the stall round: the server always waits */
 }
 
 /* ---- the cases */
 
-typedef struct { unsigned long cases, reached, refused; } fz_tally;
+typedef struct { unsigned long cases, reached, refused, open; } fz_tally;   /* open: cases that carry the key, where one is needed */
 
-/* One request, L1 to L3 and L8. Returns the status of the answer, 0 when it is empty. */
-static int live_case(unsigned long index, const uint8_t *p, size_t n, fz_tally *t) {
-    static fz_answer a;
-    const int waits = request_waits(p, n);
-    const unsigned long before = live_reached();
-    case_begin("live", index, p, n);
-    exchange(p, n, waits && !live_round->stall, &a.raw);
-    check_answer(&a, p, n, waits);
+/* The same request with another chunking of the model's output. */
+static void live_exchange(const uint8_t *p, size_t n, int waits, int chunking, fz_answer *a) {
+    pthread_mutex_lock(&live.mu);
+    live.chunking = chunking;
+    live.chunk_seed = (fz_index + 1u) * FZ_DEFAULT_SEED;
+    pthread_mutex_unlock(&live.mu);
+    exchange(p, n, waits && !live_round->stall, &a->raw);
+    check_answer(a, p, n, waits);
     if (live_ended()) fz_fail("L1, round %s: the server ended", live_round->name);
+}
+
+static fz_answer live_answer;
+static fz_facts live_facts[2];
+
+/* One request, and twice more when it reached generate (L5). Returns the status of the answer, 0 when it is empty. */
+static int live_case(unsigned long index, const uint8_t *p, size_t n, fz_tally *t) {
+    fz_answer *a = &live_answer;
+    const int waits = request_waits(p, n);
+    unsigned long generated, counted, g, c;
+    live_counts(&generated, &counted);
+    case_begin("live", index, p, n);
+    live_exchange(p, n, waits, 0, a);
+    const int status = a->status, sse = a->sse, key = !live_round->key || carries_key(p, n);
+    live_counts(&g, &c);
+    if (!key && status >= 200 && status < 300 && !asks_health(p, n)) fz_fail("L7, round %s: status %d without the key", live_round->name, status);
+    if (g > generated && !live_round->stall) {
+        read_facts(&live_facts[0], a);
+        if (live_round->format == RL_TOOLS_JSON) check_stops(&live_facts[0]);
+        for (int chunking = 1; chunking < 3; ++chunking) {
+            live_exchange(p, n, waits, chunking, a);
+            read_facts(&live_facts[1], a);
+            const char *what = a->status != status || a->sse != sse ? "status" : !same_bytes(&live_facts[0].text, &live_facts[1].text) ? "text" :
+                               !same_bytes(&live_facts[0].reasoning, &live_facts[1].reasoning) ? "reasoning" :
+                               !same_bytes(&live_facts[0].rest, &live_facts[1].rest) ? "tool calls, the finish reason or another member" : NULL;
+            if (what) fz_fail("L5, round %s: with the output in %s the answer has another %s", live_round->name, chunking == 1 ? "single bytes" : "random pieces", what);
+        }
+    }
     const double ms = fz_now_ms() - fz_started;
     if (ms > FZ_LIVE_MS) fz_fail("L8, round %s: the case took %.0f ms", live_round->name, ms);
     t->cases++;
-    t->reached += live_reached() > before;
-    t->refused += a.status >= 400;
-    return a.status;
+    t->reached += g + c > generated + counted;
+    t->refused += status >= 400;
+    t->open += (unsigned long)key;
+    return status;
 }
 
 static void seed_case(const fz_route *r, int anthropic, size_t seed, const uint8_t *output, size_t n, int escaped, int extra, int status, fz_tally *t) {
-    static fz_buf body, req;
+    fz_buf body = {0}, req = {0};
     live_body(&body, anthropic, seed, output, n, escaped, extra);
-    live_request(&req, r, &body, body.len, FZ_HEAD_AS_IS);
+    live_request(&req, r, &body, body.len, 1, FZ_HEAD_AS_IS);
     const int got = live_case(t->cases, req.data, req.len, t);
+    fz_free(&body);
     if (got != status) fz_fail("round %s: a seed of %s %s got %d, not %d", live_round->name, r->method, r->path, got, status);
+    fz_free(&req);
 }
 
 /* Every route, every body and every output once, then a call cut at every third byte. */
 static void live_seeds(void) {
-    fz_tally t = {0, 0, 0};
+    fz_tally t = {0, 0, 0, 0};
     for (size_t i = 0; i < FZ_ROUTES; ++i)
         seed_case(&fz_routes[i], fz_routes[i].body == 2, 0, (const uint8_t *)"x", 1u, 0, 0, fz_route_status[i], &t);
     for (int a = 0; a < 2; ++a) {
         for (size_t i = 0; i < fz_seed_count(a); ++i)
             for (int stream = 0; stream < 2; ++stream) seed_case(&fz_routes[a], a, i, (const uint8_t *)"Hello.", 6u, 0, stream * FZ_STREAM, 200, &t);
         for (size_t i = 0; i < FZ_OUTPUTS; ++i)
-            for (int extra = 0; extra < 8; ++extra) {
-                if ((extra & FZ_STOP) && (extra & FZ_TOOLS)) continue;
+            for (int tools = 0; tools < 2; ++tools) {
                 const fz_output *o = &fz_outputs[i];
-                seed_case(&fz_routes[a], a, 0, (const uint8_t *)o->w.s, o->w.n, o->escaped, extra, 200, &t);
+                seed_case(&fz_routes[a], a, 0, (const uint8_t *)o->w.s, o->w.n, o->escaped, (tools ? FZ_TOOLS : FZ_STOP) | (tools == a ? FZ_STREAM : 0), 200, &t);
             }
     }
     const fz_word call = live_round->format == RL_TOOLS_JSON ? (fz_word)W(CALL_JSON) : (fz_word)W(CALL_XML);
@@ -1355,27 +1540,57 @@ static void live_health(void) {   /* L1, at the end of a round */
     fz_free(&answer);
 }
 
+/* The core writes a line per request and the port it listens on: kept off the terminal but in a replay. A sanitizer report goes
+ * to descriptor 2 and stays. (Where stdout and stderr cannot be assigned the lines stay too: the fuzz's own start with
+ * "server fuzz".) */
+static void live_quiet(int on) {
+#if defined(__APPLE__) || defined(__GLIBC__)
+    static FILE *out, *null;
+    if (on) {
+        if (!(null = fopen("/dev/null", "w"))) fz_fail("cannot open /dev/null");
+        fflush(stdout);
+        out = stdout;
+        stdout = stderr = null;
+    } else {
+        stdout = out;
+        stderr = fz_err;
+        fclose(null);
+    }
+#else
+    (void)on;
+#endif
+}
+
+static void live_free(void) {
+    fz_free(&live.output); fz_free(&live_answer.raw);
+    fz_free(&lm_output); fz_free(&lm_body); fz_free(&lm_changed);
+    for (int i = 0; i < 2; ++i) { fz_free(&live_facts[i].text); fz_free(&live_facts[i].reasoning); fz_free(&live_facts[i].rest); }
+}
+
 static void stage_live(unsigned long iterations) {
-    fz_tally t = {0, 0, 0};
+    fz_tally t = {0, 0, 0, 0};
     fz_buf req = {0};
     fz_reseed();
-    for (size_t r = 0; r + 1u < FZ_ROUNDS; ++r) {
-        const unsigned long cases = iterations / 8u;
-        fz_tally round = {0, 0, 0};
+    live_quiet(1);
+    for (size_t r = 0; r < FZ_ROUNDS; ++r) {
+        const int stall = fz_rounds[r].stall;
+        const unsigned long cases = iterations / (stall ? 200u : 8u);
+        fz_tally round = {0, 0, 0, 0};
         server_start(&fz_rounds[r]);
-        live_seeds();
+        if (!stall) live_seeds();
         for (unsigned long i = 0; i < cases; ++i) {
-            if (i && i % FZ_SERVER_CASES == 0) { live_health(); server_stop(); server_start(&fz_rounds[r]); }
+            if (i && i % FZ_SERVER_CASES == 0) { server_stop(); server_start(&fz_rounds[r]); }
             live_mutant(&req);
             (void)live_case(i, req.data, req.len, &round);
         }
-        live_health();
         server_stop();
-        if (cases >= 100u && round.reached * 10u < round.cases * 3u)
-            fz_fail("only %lu of %lu cases of round %s reached the backend", round.reached, round.cases, fz_rounds[r].name);
+        if (!stall && round.open >= 60u && round.reached * 10u < round.open * 3u)
+            fz_fail("only %lu of %lu cases of round %s reached the backend", round.reached, round.open, fz_rounds[r].name);
         t.cases += round.cases; t.reached += round.reached; t.refused += round.refused;
     }
+    live_quiet(0);
     fz_free(&req);
+    live_free();
     printf("server fuzz live: %lu cases, %lu reached the backend, %lu refused\n", t.cases, t.reached, t.refused);
     fflush(stdout);
 }
@@ -1429,6 +1644,18 @@ static int replay(const char *stage, const char *path) {
     fclose(f);
     const uint8_t *p = b.data ? b.data : (const uint8_t *)"";
     unsigned long cases = 0, accepted = 0;
+    if (strcmp(stage, "live") == 0) {   /* the file names no round: all of them, with a hundred chunkings of the output each */
+        fz_tally t = {0, 0, 0, 0};
+        for (size_t r = 0; r < FZ_ROUNDS; ++r) {
+            server_start(&fz_rounds[r]);
+            for (unsigned long i = 0; i < (fz_rounds[r].stall ? 1u : 100u); ++i) printf("round %s: status %d\n", fz_rounds[r].name, live_case(i, p, b.len, &t));
+            server_stop();
+        }
+        live_free();
+        fz_free(&b);
+        printf("server fuzz live: %lu cases, %lu reached the backend, %lu refused\n", t.cases, t.reached, t.refused);
+        return 0;
+    }
     case_begin(stage, 0, p, b.len);
     if (strcmp(stage, "key") == 0) { accepted += (unsigned long)key_case(p, b.len); cases++; }
     else {   /* the file does not say which parser it was for, nor whether it was a text for the scanners */
