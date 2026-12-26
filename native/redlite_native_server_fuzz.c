@@ -1669,7 +1669,9 @@ static int replay(const char *stage, const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "server fuzz: cannot read %s\n", path); return 2; }
     for (size_t k; (k = fread(chunk, 1u, sizeof(chunk), f)) > 0;) fz_put(&b, chunk, k);
+    const int unread = ferror(f);   /* a directory opens and cannot be read */
     fclose(f);
+    if (unread) { fprintf(stderr, "server fuzz: cannot read %s\n", path); fz_free(&b); return 2; }
     const uint8_t *p = b.data ? b.data : (const uint8_t *)"";
     unsigned long cases = 0, accepted = 0;
     if (strcmp(stage, "live") == 0) {   /* the file names no round: all of them, with a hundred chunkings of the output each */
