@@ -14,7 +14,6 @@ import select
 import signal
 import socket
 import struct
-import sys
 import tempfile
 import threading
 import time
@@ -71,9 +70,7 @@ class ClientTests(unittest.TestCase):
 
     def log(self, srv) -> str:
         """Stops the server and returns its stderr."""
-        srv.proc.send_signal(signal.SIGINT)
-        srv.proc.wait(timeout=10)
-        return srv.proc.stderr.read()
+        return srv.log()
 
     # ---- A1
 
@@ -916,9 +913,6 @@ class ClientTests(unittest.TestCase):
                 except (OSError, http.client.HTTPException):
                     time.sleep(0.02)
 
-        errors = []   # drained while the clients run: a full pipe would block the server
-        drain = threading.Thread(target=lambda: errors.append(srv.proc.stderr.read()))
-        drain.start()
         threads = [threading.Thread(target=client, args=(i % 5,)) for i in range(16)]
         for t in threads:
             t.start()
@@ -926,18 +920,13 @@ class ClientTests(unittest.TestCase):
             time.sleep(3.0)
             srv.proc.send_signal(signal.SIGINT)
             srv.proc.wait(timeout=10)
-            drain.join(timeout=5)
         finally:
             stop.set()
             for t in threads:
                 t.join(timeout=20)
             for sock in held:
                 sock.close()
-        out = errors[0]
-        if "Sanitizer" in out or "runtime error" in out:   # a sanitizer build: show its reports
-            sys.stderr.write(out)
-        self.assertEqual(srv.proc.returncode, 0, out[-3000:])
-        self.assertIn("shut down cleanly", out)
+        self.assertIn("shut down cleanly", self.log(srv))   # which checks the exit status too
 
     def test_without_a_key_a_request_of_a_web_page_is_refused(self):
         srv = self.server()

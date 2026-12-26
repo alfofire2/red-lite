@@ -79,6 +79,7 @@ class ToolCallTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         prebuilt = os.environ.get("REDLITE_SERVER_FAKE_BIN")   # the sanitizer build (scripts/sanitize_offline.sh)
         binary = Path(prebuilt) if prebuilt else Path(cls.tmp.name) / "redlite-server-fake"
         cls.binary = binary
@@ -90,13 +91,9 @@ class ToolCallTests(unittest.TestCase):
                 check=True, capture_output=True,
             )
         cls.json_srv = FakeServer(binary, "--tool-format", "json")
+        cls.addClassCleanup(cls.json_srv.stop)
         cls.xml_srv = FakeServer(binary, "--tool-format", "xml")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.json_srv.stop()
-        cls.xml_srv.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.xml_srv.stop)
 
     def chat(self, srv, messages, tools=None, **extra):
         body = {"model": "redlite", "messages": messages, **extra}
