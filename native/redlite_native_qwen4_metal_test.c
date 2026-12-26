@@ -1632,9 +1632,14 @@ static int suite(void) {
                     grow_check(path, &with_verify) || grow_check(path, &grow4) || grow_fail_check(path, &with_verify) || grow_fail_check(path, &grow4);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
+    rl_qwen4_fixture conc_dense = verify_fused;   /* dev88: positions 250 to 279, heads of 256 values as the real files: */
+    conc_dense.head_dim = 256u; conc_dense.idx_top_k = 512u;   /* every position attended, the split from position 256 on */
+    rl_qwen4_fixture conc_kept = conc_dense;
+    conc_kept.idx_top_k = 160u;                   /* past the top-k: 160 kept positions, two blocks of 128 per row */
     const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) || cycle_check(path, &fixture) ||
                     spec_check(path, &verify_fused) || precision_check(path, &with_verify) ||
-                    conc_check(path, &verify_fused, 12u, 1) || conc_check(path, &with_verify, 12u, 0);
+                    conc_check(path, &verify_fused, 12u, 1) || conc_check(path, &with_verify, 12u, 0) ||
+                    conc_check(path, &conc_dense, 250u, 1) || conc_check(path, &conc_kept, 250u, 1);
     const char *lp = getenv("RL_QWEN4_LONG_TEST");   /* another position for the long check, e.g. 262100 (about 1.1 GiB of K/V per backend) */
     const int rc4 = rc3 || sizes_check(path, &fixture) || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
     rl_qwen4_fixture_temp_remove(path);
