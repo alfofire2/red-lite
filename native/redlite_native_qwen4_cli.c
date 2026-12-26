@@ -425,6 +425,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
         if (text) fprintf(stderr, "expert cache (%u MiB): %u of %u slots resident, %llu loads, %llu bytes read; %llu GPU syncs over %llu tokens\n",
                           cache_mib, st.resident_slots, st.slot_capacity, (unsigned long long)st.expert_loads, (unsigned long long)st.ssd_bytes,
                           (unsigned long long)st.gpu_syncs, (unsigned long long)st.tokens);
+        if (text && st.verify_passes) fprintf(stderr, "MTP verify: expert rows side by side on %llu layers\n", (unsigned long long)st.verify_conc);
         rl_qwen4_metal_close(m);
     }
 #endif
@@ -864,10 +865,11 @@ static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_
     }
     char sparse[64] = "none past the indexer's top-k";
     if (first_sparse != UINT32_MAX) snprintf(sparse, sizeof(sparse), "past the indexer's top-k from position %u", first_sparse);
+    rl_qwen4_metal_get_stats(m, &st);
     printf("MTP verify, depth %u, vs single Metal steps (%u ids from position %u, expert cache %u MiB): %s: %u passes of up to %u rows (%s), "
-           "three rows kept in %u, two in %u, one in %u (%u take-backs), %u single steps; %u rows and %u states compared, %u not bit-identical\n",
+           "three rows kept in %u, two in %u, one in %u (%u take-backs), %u single steps; %u rows and %u states compared, %u not bit-identical; expert rows side by side on %llu layers\n",
            depth, n - from, from, cache_mib, bad || !passes ? "FAILED" : "OK", passes, rows, sparse, kept_n[3], kept_n[2], kept_n[1],
-           backs, singles, rows_cmp, states, bad);
+           backs, singles, rows_cmp, states, bad, (unsigned long long)st.verify_conc);
     rc = bad || !passes ? 1 : 0;
 close:
     rl_qwen4_metal_close(m);
