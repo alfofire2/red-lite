@@ -9,7 +9,7 @@ UndefinedBehaviorSanitizer, `make native` runs it plain (`scripts/build_server.s
 .deps/redmetal/redlite-server-fuzz                                         # every stage, 2000 iterations
 .deps/redmetal/redlite-server-fuzz --stage parse --iterations 1000000 --seed 7
 .deps/redmetal/redlite-server-fuzz --stage live --iterations 400000 --seed 1
-.deps/redmetal/redlite-server-fuzz --stage parse --replay FILE   # one input again (live: in every round, with the core's log)
+.deps/redmetal/redlite-server-fuzz --stage parse --replay FILE   # one input again; live: in every round
 ```
 
 The same seed and count give the same cases, and each stage starts from the seed, so a stage run alone sees what it
