@@ -355,7 +355,7 @@ is there already when the prompt fits. Only when that fails too, the answer is a
 prompt is too long: 5611 tokens > 255 maximum; this Mac has no memory for a longer state (start the server with --kv f16 or a smaller --cache-mib)
 ```
 
-The code is `context_length_exceeded` on the OpenAI route. The maximum is the capacity less one, as for the context. Before,
+A server that already runs with `--kv f16` is not told to: there the text names the cache only. The code is `context_length_exceeded` on the OpenAI route. The maximum is the capacity less one, as for the context. Before,
 this was a 500 and the conversation was lost: the state had been reset by then. A failure that is not a shortage (a GPU error)
 is still an error.
 
@@ -381,7 +381,8 @@ GiB, ISTA IQ3_S, 2026-12-26):
 | the next turn of that one | 200, 0 cached | 200, 39 cached (the mark) |
 
 It ends with `QWEN4 RESERVE CHECK: YES` with `--mtp`, with `--mtp --mtp-depth 2` and without drafts (513 tokens in all in the last
-two); with the budget below in place it was run again with `--mtp`, also `YES`.
+two); with the budget below as it is now it was run again in all three, and with `--mtp` on K and V in half (`RL_QWEN4_KV_F16=1`, which
+also checks the 400's advice): `YES` in all four (2026-12-27).
 
 ## The budget
 
