@@ -28,6 +28,9 @@
    points at another file: turn 2 is a 500 that says so; pointed back, it answers. Last a SIGINT while unloaded. It loads the
    model six times: run it once, never in a loop (docs/WHAT_DID_NOT_WORK.md, "Kernel panics in the GPU driver").
    Prints "QWEN4 UNLOAD CHECK: YES".
+--reserve (dev88, instead of 1 to 5): a state that may not grow past 512 positions (RL_QWEN4_GROW=256, RL_QWEN4_GROW_MAX=512, set
+   here). A longer prompt gets a 400 that says it is too long and leaves the live state; an answer that needs more ends with
+   finish_reason "length", and the next request goes on from the mark. Prints "QWEN4 RESERVE CHECK: YES".
 With RL_QWEN4_GROW=N in the environment (dev88: the state grows in steps of N positions) checks 1 to 5 and --state also fail when
 no server's state grew (128 for 1 to 5, 1024 for --state).
 Prints "QWEN4 SERVER CHECK: YES" on success. One model process at a time: the servers run one after the other.
@@ -59,6 +62,7 @@ GROW = int(os.environ.get("RL_QWEN4_GROW") or 0)   # dev88: the step of the stat
 GROWS: list[int] = []                              # grows of every server stopped so far
 PROMPT = "Why is the sky blue? Answer in one sentence."
 FOLLOW_UP = "Now explain it to a five-year-old, in two sentences."
+COUNT = "Count from 1 to 2000, one number per line."
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city.",
            "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                           "required": ["city"]}}}
@@ -298,6 +302,65 @@ def disconnect_check(args) -> bool:
     return ok
 
 
+def reserve_check(args) -> bool:
+    """dev88: the checks of the --reserve option (see the module doc)."""
+    os.environ.update({"RL_QWEN4_GROW": "256", "RL_QWEN4_GROW_MAX": "512", "RL_QWEN4_GROW_LOG": "1"})
+    long_prompt = (ROOT / "tests" / "fixtures" / "long_context_prompt.txt").read_text() * 4
+    ok = True
+
+    def user(text):
+        return {"role": "user", "content": text}
+
+    def ask(messages, max_tokens=64):
+        status, data = post(port, {"temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "off", "messages": messages})
+        return status, json.loads(data)
+
+    def answered(status, out):
+        """(text, finish_reason, usage, cached tokens) of a 200, empty values for anything else"""
+        if status != 200:
+            return "", None, {}, -1
+        choice, usage = out["choices"][0], out["usage"]
+        return choice["message"]["content"] or "", choice["finish_reason"], usage, usage["prompt_tokens_details"]["cached_tokens"]
+
+    def report(name, passed, status, out):
+        nonlocal ok
+        ok = ok and passed
+        print(f"{'PASS' if passed else 'FAIL'}  {name}: HTTP {status} {out if status != 200 else {**out['usage'], 'finish_reason': out['choices'][0]['finish_reason']}}")
+
+    srv, port = start(args.model, args)
+    rc = -1
+    try:
+        status, out = ask([user(PROMPT)])
+        text = answered(status, out)[0]
+        report("1. a short request", bool(text), status, out)
+
+        status, out = ask([user(long_prompt)])
+        error = out.get("error") or {}
+        m = re.match(r"prompt is too long: (\d+) tokens > (\d+) maximum; this Mac has no memory for a longer state", error.get("message", ""))
+        report("2. a prompt with no room", status == 400 and error.get("code") == "context_length_exceeded" and bool(m)
+               and int(m[1]) > 512 and int(m[2]) in (255, 511), status, out)
+
+        status, out = ask([user(PROMPT), {"role": "assistant", "content": text}, user(FOLLOW_UP)])
+        report("3. the refused request left the live state", answered(status, out)[3] > 0, status, out)
+
+        status, out = ask([user(COUNT)], 6000)
+        _, finish, usage, _ = answered(status, out)
+        report("4. an answer that outgrows the memory ends with length", finish == "length"
+               and 511 <= usage["prompt_tokens"] + usage["completion_tokens"] <= 513, status, out)
+
+        status, out = ask([user(COUNT), {"role": "assistant", "content": "1\n2\n3"}, user(FOLLOW_UP)])
+        report("5. the mark outlived the cut answer", answered(status, out)[3] > 0, status, out)
+    finally:
+        rc, err = stop(srv)
+        for line in err.splitlines():
+            if "state grown" in line or "answer ended" in line or "failed" in line:
+                print("  server:", line)
+    print(f"{'PASS' if rc == 0 else 'FAIL'}  SIGINT: exit status {rc}")
+    ok = ok and rc == 0
+    print(f"QWEN4 RESERVE CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
@@ -310,6 +373,7 @@ def main() -> int:
     ap.add_argument("--state", action="store_true", help="dev87: only the --state-dir check")
     ap.add_argument("--disconnect", action="store_true", help="dev88: only the check of a client that leaves while its prompt is read")
     ap.add_argument("--unload", action="store_true", help="dev88: only the --idle-unload check (six model loads)")
+    ap.add_argument("--reserve", action="store_true", help="dev88: only the check of a state that finds no memory to grow")
     ap.add_argument("--state-dir", help="--state, --unload: the checkpoint directory (emptied first, kept; default .deps/q4state-check or "
                                         ".deps/q4unload-check, removed)")
     args = ap.parse_args()
@@ -321,6 +385,8 @@ def main() -> int:
         if not args.ple:
             ap.error("--unload needs --ple")
         return 0 if unload_check(args) else 1
+    if args.reserve:
+        return 0 if reserve_check(args) else 1
     if args.disconnect:
         return 0 if disconnect_check(args) else 1
     results = {}
@@ -380,7 +446,7 @@ def main() -> int:
         def long_stream():
             try:
                 got["text"], got["usage"], _ = stream_chat(port, {"temperature": 0, "max_tokens": 4000, "reasoning_effort": "off",
-                                                                 "messages": [{"role": "user", "content": "Count from 1 to 2000, one number per line."}]})
+                                                                 "messages": [{"role": "user", "content": COUNT}]})
             except Exception as e:  # noqa: BLE001 - reported below
                 got["error"] = repr(e)
         th = threading.Thread(target=long_stream)
