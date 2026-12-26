@@ -57,6 +57,7 @@ cd "$(dirname "$0")/.."
 NAME="redlite-$V-macos-arm64"
 TARBALL="dist/$NAME.tar.gz"
 TAGGED=""     # commit of the tag vX.Y.Z, set by checks
+PROVEN=""     # commit the checks were made on, set by checks
 UNPACK=""
 DOWNLOAD=""
 UNPROVEN=""   # set while the tarball this run built has not passed its assertions
@@ -84,6 +85,7 @@ checks() {
 
   git fetch --quiet --tags origin || die "cannot fetch from origin"
   head="$(git rev-parse HEAD)"
+  PROVEN="$head"
   short="$(git rev-parse --short HEAD)"
   [[ "$head" == "$(git rev-parse origin/main)" ]] ||
     die "HEAD ($short) is not origin/main ($(git rev-parse --short origin/main)): pull or push first, as its own command"
@@ -134,6 +136,11 @@ checks() {
 assert_tarball() {
   local info got short b m
 
+  # a build takes minutes: a pull or a commit meanwhile would mix two commits under the name of the second
+  short="$(git rev-parse --short "$PROVEN")"
+  [[ "$(git rev-parse HEAD)" == "$PROVEN" ]] ||
+    die "HEAD moved to $(git rev-parse --short HEAD), the checks were made on $short; run it again"
+
   (cd dist && shasum -a 256 -c "$NAME.tar.gz.sha256") >/dev/null 2>&1 ||
     die "$TARBALL.sha256 does not match the tarball; move both away and run build again"
 
@@ -143,8 +150,7 @@ assert_tarball() {
   got="$(awk '$1=="version"{print $2}' "$info")" || got=""
   [[ "$got" == "$V" ]] || die "BUILDINFO says version $got, expected $V"
   got="$(awk '$1=="commit"{print $2}' "$info")" || got=""
-  short="$(git rev-parse --short HEAD)"
-  [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, HEAD is $short"
+  [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, the checks were made on $short"
 
   # what the linker did: BUILDINFO's minos line only repeats the variable
   for b in redlite-generate redlite-server redlite-engine redlite-qwen4 redlite-qwen4-server; do

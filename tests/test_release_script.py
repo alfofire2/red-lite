@@ -42,8 +42,10 @@ set -euo pipefail
 if [[ $# -ne 0 ]]; then echo "package_release.sh was given $*" >&2; exit 1; fi   # build never passes --no-build
 cd "$(dirname "$0")/.."
 mkdir -p .deps/{NAME}/bin dist
+if [[ "${{FAKE_MOVE:-}}" == before ]]; then git commit -q --allow-empty -m moved; git push -q origin main; fi
 for b in {BINARIES}; do echo x > .deps/{NAME}/bin/$b; done
 printf 'version  %s\\ncommit   %s\\nminos    14.0\\n' "${{FAKE_VERSION:-{V}}}" "${{FAKE_COMMIT:-$(git rev-parse --short HEAD)}}" > .deps/{NAME}/BUILDINFO
+if [[ "${{FAKE_MOVE:-}}" == after ]]; then git commit -q --allow-empty -m moved; fi
 if [[ -n "${{FAKE_NO_BUILDINFO:-}}" ]]; then rm .deps/{NAME}/BUILDINFO; fi
 tar -czf dist/{NAME}.tar.gz -C .deps {NAME}
 (cd dist && shasum -a 256 {NAME}.tar.gz > {NAME}.tar.gz.sha256)
@@ -230,6 +232,14 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(self.release("build", V, FAKE_PACKAGE_EXIT="3").returncode, 3)   # the packaging itself fails
         self.assertEqual(list((self.repo / "dist").iterdir()), [])
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_build_refuses_when_head_moves_during_the_build(self):
+        for when in ("before", "after"):   # BUILDINFO is written: "before" gives it the new commit
+            self.git("push", "-q", "origin", "main")
+            proven = self.git("rev-parse", "--short", "HEAD")
+            err = self.refused("HEAD moved to ", "build", V, FAKE_MOVE=when)
+            self.assertIn(f"the checks were made on {proven}", err)
+            self.assertEqual(list((self.repo / "dist").iterdir()), [], when)
 
     def test_publish_refuses_before_build_and_without_its_notes(self):
         self.refused(f"dist/{NAME}.tar.gz is missing; run build first", "publish", V, "--notes", self.notes())

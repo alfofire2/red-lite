@@ -42,11 +42,14 @@ none), with a note that names which. A macOS job that ran and failed is refused 
 a rerun for the same commit succeeded.
 
 `build` and `publish` then check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum
-macOS of the five binaries. `publish` prints its commands and runs them only
+macOS of the five binaries. The commit is the one the checks were made on, and `HEAD` must still be there: a pull or a
+commit during the build makes `build` fail and remove its tarball. `publish` prints its commands and runs them only
 with `--yes`.
 
 Limits and traps:
 
+- `HEAD` that moves to another commit and back while `build` runs is not seen, if it is back before `BUILDINFO` is
+  written: the binaries compiled in between are of the other commit. Leave the checkout alone during a build.
 - `gh run view` shows the last attempt of a run. A macOS job that failed and was then rerun, with the rerun cancelled
   or not finished, counts as cancelled or still running: the flag lets it through.
 - A local tag that differs from the tag of the same name on origin makes `git fetch --quiet --tags` fail without a
