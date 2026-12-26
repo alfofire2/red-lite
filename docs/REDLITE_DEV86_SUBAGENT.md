@@ -165,9 +165,10 @@ is passed on to it and is an error without `--native`; `--idle-unload` (or `REDL
 too (dev88). A server already running on the port is used as it is; pass `--context N` when it
 runs with less than 131072, so that pi is told the right window.
 
-`--api-key-file FILE` checks that the file exists, as `serve` does, gives pi the command `!head -n 1 FILE` (as
+`--api-key-file FILE` checks the file as `serve` does, gives pi the command `!head -n 1 FILE` (as
 `setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option.
-`delegate` never opens the file, and the health probe sends no key (`GET /health` needs none on either server). A
+In 0.11.0 `delegate` never opened the file; since dev88 it reads it once, to check that it holds one usable line, and
+it does not keep, print or send the key. The health probe sends no key (`GET /health` needs none on either server). A
 tool the model runs could still print a key file it can reach, as with any file on disk, and what it prints is in the
 event log.
 
