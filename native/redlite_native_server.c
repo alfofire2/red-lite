@@ -177,6 +177,21 @@ static void json_str(sb *b, const char *s, size_t n) {
     sb_put(b, "\"", 1u);
 }
 
+/* dev88: client or model text for the log, appended to b: one line without control characters. DEL and the C1 controls
+ * (U+009B starts an escape sequence on some terminals) come through JSON escaping. Returns b's text. */
+static const char *log_text(sb *b, const char *text, size_t n) {
+    size_t i = b->len;
+    json_escape(b, text, n);
+    if (!sb_reserve(b, 0)) return "(out of memory)";
+    b->data[b->len] = '\0';
+    for (; i < b->len; ++i) {
+        const unsigned char ch = (unsigned char)b->data[i], next = (unsigned char)b->data[i + 1u];
+        if (ch == 0x7f) b->data[i] = '?';
+        else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b->data[i] = b->data[i + 1u] = '?';
+    }
+    return b->data;
+}
+
 /* ------------------------------------------------------------------ JSON request parser */
 
 typedef struct {
@@ -2415,8 +2430,10 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     if (ok && s.capturing && !s.client_gone) {
         if (!parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &call_count)) {
             /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
-            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %.*s\n", request_no,
-                    s.calls.len, (int)(s.calls.len < 2000u ? s.calls.len : 2000u), s.calls.data);
+            sb line = {0};
+            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
+                    s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
+            sb_free(&line);
             for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
             memset(calls, 0, sizeof(calls));
             call_count = 0;
@@ -2430,7 +2447,9 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
 
     if (!ok) {
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
-        fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, error);
+        sb line = {0};
+        fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, log_text(&line, error, strlen(error)));
+        sb_free(&line);
         if (s.stream && s.headers_sent) {
             if (!s.client_gone) sse_error(&s, status, error);
         } else if (!s.client_gone) {
@@ -2578,7 +2597,11 @@ static void *chat_worker(void *user) {
             const double t0 = mono_ms();
             const int ok = be->load(be->ctx, why, sizeof(why));
             if (ok) fprintf(stderr, "[redlite-server] model loaded again in %.0f ms\n", mono_ms() - t0);
-            else fprintf(stderr, "[redlite-server] model load failed: %s\n", why);
+            else {
+                sb line = {0};
+                fprintf(stderr, "[redlite-server] model load failed: %s\n", log_text(&line, why, strlen(why)));
+                sb_free(&line);
+            }
             pthread_mutex_lock(&q->mu);
             q->loaded = ok;
         }
@@ -2643,17 +2666,11 @@ static void refuse(int fd, const http_request *req, int status, const char *mess
         path_len = RL_SERVER_LOG_PATH;
         while (path_len && ((unsigned char)path[path_len] & 0xc0u) == 0x80u) path_len--;
     }
-    json_escape(&b, method, strlen(method));
+    log_text(&b, method, strlen(method));
     sb_puts(&b, " ");
-    json_escape(&b, path, path_len);
+    log_text(&b, path, path_len);
     sb_printf(&b, " %d: ", status);
-    json_escape(&b, message, strlen(message));
-    /* DEL and the C1 controls (U+009B starts an escape sequence on some terminals) come through JSON escaping */
-    for (size_t i = 0; !b.oom && i < b.len; ++i) {
-        const unsigned char ch = (unsigned char)b.data[i], next = (unsigned char)b.data[i + 1u];
-        if (ch == 0x7f) b.data[i] = '?';
-        else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b.data[i] = b.data[i + 1u] = '?';
-    }
+    log_text(&b, message, strlen(message));
     if (!b.oom) log_refusal(b.data);
     sb_free(&b);
     send_api_error(fd, status, message, anthropic);

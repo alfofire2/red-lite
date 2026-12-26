@@ -213,6 +213,21 @@ class ClientTests(unittest.TestCase):
         self.assertIn("refused GET /a???b 404: ", log)
         self.assertIn("refused - - 400: ", log)
 
+    def test_client_and_model_text_is_escaped_in_the_log(self):
+        srv = self.server("--tool-format", "qwen4")
+        resp, data = self.post(srv, CHAT, "hi", reasoning_effort="\x1b[31m\nFAKE\x7f")
+        self.assertEqual(resp.status, 400, data)   # queued, then refused by the backend: not a refusal line
+        forged = "[redlite-server] forged line"
+        call = f"__emit__:<tool_call>\x1b]0;pwn\x07\x9b\n{forged} </tool_call>"
+        self.assertEqual(self.post(srv, CHAT, call, tools=[WEATHER_OAI], reasoning_effort="off")[0].status, 200)
+        log = self.log(srv)
+        self.assertRegex(log, r"request \d+ failed: reasoning_effort ")
+        self.assertRegex(log, r"request \d+: unparsed tool call \(\d+ bytes, sent as text\): <tool_call>")
+        for char in "\x1b\x07\x7f\x9b":
+            self.assertNotIn(char, log)
+        for line in log.splitlines():
+            self.assertFalse(line.startswith(("FAKE", forged)), line)
+
     def test_refused_requests_are_in_the_log_without_the_key(self):
         key = Path(self.tmp.name) / "key"
         key.write_text("sk-test-key\n")
