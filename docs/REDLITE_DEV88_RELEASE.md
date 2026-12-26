@@ -37,12 +37,18 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
 A release is refused, with one sentence saying why, from a branch other than `main`, a dirty checkout, a checkout that
 is not `origin/main` after a fetch, versions that disagree, a missing changelog heading, a tag on another commit, an
 existing `dist/` file (`check`, `build`) or a missing one (`publish`), and without a successful hosted Linux and macOS
-job for that commit. `--allow-no-macos-ci` lets a dropped macOS job through with a note. `build` and `publish` then
-check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum macOS of the five binaries.
-`publish` prints its commands and runs them only with `--yes`.
+job for that commit. `--allow-no-macos-ci` lets a macOS job that gave no result through (cancelled, still running, or
+none), with a note that names which. A macOS job that ran and failed is refused with the flag too, unless another run or
+a rerun for the same commit succeeded.
+
+`build` and `publish` then check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum
+macOS of the five binaries. `publish` prints its commands and runs them only
+with `--yes`.
 
 Limits and traps:
 
+- `gh run view` shows the last attempt of a run. A macOS job that failed and was then rerun, with the rerun cancelled
+  or not finished, counts as cancelled or still running: the flag lets it through.
 - A local tag that differs from the tag of the same name on origin makes `git fetch --quiet --tags` fail without a
   word, and the script says `cannot fetch from origin`. `git fetch --tags origin` without `--quiet` names the tag.
 - A `publish --yes` that fails after `gh release create` succeeded (the download or its checksum) is not resumed: a

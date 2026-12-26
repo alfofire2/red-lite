@@ -196,6 +196,21 @@ class ReleaseScriptTests(unittest.TestCase):
         for jobs in ("linux=failure,macos=success", ""):
             self.refused("no successful Linux CI job", "check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
 
+    def test_a_macos_job_that_failed_is_not_waived(self):
+        for flag in (("--allow-no-macos-ci",), ()):
+            for jobs in ("macos=failure", "macos=failure,macos=cancelled"):
+                err = self.refused("the macOS CI job for ", "check", V, *flag, FAKE_GH_JOBS="linux=success," + jobs)
+                self.assertIn(" failed", err)
+        self.assertEqual(self.release("check", V, FAKE_GH_JOBS="linux=success,macos=failure,macos=success").returncode, 0)
+
+    def test_the_macos_refusal_and_the_note_name_what_was_found(self):
+        for jobs, found in ((",macos=cancelled", "cancelled"), (",macos=", "still running"), ("", "none")):
+            jobs = "linux=success" + jobs
+            self.assertIn(f"(found: {found})", self.refused("no successful macOS CI job", FAKE_GH_JOBS=jobs))
+            r = self.release("check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"(found: {found})", r.stdout)
+
     def test_refuses_when_origin_or_gh_cannot_be_read(self):
         self.refused("cannot read the CI runs with gh", FAKE_GH_JOBS="error")
         self.git("remote", "set-url", "origin", str(self.repo / "nowhere"))

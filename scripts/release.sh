@@ -70,7 +70,7 @@ cleanup() {
 trap cleanup EXIT
 
 checks() {
-  local branch status head short a b c ids id names passed
+  local branch status head short a b c ids id some jobs macos found
 
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == main ]] || die "not on main (on $branch)"
@@ -110,18 +110,24 @@ checks() {
   ids="$(gh run list --workflow ci.yml --commit "$head" --json databaseId |
     python3 -c 'import json, sys; print(*[r["databaseId"] for r in json.load(sys.stdin)])')" ||
     die "cannot read the CI runs with gh"
-  passed=""
+  jobs=""   # one line per job, "conclusion: name"; gh gives no conclusion for a job that has not finished
   for id in $ids; do
-    names="$(gh run view "$id" --json jobs |
-      python3 -c 'import json, sys; print(*[j["name"] for j in json.load(sys.stdin)["jobs"] if j["conclusion"] == "success"], sep="\n")')" ||
+    some="$(gh run view "$id" --json jobs |
+      python3 -c 'import json, sys; print(*[(j["conclusion"] or "still running") + ": " + j["name"] for j in json.load(sys.stdin)["jobs"]], sep="\n")')" ||
       die "cannot read the CI runs with gh"
-    passed="$passed$names"$'\n'
+    jobs="$jobs$some"$'\n'
   done
-  grep -q '^Linux / ' <<<"$passed" || die "no successful Linux CI job for $short"
-  if ! grep -q '^macOS / ' <<<"$passed"; then
+  grep -q '^success: Linux / ' <<<"$jobs" || die "no successful Linux CI job for $short"
+  macos="$(sed -n 's/^\([^:]*\): macOS \/ .*/\1/p' <<<"$jobs" | sort -u)"
+  if ! grep -qx success <<<"$macos"; then
+    # the flag is for a job that gave no result, not for one that ran and failed
+    if grep -qx failure <<<"$macos"; then
+      die "the macOS CI job for $short failed; --allow-no-macos-ci does not waive that"
+    fi
+    found="$(paste -s -d, - <<<"${macos:-none}")"
     [[ "$ALLOW_NO_MACOS" == 1 ]] ||
-      die "no successful macOS CI job for $short; rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
-    echo "release.sh: NOTE: no successful macOS CI job for $short, going on because of --allow-no-macos-ci"
+      die "no successful macOS CI job for $short (found: $found); wait for a running one, rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
+    echo "release.sh: NOTE: no successful macOS CI job for $short (found: $found), going on because of --allow-no-macos-ci"
   fi
 }
 
