@@ -284,7 +284,7 @@ protocol tests are for those.
 
 `docs/README.md`, table:
 
-> | [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md) | A fuzz of the server core (dev88): what it feeds the parsers, the prompt renderers and the whole server, what it checks, the long runs under the sanitizers, the defect it found |
+> | [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md) | A fuzz of the server core (dev88): what it feeds the parsers, the prompt renderers and the whole server, what it checks, the long runs under the sanitizers, the two defects fixed with it |
 
 `docs/WHAT_DID_NOT_WORK.md`:
 

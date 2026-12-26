@@ -165,6 +165,21 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   in memory (6.4 GiB at 131072 positions).
 - **`redlite serve MODEL`** (llama.cpp) beyond loopback without a key prints the warning the other servers print.
 
+**A fuzz of the server core (dev88 track H).** `redlite-server-fuzz` feeds inputs made to break it to the HTTP core of
+both native servers, without a model (`docs/REDLITE_DEV88_FUZZ.md`). Run on the M4 Max 48 GiB (macOS 27.3.1,
+2026-12-26); it was not run on Linux locally, where the hosted Linux job builds and runs it.
+
+- **What it is:** mutated key files and OpenAI and Anthropic bodies for the parsers and the prompt renderers, bodies at
+  and one past every limit, and raw requests to the whole server with a model output of the request's choice. The same
+  seed gives the same cases; a failure names a file for `--replay`. It runs in `make sanitize` and `make native` with
+  2,000 iterations: 200 key files, 4,000 bodies, 30 limits and 1,005 requests.
+- **What ran:** 10,000,000 mutated bodies and 603,000 mutated requests under ASan and UBSan, without a report.
+- **Overlapping stop sequences:** with two stop sequences that overlap (`"abc"` and `"b"`), or one that overlaps the
+  opening of a tool call, the answer depended on how the text fell into tokens. The one that is complete first now ends
+  it. No real model has run with the change.
+- **`Content-Length` is digits only:** `+5` was read as 5 and `-0` as 0. Anything but digits, an empty value too, is now
+  a 400.
+
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 
 - **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,

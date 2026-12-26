@@ -84,6 +84,7 @@ python3 scripts/dev/qwen4_segment_ids_check.py MODEL   # dev87: the server core'
 python3 scripts/dev/qwen4_ctx_mem.py --model MODEL --ple TABLE --context 131072 --tokens 20000 --tag T --out DIR   # dev88: footprint of redlite-qwen4-server over one needle prompt and a second turn, with a guard; run it through scripts/dev/gpu_job.sh (docs/REDLITE_DEV88_MEMORY.md)
 scripts/dev/gpu_job.sh ./metal_buffer_probe [MiB]   # dev88: what a shared Metal buffer costs; build command in the first line of scripts/dev/metal_buffer_probe.m
 scripts/dev/gpu_job.sh scripts/dev/gpu_clamp.sh [SECONDS] [--json]   # dev88: is the GPU held back by the thermal or the peak-power manager? exit 0 full, 1 held back, 2 cannot tell; bench_m4.sh and xhard_run.sh run it first (REDLITE_ANY_GPU=1 measures anyway)
+.deps/redmetal/redlite-server-fuzz [--iterations N] [--seed S] [--stage key|parse|limits|live] [--replay FILE]   # dev88: model-free fuzz of the server core (scripts/build_server.sh; sanitized in make sanitize, REDLITE_FUZZ_ITERATIONS); a failure names a file for --replay (docs/REDLITE_DEV88_FUZZ.md)
 curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running (both native servers)
 redlite-qwen4-server MODEL ... --idle-unload S   # dev88: the model leaves memory after S seconds without a request and is loaded again for the next; with --state-dir the conversation is kept (docs/REDLITE_DEV88_SERVICE.md)
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--mtp ...]   # dev88: three idle unload cycles (six model loads, never in a loop), footprint, same answers
@@ -261,6 +262,8 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    `rl_server_run` as `cfg.listen_fd`; what can be refused without the model is checked before the load. With
    `idle_unload_s` the worker thread, and only it, calls `rl_server_backend.unload` and `.load`, never beside `generate`;
    `count_tokens` must work while unloaded, and `/health` says `"loaded"`.
+   Fuzz (`docs/REDLITE_DEV88_FUZZ.md`): `native/redlite_native_server_fuzz.c` runs in `make sanitize` and `make native`,
+   on the core's public header only; a change to the server core must keep it green.
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
    agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches
