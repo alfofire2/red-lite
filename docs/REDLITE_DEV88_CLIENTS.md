@@ -234,7 +234,15 @@ The Qwen4 server used to read a prompt to its end for a client that had left, an
 nothing (the state held the whole prompt, and reuse needs a longer one). It now stops at the next chunk boundary (2048
 tokens by default) and keeps the ids read so far as its history. The same request, or any longer one that starts with
 those ids, goes on from there, cutting its chunks as the cold run would, and with `--state-dir` the checkpoints are still
-stored. No mark is taken at a stop. Ctrl-C during a prefill stops at the same place; the answer is then empty.
+stored. No mark is taken at a stop. Ctrl-C during a prefill stops at the same place; the answer is then the
+error below (2026-12-26; before, an empty answer that looked finished).
+
+**A stop of the server (2026-12-26).** An answer cut by Ctrl-C or SIGTERM is an error, on both APIs and both servers,
+so that a client does not take half an answer for a whole one. When nothing was sent yet it is a 503,
+`server is shutting down`, as for a request still in the queue. On an open stream it is an `error` event with the same
+words, and no finish chunk, `[DONE]`, `message_delta` or `message_stop` follows. What was streamed before stays; text
+held back and a half-written tool call are not sent. The log line of the request ends in `(shutdown)`, as before. An
+answer that a stop sequence had already ended keeps its normal end.
 
 Not covered:
 
@@ -304,6 +312,14 @@ first fix found that the accepting thread could still be held. What changed:
   deadline is a 408, or the refusal itself after a drain. Before, only each single `recv` had a timeout: one byte per
   second held `/health` without end and SIGINT did not stop the process. The times are fields of `rl_server_config`; the
   fake shortens them with `REDLITE_FAKE_DEADLINES_MS`, the real servers have no option.
+- **Web pages (2026-12-26).** Without an API key a request that carries a web page's `Origin` is a 403,
+  `cross-origin request refused: start the server with --api-key-file to allow it`, before its body is parsed or
+  queued. A page's origin is `null`, or `http://` or `https://` with a host that is not exactly `localhost`,
+  `127.0.0.1` or `[::1]` (any port). The reason: a page open in a browser on the same Mac can post to a local server
+  without a key and without the user knowing, and hold the only worker or replace the conversation the server keeps.
+  Requests without `Origin` (SDKs, curl, agents) and origins with another scheme (`app://`, `vscode-webview://`:
+  installed software) pass, and so does `GET /health`. With a key file (`--api-key-file`) nothing is refused for its
+  origin: the key decides.
 - **GET.** No GET route reads a body: it is answered after the header block, whatever `Content-Length` it declares.
   Before a connection is closed, what has arrived and was not read is dropped without waiting, so that it does not reset
   the answer.
@@ -344,6 +360,9 @@ cat /tmp/tsan.report.*   # expected: only reports on g_stop / on_signal
 
 This does not make the server fit for an untrusted network.
 
+- The check of `Origin` stops web pages, not programs: without a key file, anything else that reaches the port can use
+  the server, and a program can send any `Origin` or none. No browser was run against it, only requests with the
+  headers a browser sends.
 - Eight slow connections occupy every reader until their deadlines, and any further one waits 1 s and is turned away,
   `/health` included. No key is needed for that: the headers are what names the key.
 - Ctrl-C waits for a thread blocked in a write to a client that stopped reading, up to the 30 s write timeout (29.1 s

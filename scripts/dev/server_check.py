@@ -60,8 +60,9 @@ def count_check(port: int) -> bool:
     return bool(counted) and counted == used
 
 
-def stream_chat(port: int, body: dict) -> tuple[str, dict, float]:
-    """Streams one request; returns (content, final usage, seconds to the first content delta)."""
+def stream_chat(port: int, body: dict, payloads: list | None = None) -> tuple[str, dict, float]:
+    """Streams one request; returns (content, final usage, seconds to the first content delta). payloads, if given, gets
+    every event as sent, and an error event is then no exception."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     t0 = time.monotonic()
     conn.request("POST", "/v1/chat/completions", body=json.dumps({**body, "stream": True}).encode(),
@@ -78,9 +79,13 @@ def stream_chat(port: int, body: dict) -> tuple[str, dict, float]:
             if not block.startswith(b"data: "):   # an SSE comment: the server's ping while it reads a long prompt
                 continue
             payload = block.decode("utf-8")[len("data: "):]
+            if payloads is not None:
+                payloads.append(payload)
             if payload == "[DONE]":
                 continue
             event = json.loads(payload)
+            if payloads is not None and "error" in event:
+                continue
             delta = event["choices"][0]["delta"].get("content", "")
             if delta and ttft < 0:
                 ttft = time.monotonic() - t0
