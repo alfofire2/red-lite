@@ -39,6 +39,9 @@ stop sequence and everything after it is dropped, generation ends with
 an incomplete UTF-8 character) and flushed if generation ends otherwise. 0.3.0 rejected
 `stop` with a 400.
 
+Since dev88 (2026-12-26), of several stop sequences the one that is complete first ends the text, and of two that are
+complete at the same byte the one that began earlier (`docs/REDLITE_DEV88_FUZZ.md`).
+
 ### FIFO request queue
 
 The accepting thread now only reads and parses requests. `/health` and `/v1/models` are

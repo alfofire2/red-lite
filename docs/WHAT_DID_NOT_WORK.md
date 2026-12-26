@@ -648,6 +648,21 @@ them.
   in one piece at the end, so the silence before "rows/rows2 vs CPU row dot" is that whole self-test.
 - **`RL_QWEN4_LONG_TEST=4100` fails, and nothing is wrong (2026-12-26).** From 4096 on the test expects block scores
   sized for 16384 positions, and a context of 4180 caps them (8,568,832 bytes). 2100 and 16500 pass. Not changed.
+- **A random marker reached too few places to test anything (dev88, trap).** The server fuzz checks that request
+  text is never control text by a marker in its dictionary. With a tool result marked as control on purpose and the
+  marker left to chance, the default run of 2,000 iterations found it with one of five seeds (M4 Max, 2026-12-26). It
+  now puts the marker in every string of every seed first, and finds it always.
+- **`data[rng()] ^= 1 << rng()` is not deterministic (dev88, trap).** C does not order the two calls, so two
+  compilers may flip different bits from one seed. Draw the numbers in separate statements in a fuzz. (Seen in
+  review, before a run differed.)
+- **A test client that half-closes gets no answer (dev88, trap).** A client that sends its request and then shuts
+  down its sending side looks to the native servers like one that left, and its generation is dropped: with a client
+  that always did it, the very first request of the fuzz got no answer (2026-12-26). It now does it only when its
+  request is cut short.
+- **A fuzz of a local server fills the machine with closed connections (dev88, trap).** Twelve runs of about 5,000
+  requests left 39,000 entries in TIME_WAIT, half a minute each, many of them on ports every program on the Mac
+  shares. The client now closes with `SO_LINGER` 0 after it has read the end of the answer: 17 were left after
+  20,000 cases (M4 Max, 2026-12-26).
 - **The GPU job lock was lost twice in a day (dev88; the cause of the first loss is not established).** On the Apple
   M4 Max 48 GiB (macOS 27.3.1) on 2026-12-26 a job ran while the owner file of `scripts/dev/gpu_job.sh` named another
   one (one job's owner line at 14:36:05, another's at 14:36:23), and at 14:53 a job ran with no lock directory at all.

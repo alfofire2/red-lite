@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the native OpenAI-compatible HTTP server:
 #   redlite-server-fake  server core + deterministic echo backend (protocol test tool, every OS)
+#   redlite-server-fuzz  a fuzz of the server core (dev88, every OS)
 #   redlite-server       server core + rl_engine (Metal on macOS; CPU oracle only elsewhere)
 set -euo pipefail
 
@@ -35,6 +36,9 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun --sdk "${REDLITE_SDK:-macosx}" clang -O2 "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" \
     "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" \
     -lm -lpthread -o "$OUT/redlite-server-fake"
+  xcrun --sdk "${REDLITE_SDK:-macosx}" clang -O2 "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" \
+    "$N/redlite_native_server.c" "$N/redlite_native_server_fuzz.c" \
+    -lm -lpthread -o "$OUT/redlite-server-fuzz"
   xcrun --sdk "${REDLITE_SDK:-macosx}" clang \
     -O3 "${FLAGS[@]}" -Wno-overlength-strings -Wno-gnu-conditional-omitted-operand -Wno-nullability-extension \
     -mcpu="${REDLITE_MCPU:-native}" -fobjc-arc \
@@ -48,6 +52,9 @@ else
   "$CC_BIN" -O2 "${FLAGS[@]}" -march=native \
     "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" \
     -lm -lpthread -o "$OUT/redlite-server-fake"
+  "$CC_BIN" -O2 "${FLAGS[@]}" -march=native \
+    "$N/redlite_native_server.c" "$N/redlite_native_server_fuzz.c" \
+    -lm -lpthread -o "$OUT/redlite-server-fuzz"
   "$CC_BIN" -O2 "${FLAGS[@]}" -Wno-overlength-strings -march=native \
     "$N/redlite_native_server_cli.c" "$N/redlite_native_server.c" \
     "${ENGINE[@]}" \
@@ -55,6 +62,8 @@ else
 fi
 
 "$OUT/redlite-server-fake" --selftest
+"$OUT/redlite-server-fuzz"
 "$OUT/redlite-server" --help >/dev/null
 echo "Built $OUT/redlite-server-fake"
+echo "Built $OUT/redlite-server-fuzz"
 echo "Built $OUT/redlite-server"

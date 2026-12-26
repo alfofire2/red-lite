@@ -950,12 +950,16 @@ uint32_t rl_prefix_reuse(const uint32_t *history, uint32_t history_len, const ui
 }
 
 int rl_stop_scan(const char *buf, size_t len, char *const *stops, uint32_t stop_count, size_t *emit_len) {
-    size_t first = SIZE_MAX, hold = 0;
+    size_t first = SIZE_MAX, end = SIZE_MAX, hold = 0;
     for (uint32_t i = 0; i < stop_count; ++i) {
         const size_t n = strlen(stops[i]);
         if (!n) continue;
-        for (size_t at = 0; at + n <= len && at < first; ++at)
-            if (memcmp(buf + at, stops[i], n) == 0) { first = at; break; }
+        /* dev88: the one complete first, as when buf had come a byte at a time */
+        for (size_t at = 0; at + n <= len && at + n <= end; ++at)
+            if (memcmp(buf + at, stops[i], n) == 0) {
+                if (at + n < end || at < first) { first = at; end = at + n; }
+                break;
+            }
         /* longest proper prefix of stops[i] that ends buf */
         for (size_t k = n - 1u < len ? n - 1u : len; k > hold; --k)
             if (memcmp(buf + len - k, stops[i], k) == 0) { hold = k; break; }
@@ -1716,7 +1720,8 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
                 errno = 0;
                 const long long cl = strtoll(v, &endp, 10);
                 while (endp && endp < e && (*endp == ' ' || *endp == '\t')) endp++;
-                if (errno || cl < 0 || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
+                /* dev88: digits only (RFC 9110): strtoll alone takes a sign, white space and an empty value */
+                if (*v < '0' || *v > '9' || errno || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
                 else content_length = cl;
             } else if (name_len == 17 && strncasecmp(h, "Transfer-Encoding", 17) == 0) {
                 chunked = 1;
@@ -2046,8 +2051,10 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
         char *marker[1] = {(char *)RL_TOOL_OPEN};
         size_t tcut = 0, scut = SIZE_MAX;
         const int found = rl_stop_scan(s->pending.data, s->pending.len, marker, 1u, &tcut);
-        const int stop_first = s->stop_count && rl_stop_scan(s->pending.data, s->pending.len, s->stops, s->stop_count, &scut) &&
-                               scut < tcut;
+        /* dev88: a stop sequence comes first when it is complete before the marker is, or with it and began before it */
+        const size_t whole = tcut + sizeof(RL_TOOL_OPEN) - 1u;
+        const int stop_first = found && s->stop_count && (rl_stop_scan(s->pending.data, whole - 1u, s->stops, s->stop_count, &scut) ||
+                               (rl_stop_scan(s->pending.data, whole, s->stops, s->stop_count, &scut) && scut < tcut));
         if (found && !stop_first) {
             /* the content before the call, without the one newline the template puts back between them: a model that
              * leaves a blank line (".\n\n<tool_call>", Qwen3-Next does) keeps ".\n", so the turn renders back
@@ -2067,8 +2074,10 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
         if (rl_stop_scan(s->pending.data, s->pending.len, s->stops, s->stop_count, &cut)) {
             /* the text before the stop sequence is complete UTF-8 (the stop sequence starts a character) */
             s->stop_matched = 1;
+            const char *hit = NULL;   /* of two that begin here the shorter one was complete first */
             for (uint32_t i = 0; i < s->stop_count; ++i)
-                if (strncmp(s->pending.data + cut, s->stops[i], strlen(s->stops[i])) == 0) { snprintf(s->stop_hit, sizeof(s->stop_hit), "%s", s->stops[i]); break; }
+                if (strncmp(s->pending.data + cut, s->stops[i], strlen(s->stops[i])) == 0 && (!hit || strlen(s->stops[i]) < strlen(hit))) hit = s->stops[i];
+            if (hit) snprintf(s->stop_hit, sizeof(s->stop_hit), "%s", hit);
             const int ok = sink_out(s, s->pending.data, cut);
             s->pending.len = 0;
             (void)ok;

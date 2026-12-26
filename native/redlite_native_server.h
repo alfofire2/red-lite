@@ -218,8 +218,9 @@ size_t rl_utf8_complete_prefix(const char *buf, size_t len);
 uint32_t rl_prefix_reuse(const uint32_t *history, uint32_t history_len, const uint32_t *ids, uint32_t count);
 
 /* Stop-sequence scan of not-yet-sent text. Returns 1 when a stop sequence occurs in buf:
- * *emit_len is the offset of the earliest occurrence (the text before it is sent, the rest
- * dropped). Returns 0 otherwise: *emit_len = len minus the longest suffix of buf that is a
+ * *emit_len is the offset of the occurrence that is complete first, of two that end together the
+ * longer one (dev88: so the pieces the text came in change nothing); the text before it is sent,
+ * the rest dropped. Returns 0 otherwise: *emit_len = len minus the longest suffix of buf that is a
  * proper prefix of some stop sequence (that suffix is held back until more text arrives). */
 int rl_stop_scan(const char *buf, size_t len, char *const *stops, uint32_t stop_count, size_t *emit_len);
 

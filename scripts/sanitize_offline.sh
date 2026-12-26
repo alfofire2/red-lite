@@ -66,6 +66,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 build redlite-gguf-fuzz \
   "$N/redlite_native_gguf_fuzz.c" "$N/redlite_native_gguf.c" "$N/redlite_native_gguf_dir.c"
+build redlite-server-fuzz \
+  "$N/redlite_native_server_fuzz.c" "$N/redlite_native_server.c" -pthread   # dev88
 if [[ "$(uname -s)" == "Darwin" ]]; then
   # redlite-engine for its model-free Metal kernel self-test (dev22-dev23 kernels vs the CPU reference)
   "${CC_CMD[@]}" "${FLAGS[@]}" -Wno-gnu-conditional-omitted-operand -Wno-nullability-extension -fobjc-arc \
@@ -93,6 +95,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then ASAN_OPTIONS="${ASAN_OPTIONS/detect_lea
 "$OUT/redlite-qwen4-offline-test"
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-qwen4-metal-test"; fi
 "$OUT/redlite-gguf-fuzz" --iterations "${REDLITE_FUZZ_ITERATIONS:-2000}"
+"$OUT/redlite-server-fuzz" --iterations "${REDLITE_FUZZ_ITERATIONS:-2000}"
 "$OUT/redlite-server-fake" --selftest
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-engine" kernel-selftest; fi
 # OpenAI protocol tests against the sanitized HTTP server core (any report aborts the server and fails a test).
