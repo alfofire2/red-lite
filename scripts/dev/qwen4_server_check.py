@@ -10,7 +10,8 @@
    the reference byte for byte and end with finish_reason and [DONE]; stream=false must give the same content
 3. state reuse: turn 2' replaces turn 1's answer with another one (right after turn 1: the state must go back to the
    mark after turn 1's prompt), turn 2 extends turn 1 (its answer, then a new user message; after turn 1 again); both report cached tokens, and their greedy answers
-   must equal those of a server started with --no-reuse (cached 0), which runs after this one stops
+   must equal those of a server started with --no-reuse (cached 0), which runs after this one stops; that server also has
+   --api-key-file (dev88: a temporary file with a random key): a chat without the key gets 401, with it 200, /health without it 200
 4. a tool call round trip with thinking on: the model calls get_weather (finish_reason tool_calls, reasoning_content
    present), the result goes back as a tool message, the final answer uses it
    then (dev88) POST /v1/messages/count_tokens must report the input tokens the same body reports as a message with max_tokens 1
@@ -53,7 +54,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from server_check import count_check, post, stream_chat  # noqa: E402
+from server_check import count_check, key_check, post, random_key, stream_chat  # noqa: E402
 
 BIN = ROOT / ".deps" / "redmetal"
 GROW = int(os.environ.get("RL_QWEN4_GROW") or 0)   # dev88: the step of the state; the run must then see it grow
@@ -400,13 +401,15 @@ def main() -> int:
         if "prefill" in line or "MTP" in line or "unparsed" in line or "failed" in line:
             print("  server:", line)
 
-    # 3, cold side: the same second turns from a reset state
-    cold, cport = start(args.model, args, "--no-reuse")
-    try:
-        cold2, c2, _ = stream_chat(cport, {**base, "messages": second})
-        cold3, c3, _ = stream_chat(cport, {**base, "messages": other})
-    finally:
-        crc, _ = stop(cold)
+    # 3, cold side: the same second turns from a reset state, on a server that asks for a key
+    with random_key() as (key_file, auth):
+        cold, cport = start(args.model, args, "--no-reuse", "--api-key-file", key_file)
+        try:
+            cold2, c2, _ = stream_chat(cport, {**base, "messages": second}, headers=auth)
+            cold3, c3, _ = stream_chat(cport, {**base, "messages": other}, headers=auth)
+            results["api key"] = key_check(cport, auth)
+        finally:
+            crc, _ = stop(cold)
     cached = lambda u: u.get("prompt_tokens_details", {}).get("cached_tokens", -1)  # noqa: E731
     print(f"turn 2 (extends turn 1): warm cached {cached(u2)}/{u2.get('prompt_tokens')} ttft {t2 * 1000:.0f} ms, cold cached {cached(c2)}: "
           f"{'identical' if warm2 == cold2 else 'DIFFERENT'} {warm2!r}")

@@ -12,34 +12,61 @@
    message) is answered with usage.prompt_tokens_details.cached_tokens > 0 (the first turn's ids
    are reused, only the new suffix is prefilled); a second server started with --no-reuse
    answers the same second turn from a reset engine (cached_tokens == 0). The two greedy answers
-   must be identical, and the first-token latencies of both are printed
+   must be identical, and the first-token latencies of both are printed. That second server also has
+   --api-key-file (dev88: a temporary file with a random key): a chat request without the key must get
+   401, with it 200, and GET /health without it 200
 6. SIGINT: the server must exit 0 ("shut down cleanly")
 Prints "SERVER CHECK: YES" on success.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import json
 from pathlib import Path
 import re
+import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 PROMPT = "Why is the sky blue? Answer in one sentence."
 FOLLOW_UP = "Now explain it to a five-year-old, in two sentences."
 
 
-def post(port: int, body: dict) -> tuple[int, bytes]:
+def post(port: int, body: dict, headers: dict | None = None) -> tuple[int, bytes]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     conn.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(),
-                 headers={"Content-Type": "application/json"})
+                 headers={"Content-Type": "application/json", **(headers or {})})
     resp = conn.getresponse()
     data = resp.read()
     conn.close()
     return resp.status, data
+
+
+@contextlib.contextmanager
+def random_key():
+    """dev88: the path of a temporary file with a random API key, and the header that carries the key (never print it)."""
+    key = secrets.token_urlsafe(24)
+    with tempfile.NamedTemporaryFile("w") as f:   # readable by this user only
+        f.write(key + "\n")
+        f.flush()
+        yield f.name, {"Authorization": f"Bearer {key}"}
+
+
+def key_check(port: int, auth: dict) -> bool:
+    """dev88: the server started with --api-key-file asks for the key: the file it read reached the server core."""
+    body = {"messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 1}
+    without, with_key = post(port, body)[0], post(port, body, auth)[0]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    conn.request("GET", "/health")
+    health = conn.getresponse().status
+    conn.close()
+    print(f"API key: a chat without it {without}, with it {with_key}; /health without it {health}")
+    return (without, with_key, health) == (401, 200, 200)
 
 
 def count_check(port: int) -> bool:
@@ -60,13 +87,13 @@ def count_check(port: int) -> bool:
     return bool(counted) and counted == used
 
 
-def stream_chat(port: int, body: dict, payloads: list | None = None) -> tuple[str, dict, float]:
+def stream_chat(port: int, body: dict, payloads: list | None = None, headers: dict | None = None) -> tuple[str, dict, float]:
     """Streams one request; returns (content, final usage, seconds to the first content delta). payloads, if given, gets
     every event as sent, and an error event is then no exception."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     t0 = time.monotonic()
     conn.request("POST", "/v1/chat/completions", body=json.dumps({**body, "stream": True}).encode(),
-                 headers={"Content-Type": "application/json"})
+                 headers={"Content-Type": "application/json", **(headers or {})})
     resp = conn.getresponse()
     content, usage, ttft, buf = "", {}, -1.0, b""
     while True:
@@ -128,20 +155,22 @@ def multi_turn(bin_dir: Path, model: str, cache_mib: str, port: int, max_tokens:
     reply, _, _ = stream_chat(port, {**base, "messages": first})
     second = first + [{"role": "assistant", "content": reply}, {"role": "user", "content": FOLLOW_UP}]
     warm, warm_usage, warm_ttft = stream_chat(port, {**base, "messages": second})
-    cold_srv, cold_port = start_server(bin_dir, model, cache_mib, "--no-reuse")
-    if not cold_srv:
-        return False
-    try:
-        cold, cold_usage, cold_ttft = stream_chat(cold_port, {**base, "messages": second})
-    finally:
-        cold_rc, cold_err = stop_server(cold_srv)
+    with random_key() as (key_file, auth):
+        cold_srv, cold_port = start_server(bin_dir, model, cache_mib, "--no-reuse", "--api-key-file", key_file)
+        if not cold_srv:
+            return False
+        try:
+            cold, cold_usage, cold_ttft = stream_chat(cold_port, {**base, "messages": second}, headers=auth)
+            keyed = key_check(cold_port, auth)
+        finally:
+            cold_rc, cold_err = stop_server(cold_srv)
     warm_cached = warm_usage.get("prompt_tokens_details", {}).get("cached_tokens", -1)
     cold_cached = cold_usage.get("prompt_tokens_details", {}).get("cached_tokens", -1)
     print(f"turn 2 warm: cached={warm_cached}/{warm_usage.get('prompt_tokens')} ttft={warm_ttft * 1000:.0f} ms content={warm!r}")
     print(f"turn 2 cold: cached={cold_cached}/{cold_usage.get('prompt_tokens')} ttft={cold_ttft * 1000:.0f} ms content={cold!r}")
     ok = warm_cached > 0 and cold_cached == 0 and warm == cold and bool(warm) and cold_rc == 0
     print(f"multi-turn reuse: {'identical greedy answer' if ok else 'MISMATCH'}")
-    return ok
+    return ok and keyed
 
 
 def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) -> bool:
