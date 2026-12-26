@@ -2620,8 +2620,8 @@ static void *chat_worker(void *user) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
             rl_chat_request_free(&job->req);
         } else if (!loaded) {
-            char msg[640];
-            snprintf(msg, sizeof(msg), "the model could not be loaded: %s", why);
+            /* not the reason: a loader's message can hold the path of the model */
+            static const char msg[] = "the model could not be loaded (the reason is in the server's log)";
             if (job->sink.headers_sent) sse_error(&job->sink, 500, msg);
             else send_api_error(job->fd, 500, msg, job->req.anthropic);
             rl_chat_request_free(&job->req);

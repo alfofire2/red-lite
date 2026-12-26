@@ -138,21 +138,23 @@ class IdleUnloadTests(unittest.TestCase):
 
     def test_a_failed_load_is_an_error_and_the_next_request_tries_again(self):
         srv = self.server("--load-ms", "2000", "--fail-loads", "3")   # longer than the accept loop's 250 ms: a ping goes out first
-        why = "the model could not be loaded: [fake] no memory"
+        why = "the model could not be loaded (the reason is in the server's log)"
         self.wait_unloaded(srv)
         resp, data = self.post(srv, CHAT, "hi")
         self.assertEqual((resp.status, json.loads(data)["error"]["message"], json.loads(data)["error"]["type"]), (500, why, "server_error"))
+        answers = data.decode()
         resp, data = self.post(srv, MESSAGES, "hi")
         self.assertEqual((resp.status, json.loads(data)["error"]), (500, {"type": "api_error", "message": why}))
         text = self.read_all(self.open(srv, CHAT, "hi", stream=True))   # its headers went out with the first ping
         self.assertIn("HTTP/1.1 200", text)
         self.assertIn(why, text)
+        self.assertNotIn("/Users/", answers + data.decode() + text)   # the backend's reason holds a path
         health = self.health(srv)
         self.assertEqual((health["status"], health["loaded"]), ("ok", False))
         self.echo(srv)
         self.assertTrue(self.health(srv)["loaded"])
         log = self.log(srv)
-        self.assertEqual((log.count("[redlite-server] model load failed: [fake] no memory"), log.count("[fake] load ")), (3, 4), log)
+        self.assertEqual((log.count("[redlite-server] model load failed: [fake] open /Users/x/\\u001b[31mmodel.gguf failed: "), log.count("[fake] load ")), (3, 4), log)
 
     def test_a_client_that_left_loads_nothing(self):
         srv = self.server("--load-ms", "2000")

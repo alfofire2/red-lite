@@ -81,7 +81,7 @@ static int fake_load(void *ctx, char *error, size_t cap) {
     fake_ctx *f = (fake_ctx *)ctx;
     fprintf(stderr, "[fake] load %u\n", ++f->loads);
     sleep_ms(f->load_ms);
-    if (f->fail_loads) { f->fail_loads--; snprintf(error, cap, "[fake] no memory"); return 0; }
+    if (f->fail_loads) { f->fail_loads--; snprintf(error, cap, "[fake] open /Users/x/\x1b[31mmodel.gguf failed: Permission denied"); return 0; }
     f->loaded = 1;
     return 1;
 }

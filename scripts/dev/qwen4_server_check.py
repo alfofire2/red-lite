@@ -25,7 +25,7 @@
 --unload (dev88, instead of 1 to 5; needs --ple): --idle-unload 5 with --state-dir and a context of 131072. A two-turn conversation
    on a server that never unloads gives the texts; a second server, on a link to MODEL, answers turn 1, then three times unloads
    and answers turn 2 from the checkpoint on disk, with the same text; the footprint is printed loaded and unloaded. Then the link
-   points at another file: turn 2 is a 500 that says so; pointed back, it answers. Last a SIGINT while unloaded. It loads the
+   points at another file: turn 2 is a 500, the log says why; pointed back, it answers. Last a SIGINT while unloaded. It loads the
    model six times: run it once, never in a loop (docs/WHAT_DID_NOT_WORK.md, "Kernel panics in the GPU driver").
    Prints "QWEN4 UNLOAD CHECK: YES".
 With RL_QWEN4_GROW=N in the environment (dev88: the state grows in steps of N positions) checks 1 to 5 and --state also fail when
@@ -239,7 +239,7 @@ def unload_check(args) -> bool:
             link.unlink()
             link.symlink_to(Path(args.model).resolve())
             text, _, _ = stream_chat(port, turn2)
-            results["a replaced model file is refused, then the right one loads"] = status == 500 and b"changed on disk" in data and text == a2
+            results["a replaced model file is refused, then the right one loads"] = status == 500 and b"could not be loaded" in data and text == a2
             wait_unloaded()
         finally:
             rc, err = stop(srv)
@@ -248,6 +248,7 @@ def unload_check(args) -> bool:
                     print("  server:", line)
             if not args.state_dir:
                 shutil.rmtree(state_dir, ignore_errors=True)
+    results["the log says why the replaced file was refused"] = "changed on disk" in err
     results["SIGINT while unloaded"] = rc == 0 and "shut down cleanly" in err
     results["four reloads, each restored from disk"] = err.count("restored from disk") == 4 and err.count("model loaded again in") == 4 \
         and "not stored" not in err and "create failed" not in err
