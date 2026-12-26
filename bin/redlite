@@ -2,4 +2,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m redlite.cli "$@"
+# not -m: that puts the folder redlite is started in first on sys.path, and its random.py would run here (dev88).
+# -I also ignores PYTHONPATH, whose empty entries mean that folder; the export above is for the programs redlite runs
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
+  "$ROOT" "$@"

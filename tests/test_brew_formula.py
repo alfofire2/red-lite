@@ -41,6 +41,18 @@ class BrewFormulaTests(unittest.TestCase):
             self.assertIn("bottle block not kept", write())
             self.assertNotIn("bottle do", out.read_text())
 
+    def test_the_wrapper_imports_nothing_from_the_current_folder(self):
+        """The template only: Formula/redlite.rb describes the last release until the next one is written."""
+        from shadow_cwd import run_in_shadow
+        self.assertNotIn("-m redlite", brew_formula.TEMPLATE)
+        formula = brew_formula.TEMPLATE.format(repo="r", url="u", version="1", sha="s", bottle="")
+        wrapper = formula.split("<<~EOS\n", 1)[1].split("    EOS\n", 1)[0]
+        wrapper = wrapper.replace('#{Formula["python@3.13"].opt_bin}/python3.13', sys.executable).replace("#{libexec}", str(ROOT))
+        self.assertNotIn("#{", wrapper)
+        r, imported = run_in_shadow(["sh", "-c", wrapper, "redlite", "delegate", "--help"])
+        self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
+        self.assertIn("usage: redlite delegate", r.stdout)
+
     def test_formula_and_template_need_macos_14(self):
         for text in ((ROOT / "Formula" / "redlite.rb").read_text(), brew_formula.TEMPLATE):
             self.assertIn("  depends_on macos: :sonoma\n", text)

@@ -116,6 +116,9 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--no-context-files` | | do not load the directory's `AGENTS.md` / `CLAUDE.md` |
 | `--json` / `--quiet` | | the report as JSON / no progress lines on stderr |
 
+`--cwd` is usually the folder `redlite` is started in: since 2026-12-26 (dev88) the launcher does not import Python
+files from the folder it is started in.
+
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
 reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own

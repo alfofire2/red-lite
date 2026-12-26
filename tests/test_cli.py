@@ -459,3 +459,44 @@ class LauncherErrorsTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
             self.assertOneLine(self.main("bootstrap", ROOT=Path(d)), "redlite bootstrap needs a source checkout")
+
+
+class StartFolderTests(unittest.TestCase):
+    """dev88: the launcher imports nothing from the folder it is started in, a project the user works on."""
+
+    def assertClean(self, result, code=0):
+        r, imported = result
+        self.assertEqual((imported, r.returncode), ([], code), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_bin_redlite(self):
+        from pathlib import Path
+        from redlite.hardware import detect
+        from shadow_cwd import run_in_shadow
+        redlite = str(Path(__file__).resolve().parents[1] / "bin" / "redlite")
+        for env in ({}, {"PYTHONPATH": ":/none"}, {"PYTHONSAFEPATH": "1"}):   # an empty entry is the current folder
+            with self.subTest(env=env):
+                self.assertClean(run_in_shadow([redlite, "doctor"], **env), 0 if detect().is_apple_silicon else 1)
+                self.assertClean(run_in_shadow([redlite, "delegate", "--help"], **env))
+        r, imported = run_in_shadow([redlite, "no-such-command"])
+        self.assertEqual((imported, r.returncode), ([], 2))
+        self.assertRegex(r.stderr, r"(?s)^usage: redlite .*\nredlite: error: ")
+
+    def test_the_server_delegate_starts(self):
+        from pathlib import Path
+        from redlite import worker
+        from shadow_cwd import run_in_shadow
+        cmd = worker.server_command(8080, 4096, native=True)
+        r = run_in_shadow(cmd[:cmd.index("serve")] + ["--help"], PYTHONPATH=str(Path(worker.__file__).resolve().parents[1]))
+        self.assertClean(r)
+        self.assertIn("usage: redlite ", r[0].stdout)
+
+    def test_the_alias_of_the_readme(self):
+        import re
+        from pathlib import Path
+        from shadow_cwd import run_in_shadow
+        root = Path(__file__).resolve().parents[1]
+        alias = re.search(r'^alias redlite="[^"]*"', (root / "README.md").read_text(), re.M).group(0)
+        self.assertNotIn("-m redlite", alias)
+        alias = re.sub(r"\$PWD/redlite-[\w.-]+/python", str(root), alias)
+        self.assertClean(run_in_shadow(alias + "\nredlite delegate --help\n"))

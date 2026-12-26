@@ -1,7 +1,7 @@
 .PHONY: doctor bootstrap test install redmetal native sanitize
 
 doctor:
-	PYTHONPATH=. python3 -m redlite.cli doctor
+	./bin/redlite doctor
 
 bootstrap:
 	./scripts/bootstrap_macos.sh

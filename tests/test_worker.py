@@ -581,7 +581,7 @@ class StartedServerTests(unittest.TestCase):
     """The server `redlite delegate` starts by itself: its command line, checked without starting anything."""
 
     def test_server_command(self):
-        base = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"]
+        base = [sys.executable, "-I", "-c", worker.LAUNCH, str(Path(worker.__file__).resolve().parents[1]), "serve", "--qwen4"]
         self.assertEqual(worker.server_command(8080, 131072), base + ["--port", "8080", "--context", "131072"])
         self.assertEqual(worker.server_command(8090, None, "/m/ISTA.gguf", 600),
                          base + ["/m/ISTA.gguf", "--port", "8090", "--idle-unload", "600"])
@@ -613,11 +613,11 @@ class StartedServerTests(unittest.TestCase):
     def test_build_and_idle_unload_reach_the_started_server(self):
         r, started, err = self.delegate_with_fake_server()
         self.assertTrue(r["ok"])
-        self.assertEqual(started[0][4:], ["--qwen4", "--port", "8099", "--context", "131072"])   # defaults unchanged
+        self.assertEqual(started[0][5:], ["serve", "--qwen4", "--port", "8099", "--context", "131072"])   # defaults unchanged
         self.assertIn("waiting up to 600 s", err)
         r, started, _ = self.delegate_with_fake_server(build="/m/ISTA.gguf", idle_unload=900, context=65536)
         self.assertEqual((r["ok"], r["final"]), (True, "done"))
-        self.assertEqual(started[0][4:], ["--qwen4", "/m/ISTA.gguf", "--port", "8099", "--context", "65536",
+        self.assertEqual(started[0][5:], ["serve", "--qwen4", "/m/ISTA.gguf", "--port", "8099", "--context", "65536",
                                           "--idle-unload", "900"])
 
     def test_a_server_that_exits_fails_at_once(self):
@@ -810,7 +810,7 @@ class StartedServerTests(unittest.TestCase):
                 self.assertIsNone(seen["build"])
 
     def test_native_and_key_file_reach_the_started_server(self):
-        base = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"]
+        base = [sys.executable, "-I", "-c", worker.LAUNCH, str(Path(worker.__file__).resolve().parents[1]), "serve", "--qwen4"]
         self.assertEqual(worker.server_command(8080, 65536, "/m/a.gguf", native=True, state_dir="/s", api_key_file="/k"),
                          base + ["/m/a.gguf", "--port", "8080", "--context", "65536", "--native", "--state-dir", "/s",
                                  "--api-key-file", "/k"])
@@ -819,7 +819,7 @@ class StartedServerTests(unittest.TestCase):
             keyfile.write_text(FAKE_KEY + "\n")
             r, started, err = self.delegate_with_fake_server(native=True, context=65536, api_key_file=str(keyfile))
         self.assertTrue(r["ok"])
-        self.assertEqual(started[0][4:], ["--qwen4", "--port", "8099", "--context", "65536", "--native",
+        self.assertEqual(started[0][5:], ["serve", "--qwen4", "--port", "8099", "--context", "65536", "--native",
                                           "--api-key-file", str(keyfile)])
         self.assertNotIn(FAKE_KEY, " ".join(started[0]) + err + json.dumps(r))
 
