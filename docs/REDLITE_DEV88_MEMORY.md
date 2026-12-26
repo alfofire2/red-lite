@@ -1,22 +1,23 @@
 # dev88: the Qwen4 state grows with the context in use
 
 Work of [REDLITE_DEV88_PLAN_C_MEMORY.md](REDLITE_DEV88_PLAN_C_MEMORY.md). Everything here was measured on one Apple M4 Max
-48 GiB (macOS 27.3.1, build 26C91) on 2026-12-25.
+48 GiB (macOS 27.3.1, build 26C91), on 2026-12-25 unless a line says 2026-12-26.
 
 ## Scope boundary
 
 - **Implemented:** C0, `scripts/dev/metal_buffer_probe.m` and `scripts/dev/qwen4_ctx_mem.py`; C1, four memory fixes in
   `native/redmetal_qwen4.m` ("Four fixes" below); C2, a state that grows in steps of `RL_QWEN4_GROW` positions ("How the
-  state grows"). **It is opt-in:** unset, the state has the whole context at open, as before. Two of the plan's memory limits
-  for a full context did not hold ("Memory"). The state never shrinks while the model is loaded.
+  state grows"). **It is the default since 2026-12-26** (C2b, the integrator's decision), in steps of 16384 positions;
+  `RL_QWEN4_GROW=0` gives the whole context at open, as before. Two of the plan's memory limits for a full context did not
+  hold, and the step went on by default anyway ("Memory"). The state never shrinks while the model is loaded.
 - **Tested without a model:** `python3 scripts/dev/qwen4_ctx_mem.py --selftest`; each of the four fixes in
-  `redlite-qwen4-metal-test`, with K and V in float32 and in half; the growth, its failures included, in the same test. With
-  K and V in half (`--kv f16`) the growth was tested without a model only.
+  `redlite-qwen4-metal-test`, with K and V in float32 and in half; the growth, its failures included, in the same test.
 - **Measured:** the probe (a 1024 MiB buffer three times, 256 and 2048 MiB once each, and one run from a warm baseline) and
   the memory runner on ISTA-DASLab IQ3_S at context 131072: one baseline run, two after the four fixes, and the runs of
-  "Memory" below. These are field observations, with K and V in float32.
+  "Memory" and "Speed" below. These are field observations, with K and V in float32.
 - **Checked on the real model** at the end of C2, for both packages: the parity checks against the CPU reference and the two
-  server checks ("Checks").
+  server checks. Again on 2026-12-26 with the step as the default, plus a state that has grown and is unloaded and loaded
+  again, and one prompt with K and V in half, Metal against Metal ("Checks").
 - **Not covered:** one machine and one model file. Nothing here says anything about a Mac of 24 GiB.
 
 ## What a shared buffer costs
@@ -157,8 +158,9 @@ it on an awake Mac.
 
 The four buffers of every attention layer and of the MTP block (K rows, V rows, the indexer's raw keys, its pooled blocks)
 have room for a number of positions, the capacity, instead of the whole context. `q4m_grow` in `native/redmetal_qwen4.m`
-raises it. `RL_QWEN4_GROW=N` is the step in positions. Unset or 0, the whole context at open as before. The step measured
-below is 16384, which was the default while the checks and measurements ran.
+raises it. `RL_QWEN4_GROW=N` is the step in positions. Unset it is 16384, the step measured below; 0 gives the whole context
+at open, as before. C2 left the default at 0; the integrator turned the step on on 2026-12-26 (C2b), after the speed pairs
+of that day ("Speed").
 
 - **Size.** The capacity is what a pass needs rounded up to a multiple of the step, at most the context. Each buffer keeps
   the formula it had, with the capacity in place of the context, and its spare rows (32 on K and V, 33 on the pooled
@@ -231,6 +233,23 @@ them). The server is the one built after the merge of `main` at 712f194; the Met
 | `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1)` |
 | `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 12 times`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
 
+**With the step as the default** (C2b, 2026-12-26, M4 Max 48 GiB, ISTA IQ3_S, both tools built after the change; pass or
+fail only). Without a model, `scripts/build_qwen4_metal.sh` passed at the new default and with `RL_QWEN4_GROW=8`, no test
+edited, and `scripts/dev/local_ci.sh` printed `LOCAL CI: PASS`. On the real model, `QWEN4_CHECK` standing for
+`REDLITE_QWEN4_PLE=TABLE REDLITE_QWEN4_CACHE_MIB=18432 scripts/dev/qwen4_metal_check.sh MODEL --long`:
+
+| | Command | Result |
+|---|---|---|
+| 1 | `RL_QWEN4_GROW=1024 QWEN4_CHECK` | exit 0, every `qwen4.` line `OK`, `qwen4.state_grow: OK (8 grows at RL_QWEN4_GROW=1024)` |
+| 2 | `QWEN4_CHECK`, the default step | exit 0, every `qwen4.` line `OK` (2551 positions: nothing grows) |
+| 3 | `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 2 --mtp-pmin1 0.7)` |
+| 4 | `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 12 times at RL_QWEN4_GROW=1024`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+| 5 | `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --unload --mtp --mtp-depth 2 --mtp-pmin1 0.7` | `QWEN4 UNLOAD CHECK: YES (--mtp --mtp-depth 2 --mtp-pmin1 0.7)` |
+| 6 | `redlite-qwen4 generate MODEL ... --metal --kv f16 --batch 512 --mtp --max-tokens 120 --context 8192`, a prompt of 2769 tokens, `RL_QWEN4_GROW=0` against 1024 | the same 274 bytes on standard output, 2 grows in the second run |
+
+Run 5 prints no count of the grows. They follow from the positions: the second turn after each reload ends at 136, past the
+first step of 128. Run 6 compares Metal with Metal: K and V in half are not parity-exact against the CPU reference.
+
 ## Memory
 
 The runner of "How memory is measured", ISTA IQ3_S, context 131072, `--cache-mib 18432`, chunks of 2048, M4 Max 48 GiB,
@@ -245,10 +264,11 @@ A prompt of 21,579 tokens with `--mtp`, three runs of each, alternated:
 | After | 26.013 GiB | 21.244 GiB | |
 
 The answer and the 300-token second turn are the same text in all six runs. The second series ("Speed") gave the same maxima
-to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts.
+to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts. So did the six pairs of 2026-12-26: 26.013 to 26.016 GiB
+and 21.245 to 21.246.
 
 A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three (the whole context with
-`--mtp` was not run at this length; dev87 measured 26.15 GiB before the four fixes):
+`--mtp` was not run at this length that day, see "The decision" below; dev87 measured 26.15 GiB before the four fixes):
 
 | | Maximum | After | Limit on the maximum |
 |---|---:|---:|---:|
@@ -263,9 +283,23 @@ positions is 224 MiB, and it is still there while its successor of 256 MiB is fi
 only about 10 MiB of that layer have not grown yet, so a grow one buffer at a time has to pass its own end size by about
 0.21 GiB (computed). Measured: 0.33 without `--mtp`, 0.26 with it. The rest fits the late release of the probe above: the K
 buffer replaced just before can still be counted. The plan put this transient at 256 MiB, but its limit of 0.1 GiB leaves
-no room for it. By the plan's rule the default is therefore 0. Turning the step on by default means accepting about 0.3 GiB
-more at the peak of a full context, for 4.77 GiB less at 21,579 tokens. The default stays 0 for now: it is the
-integrator's later decision, and it waits for the speed pairs of "Speed" on a machine at its normal speed.
+no room for it.
+
+**The decision.** By the plan's rule the default of C2 was 0. On 2026-12-26 the integrator turned the step on by default,
+with these limits missed: about 0.3 GiB more for a moment, at the last grow of a full context, is accepted for 4.77 GiB
+less at 21,579 tokens. The same day the full context ran again with `--mtp`, now with the cell C2 had not measured (one run
+each, 128,421 tokens, the three passphrases found, the same texts in both and in C2's three runs):
+
+| 128,421 tokens, `--mtp` | Date | Maximum | After |
+|---|---|---:|---:|
+| Whole context (`RL_QWEN4_GROW=0`) | 2026-12-26 | 26.208 GiB | 26.205 GiB |
+| Step 16384, the default | 2026-12-26 | 26.395 GiB | 26.205 GiB |
+| Step 16384 | 2026-12-25 | 26.468 GiB | 26.207 GiB |
+
+So the default costs 0.19 GiB above the whole context in this pair, and 0.26 with the run of the day before. The new run
+is 0.005 GiB under the limit of 26.4 that the other one missed. One run on each side of a limit does not meet it: it stays
+missed. The spread fits the late release of the old buffers. A run of the 21,579-token prompt at the default, nothing set
+but `RL_QWEN4_GROW_LOG=1`, had a maximum of 21.245 GiB and the texts of the pairs.
 
 ## The pause of a grow
 
@@ -278,12 +312,44 @@ A grow stops the request it happens in for as long as it copies. The lines of `R
 | 128,421 tokens, `--mtp`, one run | 7 | 22,806 MiB | 2.27 s in all, from 95 to 803 ms each |
 | 128,421 tokens, without `--mtp`, one run | 7 | 20,727 MiB | 1.45 s in all, from 57 to 485 ms each |
 
-All but the first line were measured while the Mac was slow: from 12:28 to 16:50 it decoded without drafts at 24 to 39 tok/s,
-where 70 to 75 is its normal state. In the first series one configuration read the same prompt at 131 to 320 tok/s, so
+All but the first of these lines were measured while the Mac was slow: from 12:28 to 16:50 it decoded without drafts at
+24 to 39 tok/s, where 70 to 75 is its normal state. In the first series one configuration read the same prompt at 131 to 320 tok/s, so
 nothing about speed can be read from it.
+
+On the healthy machine (2026-12-26, `verdict: full` before and after, step 16384 as the default, one run each):
+
+| Run | Grows | Copied | Time |
+|---|---:|---:|---:|
+| 21,579 tokens, `--mtp` | 1 | 816 MiB | 50.8 ms |
+| 128,421 tokens, `--mtp` | 7 | 22,806 MiB | 1.35 s in all: 66.7, 101.5, 131.2, 157.8, 170.9, 212.8 and 505.0 ms |
+
+The seven grows copy 816, 1630, 2444, 3258, 4072, 4886 and 5700 MiB. The last one, to the full context, is the longest pause.
 
 ## Speed
 
+**2026-12-26, the pairs that count.** After a restart of the Mac the integrator repeated the pairs with the GPU checked
+before and after each series (`redlite-gpu-clamp 10`): the baseline command of "How memory is measured", context 131072,
+21,579 tokens, `--mtp`, ISTA IQ3_S, M4 Max 48 GiB, the server of the main checkout (`main` at 19916b5). Each series is a discarded run
+and three alternated pairs, `RL_QWEN4_GROW=0` against 16384. The texts are the same in all twelve runs.
+
+| Median of three (lowest to highest) | Whole context | Step 16384 | |
+|---|---:|---:|---:|
+| First series, 10:19 to 10:22: prefill | 939.3 tok/s (878.0 to 983.2) | 981.7 tok/s (900.7 to 996.3) | +4.5 % |
+| First series: decode of the second turn, 300 tokens | 85.9 tok/s (85.2 to 86.8) | 85.6 tok/s (84.7 to 87.3) | -0.3 % |
+| Second series, 10:40 to 10:43: prefill | 979.6 tok/s (895.1 to 1001.2) | 1007.7 tok/s (962.1 to 1011.0) | +2.9 % |
+| Second series: decode of the second turn | 84.1 tok/s (83.4 to 85.5) | 83.4 tok/s (83.2 to 85.4) | -0.8 % |
+
+| GPU check | First series | Second series |
+|---|---|---|
+| Before | `verdict: full`, 11.68 ms per buffer | `verdict: full`, 11.65 ms per buffer |
+| After | `verdict: full`, 11.66 ms per buffer | `verdict: full`, 11.71 ms per buffer |
+
+**The speed rule holds in both series:** no median of the growing state is more than 2 % below the one of the whole
+context. The first series started sixteen minutes after the boot and ran while the prefill was still rising from run to
+run; in the second it rose too. In each pair the growing run came second, so the higher prefill medians of the growing
+state are not a gain. The maximum was 26.013 to 26.016 GiB with the whole context and 21.245 to 21.246 with the step.
+
+**2026-12-25, taken on the held-back GPU** (see the end of this section), kept as a record.
 The second series, at 17:01: a discarded run, then three pairs, alternated. Same prompt, same texts.
 
 | Median of three (lowest to highest) | Whole context | Step 16384 | |
@@ -292,13 +358,83 @@ The second series, at 17:01: a discarded run, then three pairs, alternated. Same
 | Decode of the second turn, 300 tokens | 48.2 tok/s (47.6 to 48.8) | 48.7 tok/s (48.5 to 48.8) | +1.0 % |
 
 No difference was seen between the whole context and the growing state, on a slowed machine. **The speed rule (no more
-than 2 % below) is not settled:** a plain decode gave 76.4 tok/s right before the series and 20.8 right after it, and the
-runs are steady but well below run `c1b` of the same morning (768 and 73.5 tok/s). The three pairs must be repeated on a
-machine at its normal speed before the step is turned on by default.
+than 2 % below) was not settled by this series:** a plain decode gave 76.4 tok/s right before the series and 20.8 right
+after it, and the runs are steady but well below run `c1b` of the same morning (768 and 73.5 tok/s). The pairs of 2026-12-26 above settle it.
 
 What was seen after the runs ended (M4 Max 48 GiB, 2026-12-25): from a full wake at 12:27 the GPU of this Mac stayed in
 its lowest performance states during decode (P1 to P4 of 15, 3.4 to 7.6 W where normal decode draws about 38 to 40 W; a
 token's command buffer took 44.7 ms of GPU time instead of about 12), with the die at 41 C, no thermal pressure reported,
-low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause is not
-known. So every time on this page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the
-footprints (GiB) and the bit-identity results are not affected.
+low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause, not known
+that day, was macOS's thermal manager, which held the GPU back until a restart on 2026-12-26. So every time on this page
+taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the footprints (GiB) and the bit-identity results are not affected.
+
+## Entries for shared files
+
+For the integrator. Each sentence that calls the growing state opt-in is quoted with its new wording.
+
+**`CHANGELOG.md`**, "Memory (dev88)": the entry "**A state that grows, opt-in:** ..." becomes:
+
+> - **A state that grows with the context in use, on by default:** `redlite-qwen4-server` and `redlite-qwen4 ... --metal`
+>   take memory in steps of 16384 positions (`RL_QWEN4_GROW=N`; `RL_QWEN4_GROW=0` is the whole context at open, as
+>   before). A 21,579-token prompt peaks at 21.25 GiB instead of 26.02, outputs bit-identical. No loss of speed above the
+>   2 % allowed, in two series of three alternated pairs (2026-12-26). A full context peaks 0.2 to 0.3 GiB higher for a
+>   moment, while the state grows for the last time: two of the plan's limits were missed, and the step is the default
+>   anyway.
+
+The paragraph's first sentence says "on 2026-12-25": now "on 2026-12-25 and 2026-12-26".
+
+**`CLAUDE.md`**, the command list, the line "`RL_QWEN4_GROW=0|N ...   # dev88 opt-in: ...`" becomes:
+
+```
+RL_QWEN4_GROW=0|N ...   # dev88 A/B: the Qwen4 Metal state for the whole context at open (0) / grown in steps of N positions (default 16384, bit-identical; docs/REDLITE_DEV88_MEMORY.md); RL_QWEN4_GROW_LOG=1 prints each grow, RL_QWEN4_GROW_MAX=N and RL_QWEN4_GROW_FAIL=K make one fail (tests); nothing grows before 16384 positions at the default: with a small N qwen4_metal_check.sh --long (1024) and qwen4_server_check.py (128, --state 1024) fail unless the state grew
+```
+
+**`docs/FINDINGS.md`**, section 12:
+
+| Now | New wording |
+|---|---|
+| "**A state that grows with the conversation** (`RL_QWEN4_GROW=16384` in the server's environment) brings it to 21.2 GiB, median of three, with the same texts." | "**A state that grows with the conversation**, the default since 2026-12-26, brings it to 21.2 GiB, median of three, with the same texts. `RL_QWEN4_GROW=0` in the server's environment gives the whole context at open." |
+| "**It is opt-in, for two reasons.** With the context nearly full (128,421 tokens) it saves nothing and peaks higher, because old and new buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, one run each. With one draft it reached 26.47 GiB, above the limit of 26.4 set before the work. And its cost in speed is not settled." | "**It saves nothing on a full context.** With 128,421 tokens it peaks higher for a moment, because old and new buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, 26.395 and 26.468 (two runs) against 26.208 with one draft. That missed the limits set before the work, and it is the default anyway. Speed: in two series of three alternated pairs (2026-12-26, 21,579 tokens) the medians were 2.9 and 4.5 % higher for the prefill, which is order and not a gain, and 0.3 and 0.8 % lower for the decode." |
+| "**Because the GPU was held back:** the speed cost of the growing state (three pairs showed no difference, but on the slowed Mac, so they do not count), five xhard runs per engine, and ... Neither of the last two was started." | Drop the growing state from the list: it was measured on 2026-12-26. |
+| The table row "a Qwen4 state that grows with the context, as the default (dev88) ... opt-in until its speed is measured (section 12)" | Remove the row from the table of what was not kept, or end it with "the default since 2026-12-26 with that cost accepted (section 12)". |
+
+**`README.md`**, "Measured performance": "After 0.11.0 a 21.6K-token prompt peaks at 26.0 GiB (median of three, 2026-12-25), or 21.2
+with the opt-in `RL_QWEN4_GROW=16384`, whose speed is not settled (`docs/REDLITE_DEV88_MEMORY.md`)." becomes "After 0.11.0 a
+21.6K-token prompt peaks at 21.2 GiB (median of three, 2026-12-25), because the state now grows with the context in use; it was
+26.0 with the whole context from the start, which `RL_QWEN4_GROW=0` still gives (`docs/REDLITE_DEV88_MEMORY.md`)."
+
+**`docs/ROADMAP.md`**, "Next", item 2: "A state that grows with the used context is built and opt-in ... Whether it becomes the
+default is open: ..." becomes "A state that grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less
+at 21,579 tokens, 0.2 to 0.3 GiB more for a moment at the peak of a full context
+([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory")."
+
+**`docs/README.md`**, the row of this page: "(opt-in) and why it is not the default" becomes "(the default) and what it costs on a
+full context".
+
+**`docs/WHAT_DID_NOT_WORK.md`**, "A growing Qwen4 state as the default (dev88): two memory limits of a full context missed."
+stays: the limits stay missed. In it "(`RL_QWEN4_GROW=16384`, opt-in)" becomes "(`RL_QWEN4_GROW`, steps of 16384)", and
+it ends with: "The integrator made it the default on 2026-12-26 with that cost accepted. That day one more run with `--mtp`
+peaked at 26.395 GiB, 0.187 above the whole context (26.208): a single run just under the limit, which does not undo the
+miss."
+
+**`benchmarks/charts.json`**, `qwen4_context_memory`: in `note`, "Whole context: the default. Growing: opt-in, RL_QWEN4_GROW=16384."
+becomes "Growing: the default since 2026-12-26. Whole context: RL_QWEN4_GROW=0." and "the long prompt with a draft has no
+whole-context run" is no longer true: a bar "128,421 tokens, one draft" can be added with 26.208 and 26.395. Then run
+`scripts/dev/make_charts.py`.
+
+**`benchmarks/m4max-dev88-qwen4-memory.json`**: in `note`, "No speed is recorded here" is no longer true once the pairs are in.
+Two runs to add to `context_state.runs`, both `prompt_tokens` 128421, `mtp` true, `runs` 1, `date` "2026-12-26",
+`idle_gib` 17.757: the whole context (`maximum_gib` 26.208, `after_second_turn_gib` 26.205) and the step 16384 as the default
+(26.395, 26.205). And a new object `growing_state_speed` with `date` "2026-12-26", `command` (the baseline one), `rule` ("no median more than
+2 % below the whole context"), `gpu_check` ("redlite-gpu-clamp 10: verdict full before and after each series") and `series`, two
+objects with these fields, each list in the order of the runs (whole and growing alternated, whole first):
+
+| Field | First series, 10:19 | Second series, 10:40 |
+|---|---|---|
+| `whole_prefill_tok_s` | 878.0, 939.3, 983.2 | 895.1, 979.6, 1001.2 |
+| `growing_prefill_tok_s` | 900.7, 996.3, 981.7 | 962.1, 1007.7, 1011.0 |
+| `whole_decode_tok_s` | 86.8, 85.2, 85.9 | 84.1, 83.4, 85.5 |
+| `growing_decode_tok_s` | 85.6, 84.7, 87.3 | 83.2, 83.4, 85.4 |
+| `whole_maximum_gib` | 26.015, 26.015, 26.016 | 26.015, 26.015, 26.013 |
+| `growing_maximum_gib` | 21.246, 21.245, 21.246 | 21.245, 21.246, 21.245 |
+| `gpu_ms_per_buffer` (before, after) | 11.68, 11.66 | 11.65, 11.71 |
