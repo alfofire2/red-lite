@@ -20,8 +20,8 @@ from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, na
                       native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
                       select_native_model, select_qwen4_model, select_qwen4_native_model)
-from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
-                     run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
+from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, engine_status, qwen4_native_server_cmd,
+                     qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -251,9 +251,11 @@ def cmd_plan(args) -> int:
 
 
 def cmd_bootstrap(args) -> int:
+    script = ROOT / "scripts" / "bootstrap_macos.sh"
+    if not script.is_file():
+        _die(f"redlite bootstrap needs a source checkout: {script} is not there")
     hw = detect(ROOT)
     _require_apple(hw)
-    script = ROOT / "scripts" / "bootstrap_macos.sh"
     env = os.environ.copy()
     if args.jobs:
         env["REDLITE_JOBS"] = str(args.jobs)
@@ -1416,6 +1418,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except EngineMissing as e:
+        _die(str(e))
     except KeyboardInterrupt:
         print("\n[redlite] interrupted.", file=sys.stderr)
         return 130

@@ -423,3 +423,39 @@ class LauncherErrorsTests(unittest.TestCase):
                                                f"No native model found in {d}. Download one: redlite download 24gb (and "
                                                "redlite download mtp)\n")
                 (Path(d) / resolve_variant("24gb").filename).write_bytes(b"GGUF")
+
+    def test_a_missing_llama_cpp_engine(self):
+        """The advice fits the installation: bootstrap in a checkout, the native commands in an installed copy."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from redlite import benchmark, runner
+        with tempfile.TemporaryDirectory() as d:
+            root, model = Path(d) / "root", Path(d) / "m.gguf"
+            model.write_bytes(b"GGUF")
+            script = root / "scripts" / "bootstrap_macos.sh"
+            none = root / "none"
+            with mock.patch.multiple(runner, ROOT=root, LLAMA_BIN=none, OMR_BIN=none), \
+                    mock.patch.object(benchmark, "LLAMA_BIN", none):
+                for checkout in (False, True):
+                    if checkout:
+                        script.parent.mkdir(parents=True)
+                        script.write_text("#!/bin/sh\n")
+                    for command in (["serve"], ["run"], ["bench"], ["sweep", "--output", ""], ["serve", "--mode", "ssd-cpu"],
+                                    ["run", "--mode", "ssd-cpu"]):
+                        with self.subTest(checkout=checkout, command=command):
+                            r = self.main(*command, str(model), "--dry-run")
+                            self.assertOneLine(r, *(["Run: redlite bootstrap"] if checkout else
+                                                    ["not part of an installed copy", "redlite chat MODEL",
+                                                     "redlite serve --native MODEL"]))
+                            self.assertEqual("bootstrap" in r[2], checkout)
+                none.mkdir()   # the standalone oversized-moe-run cannot serve: this was a RuntimeError
+                (none / "oversized-moe-run").write_text("#!/bin/sh\n")
+                (none / "oversized-moe-run").chmod(0o755)
+                self.assertOneLine(self.main("serve", "--mode", "ssd-cpu", str(model), "--dry-run"), "Run: redlite bootstrap")
+
+    def test_bootstrap_outside_a_checkout(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            self.assertOneLine(self.main("bootstrap", ROOT=Path(d)), "redlite bootstrap needs a source checkout")
