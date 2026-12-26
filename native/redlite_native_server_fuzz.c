@@ -288,6 +288,73 @@ static void fz_mutate_raw(fz_buf *out, const uint8_t *s, size_t n, const uint8_t
     }
 }
 
+#define FZ_MAX_TOKENS 512u
+
+typedef struct { size_t from, to; int number; } fz_token;   /* a string's bytes between its quotes, or a number */
+
+/* The string (member names too) and number tokens of a seed. */
+static size_t fz_tokens(const uint8_t *s, size_t n, fz_token out[FZ_MAX_TOKENS]) {
+    size_t count = 0;
+    for (size_t i = 0; i < n && count < FZ_MAX_TOKENS; ++i) {
+        const size_t from = i;
+        if (s[i] == '"') {
+            for (++i; i < n && s[i] != '"'; ++i) if (s[i] == '\\') ++i;
+            out[count++] = (fz_token){from + 1u, i, 0};
+        } else if (s[i] == '-' || isdigit(s[i])) {
+            while (i < n && s[i] && strchr("0123456789+-.eE", s[i])) ++i;
+            out[count++] = (fz_token){from, i--, 1};
+        }
+    }
+    return count;
+}
+
+static void fz_put_escaped(fz_buf *out, const uint8_t *s, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        char e[8];
+        if (s[i] == '"' || s[i] == '\\') { fz_put(out, "\\", 1u); fz_put(out, &s[i], 1u); }
+        else if (s[i] < 0x20u) { snprintf(e, sizeof(e), "\\u%04x", (unsigned)s[i]); fz_puts(out, e); }
+        else fz_put(out, &s[i], 1u);
+    }
+}
+
+/* The bytes a seed's string stands for. A \u escape stays as written: fz_put_escaped would only make it plain text. */
+static void fz_unescape(fz_buf *out, const uint8_t *s, size_t n) {
+    static const char from[] = "\"\\/bfnrt", to[] = "\"\\/\b\f\n\r\t";
+    out->len = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const char *e = s[i] == '\\' && i + 1u < n ? strchr(from, s[i + 1u]) : NULL;
+        if (e && *e) { fz_put(out, &to[e - from], 1u); ++i; } else fz_put(out, &s[i], 1u);
+    }
+}
+
+static const char *const fz_numbers[] = {"0", "-1", "1", "2147483647", "2147483648", "4294967295", "4294967296", "9223372036854775808",
+                                         "1e308", "1e999", "-0", "0.5", "1e-400"};
+
+/* One string or number of the seed replaced; the document stays valid JSON (but for bytes that are not UTF-8). */
+static void fz_mutate_value(fz_buf *out, const uint8_t *s, size_t n) {
+    fz_token tokens[FZ_MAX_TOKENS];
+    const size_t count = fz_tokens(s, n, tokens);
+    const fz_token t = tokens[fz_below(count)];   /* every seed has some */
+    out->len = 0;
+    fz_put(out, s, t.from);
+    if (t.number) fz_puts(out, fz_numbers[fz_below(sizeof(fz_numbers) / sizeof(fz_numbers[0]))]);
+    else if (fz_below(2u)) {
+        const fz_word w = fz_pick_word();
+        /* a \u word goes in as that escape or as its text */
+        if (w.n > 1u && w.s[0] == '\\' && fz_below(2u)) fz_put(out, w.s, w.n); else fz_put_escaped(out, (const uint8_t *)w.s, w.n);
+    } else {
+        fz_buf old = {0}, changed = {0};
+        fz_unescape(&old, s + t.from, t.to - t.from);
+        fz_mutate_raw(&changed, old.data ? old.data : s, old.len, s, 0u);
+        fz_put_escaped(out, changed.data, changed.len);
+        fz_free(&old);
+        fz_free(&changed);
+    }
+    fz_put(out, s + t.to, n - t.to);
+    if (fz_utf8_valid(out->data, out->len) && !fz_json_valid((const char *)out->data, out->len))
+        { fz_input = out->data; fz_input_len = out->len; fz_fail("the harness's own mutator broke the JSON"); }
+}
+
 /* ------------------------------------------------------------------ stage key */
 
 #define K64 "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
@@ -442,20 +509,96 @@ static const char *const fz_anthropic[] = {
 static const char *fz_seed_body(int anthropic, size_t i) { return anthropic ? fz_anthropic[i] : fz_openai[i]; }
 static size_t fz_seed_count(int anthropic) { return anthropic ? FZ_ANTHROPIC : FZ_OPENAI; }
 
-/* One body through one parser, P3 to P7. Returns whether it was accepted. */
+static const int fz_formats[3] = {RL_TOOLS_JSON, RL_TOOLS_XML, RL_TOOLS_QWEN4};
+
+static void check_request(const rl_chat_request *r) {   /* P4 */
+    if (r->message_count < 1u || r->message_count > RL_SERVER_MAX_MESSAGES) fz_fail("P4: %u messages", r->message_count);
+    for (uint32_t i = 0; i < r->message_count; ++i) {
+        const rl_chat_message *m = &r->messages[i];
+        if (!m->role || !m->content) fz_fail("P4: message %u has no role or no content", i);
+        if (strcmp(m->role, "system") && strcmp(m->role, "user") && strcmp(m->role, "assistant") && strcmp(m->role, "tool"))
+            fz_fail("P4: message %u has an unknown role", i);
+        if (m->tool_call_count > RL_SERVER_MAX_TOOL_CALLS) fz_fail("P4: message %u has %u tool calls", i, m->tool_call_count);
+        for (uint32_t k = 0; k < m->tool_call_count; ++k) if (!m->tool_calls[k].name) fz_fail("P4: call %u of message %u has no name", k, i);
+    }
+    if (r->stop_count > RL_SERVER_MAX_STOP) fz_fail("P4: %u stop sequences", r->stop_count);
+    for (uint32_t i = 0; i < r->stop_count; ++i) {
+        const size_t n = r->stop[i] ? strlen(r->stop[i]) : 0u;
+        if (n < 1u || n > RL_SERVER_MAX_STOP_BYTES) fz_fail("P4: stop sequence %u has %zu bytes", i, n);
+    }
+    if (!memchr(r->reasoning_effort, 0, sizeof(r->reasoning_effort))) fz_fail("P4: reasoning_effort is not NUL-terminated");
+}
+
+/* P5 and P6: the three texts of an accepted request (malloc'd, into text) */
+static void render_all(const rl_chat_request *r, char *text[3]) {
+    for (int f = 0; f < 3; ++f) {
+        rl_text_span *spans = NULL;
+        uint32_t count = 0;
+        text[f] = rl_server_prompt(r, fz_formats[f]);
+        char *same = rl_server_prompt_spans(r, fz_formats[f], &spans, &count);
+        if (!text[f] || !same || !spans) fz_fail("P5: format %d renders NULL", f);
+        if (strcmp(text[f], same) != 0) fz_fail("P5: format %d: rl_server_prompt_spans gives another text", f);
+        const size_t n = strlen(same);
+        size_t at = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (spans[i].offset != at || spans[i].length > n - at) fz_fail("P5: format %d: span %u does not start where the one before ends", f, i);
+            at += spans[i].length;
+        }
+        if (at != n) fz_fail("P5: format %d: the spans end at %zu of %zu", f, at, n);
+        if (fz_formats[f] != RL_TOOLS_QWEN4) {
+            if (count != 1u || spans[0].data) fz_fail("P5: format %d: not one control span", f);
+        } else {
+            const size_t m = sizeof(FZ_CANARY) - 1u;
+            uint32_t i = 0;
+            for (const uint8_t *s = (const uint8_t *)same, *hit = s; (hit = fz_find(hit, n - (size_t)(hit - s), FZ_CANARY, m)) != NULL; ++hit) {
+                const size_t from = (size_t)(hit - s);
+                while (spans[i].offset + spans[i].length <= from) ++i;
+                for (uint32_t k = i; k < count && spans[k].offset < from + m; ++k)
+                    if (!spans[k].data) fz_fail("P6: request text at byte %zu of the Qwen4 prompt is marked as control", from);
+            }
+        }
+        free(same);
+        free(spans);
+    }
+    char *chatml = rl_server_chatml(r);
+    if (!chatml || strcmp(chatml, text[0]) != 0) fz_fail("P5: rl_server_chatml differs from the RL_TOOLS_JSON text");
+    free(chatml);
+    char why[256] = {0};
+    const char *e = rl_server_qwen4_effort(r, why, sizeof(why));
+    if (e ? strcmp(e, "off") && strcmp(e, "low") && strcmp(e, "high") && strcmp(e, "xhigh") : !why[0]) fz_fail("P5: effort \"%s\"", e ? e : "(refused without a message)");
+}
+
+/* One body through one parser, P3 to P8. Returns whether it was accepted. */
 static int parse_case(int anthropic, const uint8_t *p, size_t n, size_t error_cap) {
     int (*parse)(const char *, size_t, rl_chat_request *, char *, size_t) = anthropic ? rl_messages_request_parse : rl_chat_request_parse;
-    char *body = (char *)fz_alloc(n), *error = (char *)fz_alloc(error_cap);   /* exact sizes: the sanitizer sees one byte past them */
-    memcpy(body, p, n);
-    memset(error, 'Z', error_cap);
-    rl_chat_request r;
-    memset(&r, 0xA5, sizeof(r));
-    const int ok = parse(body, n, &r, error, error_cap);
-    free(body);   /* as handle_connection does before it uses the request */
-    if (!memchr(error, 0, error_cap)) fz_fail("P3: the error is not NUL-terminated in its %zu bytes", error_cap);
-    if (ok) rl_chat_request_free(&r);
-    free(error);
-    return ok;
+    char *text[2][3] = {{0}};
+    int accepted = 0;
+    for (int round = 0; round < 1 + accepted; ++round) {   /* P7: an accepted body is parsed and rendered again */
+        char *body = (char *)fz_alloc(n), *error = (char *)fz_alloc(error_cap);   /* exact sizes: the sanitizer sees one byte past them */
+        rl_chat_request r;
+        if (n) memcpy(body, p, n);
+        memset(error, 'Z', error_cap);
+        memset(&r, 0xA5, sizeof(r));
+        const int ok = parse(body, n, &r, error, error_cap);
+        free(body);   /* handle_connection frees it before it uses the request */
+        if (ok != 0 && ok != 1) fz_fail("the parser returned %d", ok);
+        if (round && !ok) fz_fail("P7: rejected the second time");
+        if (ok) {
+            check_request(&r);
+            render_all(&r, text[round]);
+            rl_chat_request_free(&r);
+            accepted = 1;
+        } else {   /* P3. The core's callers do nothing with a request that was not parsed */
+            if (!memchr(error, 0, error_cap)) fz_fail("P3: the error is not NUL-terminated in its %zu bytes", error_cap);
+            if (error_cap > 1u && !error[0]) fz_fail("P3: rejected without a message");
+        }
+        free(error);
+    }
+    for (int f = 0; f < 3; ++f) {
+        if (accepted && strcmp(text[0][f], text[1][f]) != 0) fz_fail("P7: format %d: the second parse renders another text", f);
+        free(text[0][f]); free(text[1][f]);
+    }
+    return accepted;
 }
 
 static void parse_seeds(void) {
@@ -475,10 +618,133 @@ static void parse_seeds(void) {
     }
 }
 
+/* ---- the text scanners. A case is a string of bytes: 16 choose lengths and places, the rest is the text. */
+
+/* rl_utf8_complete_prefix by its contract: all of s but a sequence at the end that more bytes could complete */
+static size_t reference_complete_prefix(const uint8_t *s, size_t n) {
+    for (size_t k = 1; k <= 3u && k <= n; ++k) {
+        static const uint8_t second[] = {0x80, 0x90, 0xA0};   /* one of them completes E0, F0 and every other lead byte */
+        const uint8_t *tail = s + n - k;
+        const size_t want = tail[0] >= 0xF0u ? 4u : tail[0] >= 0xE0u ? 3u : tail[0] >= 0xC0u ? 2u : 1u;
+        for (size_t i = 0; want > k && i < sizeof(second); ++i) {
+            uint8_t whole[4] = {0x80, second[i], 0x80, 0x80};
+            memcpy(whole, tail, k);
+            if (fz_utf8_len(whole, want) == want) return n - k;
+        }
+    }
+    return n;
+}
+
+/* rl_stop_scan by its comment */
+static int reference_stop_scan(const char *s, size_t n, char *const *stops, uint32_t count, size_t *emit) {
+    for (size_t at = 0; at < n; ++at)
+        for (uint32_t i = 0; i < count; ++i) {
+            const size_t k = strlen(stops[i]);
+            if (k && k <= n - at && memcmp(s + at, stops[i], k) == 0) { *emit = at; return 1; }
+        }
+    for (size_t at = 0; at < n; ++at)   /* the longest suffix first */
+        for (uint32_t i = 0; i < count; ++i)
+            if (n - at < strlen(stops[i]) && memcmp(s + at, stops[i], n - at) == 0) { *emit = at; return 0; }
+    *emit = n;
+    return 0;
+}
+
+static void scan_case(const uint8_t *p, size_t n) {
+    uint8_t h[16] = {0};
+    const size_t head = n < sizeof(h) ? n : sizeof(h);
+    if (head) memcpy(h, p, head);
+    const size_t all = n - head, len = h[0] % 4u ? (size_t)h[1] % (all + 1u) : all;   /* a stop may lie across the end of the text */
+    char *text = (char *)fz_alloc(len);
+    if (len) memcpy(text, p + head, len);
+
+    const size_t whole = rl_utf8_complete_prefix(text, len), want = reference_complete_prefix((const uint8_t *)text, len);
+    if (whole != want) fz_fail("rl_utf8_complete_prefix gives %zu of %zu, not %zu", whole, len, want);
+
+    char *stops[RL_SERVER_MAX_STOP];
+    const uint32_t stop_count = h[2] % (RL_SERVER_MAX_STOP + 1u);
+    for (uint32_t i = 0; i < stop_count; ++i) {   /* pieces of the text, so that whole and partial matches happen */
+        const size_t from = (size_t)h[3u + i] % (all + 1u), k = 1u + h[7u + i] % 12u, m = k < all - from ? k : all - from;
+        stops[i] = (char *)fz_alloc(m + 1u);
+        if (m) memcpy(stops[i], p + head + from, m);
+        stops[i][m] = '\0';
+    }
+    size_t emit = SIZE_MAX, right = SIZE_MAX;
+    const int hit = rl_stop_scan(text, len, stops, stop_count, &emit), expect = reference_stop_scan(text, len, stops, stop_count, &right);
+    if (hit != expect || emit != right) fz_fail("rl_stop_scan gives %d/%zu, not %d/%zu", hit, emit, expect, right);
+    for (uint32_t i = 0; i < stop_count; ++i) free(stops[i]);
+    free(text);
+
+    const uint32_t held = h[11] % 6u, count = h[12] % 6u;
+    uint32_t *history = (uint32_t *)fz_alloc(held * sizeof(uint32_t)), *ids = (uint32_t *)fz_alloc(count * sizeof(uint32_t));
+    int prefix = held > 0u && held < count;
+    for (uint32_t i = 0; i < count; ++i) ids[i] = h[13] >> i & 1u;
+    for (uint32_t i = 0; i < held; ++i) history[i] = (h[13] >> i & 1u) ^ (h[14] == i ? 1u : 0u);
+    for (uint32_t i = 0; prefix && i < held; ++i) prefix = history[i] == ids[i];
+    const uint32_t reused = rl_prefix_reuse(history, held, ids, count);
+    if (reused != (prefix ? held : 0u)) fz_fail("rl_prefix_reuse gives %u for %u held ids and %u new ones", reused, held, count);
+    free(history);
+    free(ids);
+}
+
+/* ---- the stage */
+
+static void canary_seeds(void) {   /* P6 in every string of every seed: chance would reach few of them in a short run */
+    fz_buf b = {0};
+    fz_token tokens[FZ_MAX_TOKENS];
+    for (int a = 0; a < 2; ++a) {
+        for (size_t i = 0; i < fz_seed_count(a); ++i) {
+            const uint8_t *s = (const uint8_t *)fz_seed_body(a, i);
+            const size_t n = strlen((const char *)s), count = fz_tokens(s, n, tokens);
+            for (size_t k = 0; k < count; ++k) {
+                if (tokens[k].number) continue;
+                b.len = 0;
+                fz_put(&b, s, tokens[k].from); fz_puts(&b, FZ_CANARY); fz_put(&b, s + tokens[k].to, n - tokens[k].to);
+                case_begin("parse", (unsigned long)k, b.data, b.len);
+                (void)parse_case(a, b.data, b.len, 256u);
+                case_end();
+            }
+        }
+    }
+    fz_free(&b);
+}
+
 static void stage_parse(unsigned long iterations) {
-    (void)iterations;
+    fz_buf m = {0};
+    unsigned long accepted[2] = {0, 0};
     fz_reseed();
     parse_seeds();
+    canary_seeds();
+    for (unsigned long i = 0; i < iterations; ++i) {
+        for (int a = 0; a < 2; ++a) {
+            const uint8_t *s = (const uint8_t *)fz_seed_body(a, fz_below(fz_seed_count(a)));
+            const size_t n = strlen((const char *)s);
+            case_begin("parse", i, s, n);
+            if (fz_below(2u)) fz_mutate_value(&m, s, n);
+            else {
+                const char *other = fz_seed_body(a, fz_below(fz_seed_count(a)));
+                fz_mutate_raw(&m, s, n, (const uint8_t *)other, strlen(other));
+            }
+            case_begin("parse", i, m.data, m.len);
+            accepted[a] += (unsigned long)parse_case(a, m.data, m.len, i & 1u ? 1u : 256u);
+            case_end();
+        }
+    }
+    for (int a = 0; a < 2; ++a)
+        if (iterations >= 100u && accepted[a] < iterations / 5u)
+            fz_fail("only %lu of %lu %s mutants were accepted", accepted[a], iterations, a ? "Anthropic" : "OpenAI");
+    for (unsigned long i = 0; i < iterations; ++i) {
+        m.len = 0;
+        for (int k = 0; k < 2; ++k) { const uint64_t v = fz_rng(); for (int j = 0; j < 8; ++j) { const uint8_t c = (uint8_t)(v >> (8 * j)); fz_put(&m, &c, 1u); } }
+        for (size_t k = fz_below(12u); k; --k) {
+            const fz_word w = fz_dict[fz_below(FZ_WORDS)];
+            fz_put(&m, w.s, w.n);
+        }
+        case_begin("parse", i, m.data, m.len);
+        scan_case(m.data, m.len);
+        case_end();
+    }
+    fz_free(&m);
+    stage_line("parse", 2u * iterations, accepted[0] + accepted[1]);
 }
 
 /* ------------------------------------------------------------------ regression inputs, run first in every run */
@@ -531,7 +797,14 @@ static int replay(const char *stage, const char *path) {
     const uint8_t *p = b.data ? b.data : (const uint8_t *)"";
     unsigned long cases = 0, accepted = 0;
     case_begin(stage, 0, p, b.len);
-    accepted += (unsigned long)key_case(p, b.len); cases++;
+    if (strcmp(stage, "key") == 0) { accepted += (unsigned long)key_case(p, b.len); cases++; }
+    else {   /* the file does not say which parser it was for, nor whether it was a text for the scanners */
+        for (int a = 0; a < 2; ++a) {
+            (void)parse_case(a, p, b.len, 1u);
+            accepted += (unsigned long)parse_case(a, p, b.len, 256u); cases++;
+        }
+        scan_case(p, b.len);
+    }
     case_end();
     unlink(fz_key_path);
     fz_free(&b);
