@@ -146,6 +146,28 @@ class NativeServeCliTests(unittest.TestCase):
         self.assertNotIn("placeholder", text)
         self.assertNotIn("--api-key-file", self._run(48))
 
+    def test_every_serve_path_passes_the_api_key_file_to_its_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key, model = Path(tmp) / "key", Path(tmp) / "m.gguf"
+            key.write_text("placeholder\n")
+            model.write_bytes(b"GGUF")
+            for flags, engine in (([], "/llama-server"), (["--native"], "/redlite-server"),
+                                  (["--qwen4"], "/x/qwen4/llama-server"), (["--qwen4", "--native"], "/redlite-qwen4-server")):
+                out, err = io.StringIO(), io.StringIO()
+                with self.subTest(flags=flags), patch("redlite.cli.detect", return_value=_hw(48)), \
+                        patch("redlite.cli.gpu_wired_limit_mib", return_value=0), \
+                        patch("redlite.cli.NATIVE_MODELS_DIR", Path(tmp)), \
+                        patch("redlite.planner.native_residency", return_value=IQ2), \
+                        patch.dict(os.environ, {"REDLITE_QWEN4_LLAMA_SERVER": "/x/qwen4/llama-server"}), \
+                        patch("redlite.runner._first_existing", side_effect=lambda paths: paths[0]), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(main(["serve", *flags, str(model), "--dry-run", "--host", "0.0.0.0",
+                                           "--api-key-file", str(key)]), 0)
+                    commands = [line for line in out.getvalue().splitlines() if f"{engine} " in line]
+                    self.assertEqual(len(commands), 1, out.getvalue())
+                    self.assertIn(f"--api-key-file {key.resolve()}", commands[0])
+                    self.assertNotIn("answers anyone", err.getvalue())
+
     def test_serve_native_warns_beyond_loopback_without_a_key(self):
         def warned(*extra):
             err = io.StringIO()

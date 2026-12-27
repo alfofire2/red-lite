@@ -33,18 +33,25 @@ def _compiler() -> str | None:
     return None
 
 
+# how AddressSanitizer, LeakSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer begin a report; not in a line
+# of the server's own log, which starts with "[" and can hold a client's text
+SANITIZER_REPORT = re.compile(r"^(?!\[).*?((ERROR|WARNING): \w+Sanitizer|runtime error: )", re.M)
+
+
 class FakeServer:
     def __init__(self, binary: Path, *args: str):
+        self.err_file = tempfile.TemporaryFile()   # not a pipe: it never fills up and can be read more than once
         self.proc = subprocess.Popen(
             [str(binary), "--port", "0", *args],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdout=subprocess.PIPE, stderr=self.err_file, text=True,
         )
         line = self.proc.stdout.readline()
         self.banner = line
         m = re.search(r"http://127\.0\.0\.1:(\d+)", line)
         if not m:
             self.proc.kill()
-            raise RuntimeError(f"server did not start: {line!r} {self.proc.stderr.read()}")
+            self.proc.wait()
+            raise RuntimeError(f"server did not start: {line!r} {self.err()}")
         self.port = int(m.group(1))
 
     def busy(self) -> int | None:
@@ -81,17 +88,48 @@ class FakeServer:
         conn.close()
         return resp, data
 
-    def stop(self) -> int:
+    def err(self) -> str:
+        """All of the server's stderr so far, or all there was once stop() has returned."""
+        if not self.err_file.closed:
+            fd = self.err_file.fileno()
+            self.err_text = os.pread(fd, os.fstat(fd).st_size, 0).decode()   # pread: the server writes at the shared offset
+        return self.err_text
+
+    def wait_for(self, text: str, count: int = 1) -> None:
+        """Until stderr holds text count times."""
+        deadline = time.monotonic() + 30
+        while self.err().count(text) < count:
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError(f"no {text!r} on stderr (exit status {self.proc.poll()}): {self.err()[-4000:]}")
+            time.sleep(0.01)
+
+    def stop(self, timeout: float = 10) -> int:
+        """Ends the server with SIGINT and returns its exit status, 0: anything else (a crash, a server that had to be
+        killed after timeout seconds) and a sanitizer report on stderr are an AssertionError. Register it with
+        addCleanup or addClassCleanup: there it fails the test or the class, and the cleanups after it still run."""
+        hung = False
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGINT)
             try:
-                self.proc.wait(timeout=10)
+                self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                hung = True
                 self.proc.kill()
                 self.proc.wait()
         self.proc.stdout.close()
-        self.proc.stderr.close()
+        err = self.err()
+        self.err_file.close()
+        report = SANITIZER_REPORT.search(err)
+        if self.proc.returncode != 0 or report:
+            text = err[report.start():][:8000] if report else err[-4000:]
+            raise AssertionError(f"the server ended with status {self.proc.returncode}"
+                                 f"{f' (killed: still running {timeout} s after SIGINT)' if hung else ''}: {text}")
         return self.proc.returncode
+
+    def log(self) -> str:
+        """Stops the server and returns its stderr."""
+        self.stop()
+        return self.err()
 
 
 def fake_binary(tmp: Path) -> Path:
@@ -133,13 +171,10 @@ class NativeServerProtocolTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.binary = fake_binary(Path(cls.tmp.name))
         cls.server = FakeServer(cls.binary)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.server.stop)
 
     def test_selftest(self):
         out = subprocess.run([str(self.binary), "--selftest"], capture_output=True, text=True)
@@ -471,11 +506,67 @@ class NativeServerProtocolTests(unittest.TestCase):
         srv = FakeServer(self.binary)
         resp, _ = srv.request("GET", "/health")
         self.assertEqual(resp.status, 200)
-        srv.proc.send_signal(signal.SIGINT)
-        srv.proc.wait(timeout=10)
-        err = srv.proc.stderr.read()
         self.assertEqual(srv.stop(), 0)
-        self.assertIn("shut down cleanly", err)
+        self.assertIn("shut down cleanly", srv.err())
+
+
+class FakeServerStopTests(unittest.TestCase):
+    """FakeServer.stop() itself, on a stand-in for the server: a shell script that does what the test says at SIGINT."""
+
+    def stand_in(self, at_sigint: str) -> FakeServer:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        script = Path(tmp.name) / "server"
+        script.write_text(f"#!/bin/sh\ntrap '{at_sigint}' INT\necho http://127.0.0.1:1\nwhile :; do sleep 0.05; done\n")
+        script.chmod(0o755)
+        # a shell cannot trap a signal it inherits as ignored, and a job started with & inherits SIGINT so
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        srv = FakeServer(script)
+        self.addCleanup(srv.proc.wait)
+        self.addCleanup(srv.proc.kill)   # runs before wait
+        return srv
+
+    def test_a_clean_end_passes(self):
+        srv = self.stand_in("echo bye >&2; exit 0")
+        self.assertEqual((srv.log(), srv.stop()), ("bye\n", 0))
+
+    def test_an_exit_status_a_crash_and_a_hang_fail(self):
+        for at_sigint, status in (("echo last words >&2; exit 23", "23"), ("echo last words >&2; kill -KILL $$", "-9"),
+                                  ("echo last words >&2", "-9 (killed: still running 1 s after SIGINT)")):
+            with self.subTest(at_sigint=at_sigint), self.assertRaises(AssertionError) as e:
+                self.stand_in(at_sigint).stop(timeout=1)
+            self.assertEqual(str(e.exception), f"the server ended with status {status}: last words\n")
+
+    def test_a_sanitizer_report_fails_whatever_the_status(self):
+        for line in ("==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1", "a.c:1:2: runtime error: signed integer overflow",
+                     "==1==ERROR: LeakSanitizer: detected memory leaks", "WARNING: ThreadSanitizer: data race (pid=1)"):
+            with self.subTest(line=line), self.assertRaisesRegex(AssertionError, "Sanitizer: |runtime error: "):
+                self.stand_in(f'echo "{line}" >&2; exit 0').stop()
+
+    def test_the_words_of_a_report_in_the_servers_own_log_pass(self):
+        line = "[redlite-server] request 1: unparsed tool call: "   # what follows is text of the client or the model
+        for text in ("a runtime error: x", "==1==ERROR: AddressSanitizer: heap"):
+            with self.subTest(text=text):
+                self.assertEqual(self.stand_in(f'echo "{line}{text}" >&2; exit 0').stop(), 0)
+
+    def test_a_class_whose_server_ends_badly_is_not_successful(self):
+        bad, good = self.stand_in("exit 23"), self.stand_in("exit 0")
+
+        class Case(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                cls.addClassCleanup(good.stop)
+                cls.addClassCleanup(bad.stop)   # runs first
+
+            def test_nothing(self):
+                pass
+
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromTestCase(Case).run(result)
+        self.assertEqual((result.testsRun, len(result.errors), result.wasSuccessful()), (1, 1, False))
+        self.assertIn("the server ended with status 23", result.errors[0][1])
+        self.assertEqual(good.proc.returncode, 0)   # stopped all the same
+
 
 KEY = "test-key-0123456789abcdef"   # a placeholder written to a temporary file, never a real key
 
@@ -487,16 +578,13 @@ class NativeServerApiKeyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.dir = Path(cls.tmp.name)
         cls.binary = fake_binary(cls.dir)
         cls.key_file = cls.dir / "key"
         cls.key_file.write_text(f"  {KEY} \r\nsecond line ignored\n")   # first line, blanks and CR trimmed
         cls.server = FakeServer(cls.binary, "--api-key-file", str(cls.key_file))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.server.stop)
 
     def raw(self, data: bytes, pieces: int = 1) -> tuple[int, bytes]:
         """Sends data (in `pieces` writes with pauses: a header split across reads) and returns (status, body)."""

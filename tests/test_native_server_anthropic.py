@@ -41,6 +41,7 @@ class AnthropicMessagesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         prebuilt = os.environ.get("REDLITE_SERVER_FAKE_BIN")   # the sanitizer build (scripts/sanitize_offline.sh)
         binary = Path(prebuilt) if prebuilt else Path(cls.tmp.name) / "redlite-server-fake"
         if not prebuilt:
@@ -53,14 +54,11 @@ class AnthropicMessagesTests(unittest.TestCase):
         key = Path(cls.tmp.name) / "key"
         key.write_text("sk-test-key\n")
         cls.srv = FakeServer(binary, "--tool-format", "json")
+        cls.addClassCleanup(cls.srv.stop)
         cls.qwen4 = FakeServer(binary, "--tool-format", "qwen4")
+        cls.addClassCleanup(cls.qwen4.stop)
         cls.keyed = FakeServer(binary, "--api-key-file", str(key))
-
-    @classmethod
-    def tearDownClass(cls):
-        for s in (cls.srv, cls.qwen4, cls.keyed):
-            s.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.keyed.stop)
 
     def msg(self, content, srv=None, path="/v1/messages", **extra):
         body = {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": content}], **extra}
@@ -319,9 +317,7 @@ class AnthropicMessagesTests(unittest.TestCase):
         gone.close()
         self.assertIn("Echo: hi", self.read(ahead))
         self.assertIn("Echo: next", self.read(self.send(srv, "/v1/chat/completions", "next", stream=False)))
-        srv.proc.send_signal(signal.SIGINT)
-        srv.proc.wait(timeout=10)
-        log = srv.proc.stderr.read()
+        log = srv.log()
         left = re.search(r"request (\d+): client closed the connection while queued", log)   # /health polls take numbers too
         self.assertIsNotNone(left, log)
         self.assertNotIn(f"request {left[1]}: prompt=", log)
