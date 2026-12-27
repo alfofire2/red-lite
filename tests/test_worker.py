@@ -1243,6 +1243,24 @@ say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)"""
         for value, expected in zip(got[2], (300, 600)):   # a quarter and a half of the time left
             self.assertAlmostEqual(value, expected, delta=1)
 
+    def test_the_worker_is_told_the_tool_limit(self):
+        got = []
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
+            got.append(cmd[-1])
+            return "", 0, "", 0
+
+        def told(n, own=""):
+            return (f"task\n\nA command that runs longer than {n} s{own} is killed and shows exit code 137: that is the "
+                    "time limit, not memory.")
+
+        with mock.patch.object(worker, "run_pi", run_pi):
+            for given in (None, 700, 0, float("inf")):   # the last two never kill
+                self.run_fake("", tool_timeout=given, timeout=1200)
+        own = " without a timeout of its own"
+        self.assertIn(got[0], (told(299, own), told(300, own)))
+        self.assertEqual(got[1:], [told(700), "task", "task"])
+
     def test_a_note_ends_the_prompt_of_every_attempt_and_the_review_gets_no_text(self):
         cmds = []
 
@@ -1257,13 +1275,18 @@ say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)"""
         with mock.patch.object(worker, "run_pi", run_pi):
             looped = True
             self.run_fake("", note="N {minutes} {x}", timeout=125, retries=1)
-            self.assertEqual([c[-1].endswith("task\n\nN 2 {x}") for c in cmds], [True, True])
+            for c in cmds:   # the task, the tool limit, the note
+                self.assertIn("task\n\nA command that runs longer than ", c[-1])
+                self.assertTrue(c[-1].endswith("that is the time limit, not memory.\n\nN 2 {x}"), c[-1])
+            self.assertEqual(len(cmds), 2)
             looped, cmds[:] = False, []
             self.run_fake("", call=worker.delegate_reviewed, note="NOTE", append_system="SYSTEM")
         first, review, fix = cmds
         self.assertTrue(review[-1].startswith("You are reviewing"))
         self.assertFalse([a for a in review if "NOTE" in a or "SYSTEM" in a])
         self.assertNotIn("--append-system-prompt", review)
+        for cmd in cmds:   # the review and the fix are told the tool limit too
+            self.assertIn("exit code 137", cmd[-1])
         for cmd in (first, fix):
             self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "SYSTEM")
             self.assertTrue(cmd[-1].endswith("\n\nNOTE"), cmd[-1])
@@ -1344,7 +1367,8 @@ else:
                 self.assertEqual(r["reviews"][0]["changed"], [" M keep.py"])
                 self.assertIn(f"{verdict}\n(the reviewer changed 1 file(s) itself)\n M keep.py\n", worker.format_report(r))
                 logs = [Path(p).read_text() for p in r["logs"]]
-                self.assertEqual(sorted(json.loads(t.split("\n")[0])["text"][:8].strip() for t in logs), sorted(prompts))
+                heads = [json.loads(t.split("\n")[0])["text"].split("\n")[0][:8].strip() for t in logs]   # first line
+                self.assertEqual(sorted(heads), sorted(prompts))
                 self.assertIn(f'"text": "{final}"', logs[-1])   # the file a capped report names
 
     def test_the_reviewers_files_are_capped_as_the_main_list_is(self):

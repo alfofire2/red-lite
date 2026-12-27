@@ -46,6 +46,8 @@ COUNTERS = ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars"
             "pi_input_tokens", "pi_cached_tokens")
 RETRY_NOTE = ("A previous attempt at this task in this directory was stopped ({why}). Files may already be partly "
               "changed: look at the current state first, then finish the task.\n\nThe task:\n")
+KILL_NOTE = ("A command that runs longer than {n} s{own} is killed and shows exit code 137: that is the time limit, "
+             "not memory.")
 
 
 def repeats(text: str, words: int = LOOP_WORDS) -> int:
@@ -662,6 +664,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     and a call that asks for more gets up to half of it; a number is used as it is.
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here.
+    When a tool limit is on, the prompt of every attempt says what it is and that exit code 137 is that limit.
     `note` ends the prompt of every attempt, after an empty line, with `{minutes}` replaced by the whole minutes the
     attempt has left (at least 1)."""
     if not os.path.isdir(cwd):   # before a server is started for it
@@ -705,10 +708,14 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         left = max(1.0, timeout - (time.monotonic() - t0))
         with tempfile.TemporaryDirectory() as agent_dir:
             write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
-            # replace, not format: the text can hold other braces
-            sent = prompt + "\n\n" + note.replace("{minutes}", str(max(1, int(left // 60)))) if note else prompt
-            cmd = pi_command(model_id, sent, thinking, sess, append_system, context_files, exclude_tools)
             limit, own = (min(TOOL_TIMEOUT, left / 4), left / 2) if tool_timeout is None else (tool_timeout, 0)
+            sent = prompt
+            if 0 < limit < float("inf"):   # in the user prompt: the system prompt must not change with the time left
+                sent += "\n\n" + KILL_NOTE.format(n=int(limit),
+                                                   own=" without a timeout of its own" if tool_timeout is None else "")
+            if note:   # replace, not format: the text can hold other braces
+                sent += "\n\n" + note.replace("{minutes}", str(max(1, int(left // 60))))
+            cmd = pi_command(model_id, sent, thinking, sess, append_system, context_files, exclude_tools)
             writes, since = [], time.monotonic() - t0
             text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own,
                                               writes=writes)

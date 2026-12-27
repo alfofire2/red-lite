@@ -414,6 +414,8 @@ it. With `--tool-timeout S` the limit is S seconds for every call, and 0 is no l
 takes the limit from the time it has left: a quarter of it, at most 600 s; a call that carries a `timeout` of its own
 gets the longer of the two, at most half of the time left. If the call has not ended 30 s after the kill, the run
 stops with exit 126. Known limit: the kill takes every process below pi, not only the timed-out call's.
+When there is a limit, the worker is told (dev89): the user prompt of every attempt, the review's and the fix's too,
+says what it is and that a command killed by it shows exit code 137.
 
 **A stop that pi does not obey (dev88).** Every stop (time limit, hung tool call, loop guard, a signal to `delegate`)
 is a SIGTERM to pi; when pi is still there 5 s later, the processes below it and pi itself are killed. pi 1.3.0 cannot
