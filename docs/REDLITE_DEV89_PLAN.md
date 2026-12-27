@@ -123,11 +123,11 @@ the I and L pages; their sizes are given here only.
 | K9 | Times and draft counts in the core's log line | S | no | nothing | open |
 | K10 | A side request does not cost a long conversation its state | M | state and unload checks, about 20 minutes (estimate) | C3 of dev88; its own measurement first | open |
 | K11 | A slow reader does not hold the worker, Ctrl-C does not wait for one | M | no | K6 | open |
-| W1 | The evaluation keeps the names of the failed cases and the work | S | no | nothing | merged, pull request PR_OF_TRACK_W |
-| W2 | The tool limit follows the time that is left | S | no | nothing | merged, pull request PR_OF_TRACK_W |
-| W3 | A stopped run's report says when a file last changed | S | no | W2 | merged, pull request PR_OF_TRACK_W |
-| W4 | A switch that passes a trial text to the worker | S | no | nothing | merged, pull request PR_OF_TRACK_W |
-| W5 | The worker is told what exit code 137 means | S | no | W2, W4 | merged, pull request PR_OF_TRACK_W |
+| W1 | The evaluation keeps the names of the failed cases and the work | S | no | nothing | merged, pull request 132 |
+| W2 | The tool limit follows the time that is left | S | no | nothing | merged, pull request 132 |
+| W3 | A stopped run's report says when a file last changed | S | no | W2 | merged, pull request 132 |
+| W4 | A switch that passes a trial text to the worker | S | no | nothing | merged, pull request 132 |
+| W5 | The worker is told what exit code 137 means | S | no | W2, W4 | merged, pull request 132 |
 | W6 | Trial: test scripts in files, not sent again inline | S | config_parser, ten runs, about 2 hours | W1, W4, W5 | open |
 | W7 | Trial: a time budget in the prompt | S | c_port and worker_pool, twenty task runs, at most 7 hours | W1, W4, W6's decision | open |
 | W8 | A small test of the reviewer on known defects | M | 15 reviews, about 75 minutes (estimate) | nothing; W1 makes later trees free | open |
