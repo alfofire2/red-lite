@@ -820,14 +820,16 @@ def run_task(task: dict, args, run: int = 0) -> dict:
             (work / "check_task.py").write_text(task["check"])
             # no bytecode cache: a fix of the same length written within a second of a test run kept the stale .pyc
             try:
+                # the check runs what the model under test wrote: it gets no planner's token, and what it prints is redacted
+                env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"}
                 r = subprocess.run([sys.executable, "check_task.py"], cwd=work, capture_output=True, text=True, timeout=120,
-                                   env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                                   env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
                 found = SCORE.findall(r.stdout)   # dev86: the xhard checks print "SCORE passed/total" for partial credit
                 if found:
                     score = [int(found[-1][0]), int(found[-1][1])]
-                    failed = [[name, redact(why)[:200]] for name, why in FAIL.findall(r.stdout)]
+                    failed = [[name[:80], why[:200]] for name, why in FAIL.findall(redact(r.stdout))]
                 if r.returncode != 0:
-                    problems.append("check: " + ((r.stderr.strip().splitlines() or ["failed"])[-1][:200]
+                    problems.append("check: " + ((redact(r.stderr).strip().splitlines() or ["failed"])[-1][:200]
                                                  if not found else f"score {score[0]}/{score[1]}"))
             except subprocess.TimeoutExpired:
                 problems.append("check: timed out")

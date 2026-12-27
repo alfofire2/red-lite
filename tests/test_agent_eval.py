@@ -137,6 +137,27 @@ class FailedCasesTests(unittest.TestCase):
         r, _ = self.run_suite()
         self.assertEqual((r["pass"], "failed_cases" in r, "failed_count" in r, "tree" in r), (True, False, False, False))
 
+    def test_the_token_is_in_no_name_reason_or_problem_of_a_check(self):
+        self.suite("print('FAIL test-token-123: says test-token-123')\n"
+                   "print('FAIL ' + 'n' * 75 + 'test-token-123: ' + 'r' * 195 + 'test-token-123')\n"
+                   "print('SCORE 0/5'); raise SystemExit(1)\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}):
+            r, _ = self.run_suite()
+            self.assertEqual(r["failed_cases"], [["[redacted]", "says [redacted]"],
+                                                 ["n" * 75 + "[reda", "r" * 195 + "[reda"]])
+            self.assertEqual(r["failed_count"], 5)   # a check names at most 15: the count is not the list's length
+            self.suite("raise SystemExit('e' * 195 + 'test-token-123')\n")
+            r, _ = self.run_suite()
+            self.assertEqual(r["problems"], ["check: " + "e" * 195 + "[reda"])
+
+    def test_the_check_is_started_without_the_planners_token(self):
+        self.suite("import os\n"
+                   "print('FAIL env: %s %s' % (os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', 'none'), "
+                   "os.environ.get('REDLITE_TEST_MARK', 'gone')))\nprint('SCORE 0/1')\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "test-token-123", "REDLITE_TEST_MARK": "kept"}):
+            r, _ = self.run_suite()
+        self.assertEqual(r["failed_cases"], [["env", "none kept"]])
+
     def test_keep_keeps_the_work_of_the_task(self):
         def work_does(work):
             (work / "made.py").write_text("y = 1\n")
