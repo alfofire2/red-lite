@@ -42,11 +42,13 @@ class XhardReportTests(unittest.TestCase):
         return out.getvalue(), err.getvalue()
 
     def test_full_scores_at_the_time_limit_have_a_column(self):
-        task = lambda i, problems: {"id": i, "pass": not problems, "problems": problems, "wall_s": 1, "score": [3, 3]}
+        task = lambda i, problems, got=3: {"id": i, "pass": not problems, "problems": problems, "wall_s": 1,
+                                           "score": [got, 3]}
         output, _ = self.report(self.write("xhard_n_high_delegate_r1", [
-            task("a", ["timed out"]), task("b", ["timed out", "x.py was modified"]), task("c", [])]))
+            task("a", ["timed out"]), task("b", ["timed out", "x.py was modified"]), task("c", []),
+            task("d", ["timed out"], got=2)]))
         self.assertIn("| passed per run | full score, over time | hidden tests |", output)
-        self.assertIn("| n | high | delegate | 1/3 | 1 | 100.0 % |", output)
+        self.assertIn("| n | high | delegate | 1/4 | 1 | 91.7 % |", output)
 
     def test_the_failed_cases_of_two_runs_have_a_table(self):
         def task(names):
@@ -61,6 +63,18 @@ class XhardReportTests(unittest.TestCase):
         many = [f"c{i:02d}" for i in range(41)]
         output, _ = self.report(first, self.write("xhard_n_high_delegate_r2", [task(["one", "two", *many])]))
         self.assertIn("| a | c37 | 1/2 |\n... and 3 more", output)
+
+    def test_the_failed_cases_table_counts_per_column(self):
+        def task(i, names=()):   # a task that passed has no `failed_cases`
+            failed = {"failed_cases": [[n, "why"] for n in names], "failed_count": len(names)} if names else {}
+            return {**record(i, not names, 1, 0, 0, 0, 0, 0.0, False, []), "score": [1, 2], **failed}
+
+        output, _ = self.report(self.write("xhard_a_high_claude_r1", [task("a", ["one"])]),
+                                self.write("xhard_b_high_claude_r1", [task("a", ["one", "two"]), task("b", ["bb"])]),
+                                self.write("xhard_b_high_claude_r2", [task("a")]))
+        self.assertIn("| task | case | a high claude | b high claude |\n|---|---|---|---|\n"
+                      "| a | one | 1/1 | 1/2 |\n| a | two | 0/1 | 1/2 |\n| b | bb | - | 1/1 |\n", output)
+        self.assertLess(output.index("| task | case |"), output.index("input K"))   # the planner table comes after it
 
     def test_planner_columns(self):
         output, _ = self.report(self.write("xhard_e4-abc_high_claude_r1", RECORDS))

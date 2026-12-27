@@ -6,8 +6,9 @@
 Files are named xhard_NAME_EFFORT_DRIVER_rRUN.json; runs of one (NAME, EFFORT, DRIVER) share a row. Prints a
 summary table (tasks passed and hidden-test score per run, wall time, tokens written, GPU energy, stops) and a
 per-task table of scores, both as Markdown. dev89: the summary counts the tasks that ran into the time limit with a
-full score, and when two runs name their failed hidden cases a table says how often each one failed. dev88: when a record has a planner's usage (--driver claude) one more table
-gives it; a file with a FILE.limit beside it (a usage limit stopped that run) is left out.
+full score, and when two runs name their failed hidden cases a table says how often each one failed. dev88: when a
+record has a planner's usage (--driver claude) one more table gives it; a file with a FILE.limit beside it (a usage
+limit stopped that run) is left out.
 """
 import json
 import sys
