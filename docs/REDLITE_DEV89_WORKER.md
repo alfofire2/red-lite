@@ -6,11 +6,12 @@ Track W of [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (plan page:
 ## Scope boundary
 
 - Implemented: W1 (the agent evaluation records the failed hidden cases and keeps the work; `xhard_report.py` shows
-  them), W2 (the tool limit of `redlite delegate` follows the time that is left).
+  them), W2 (the tool limit of `redlite delegate` follows the time that is left), W3 (the report of a run stopped by
+  the time limit says when a file last changed).
 - Tested without a model: W1, with made-up suites and a fake driver (`tests/test_agent_eval.py`) and made-up result
-  files (`tests/test_xhard_report.py`); W2, with fake `pi` scripts (`tests/test_worker.py`).
-- Not run: no model, server, `pi` or `claude`. No agent run has written W1's new fields yet, and none has run with
-  W2's limit.
+  files (`tests/test_xhard_report.py`); W2 and W3, with fake `pi` scripts (`tests/test_worker.py`).
+- Not run: no model, server, `pi` or `claude`. No agent run has written W1's new fields yet, none has run with
+  W2's limit, and no real run has printed W3's line.
 
 ## W1. Failed cases and the kept work
 
@@ -77,6 +78,29 @@ limit is 300 s where it was 600 s. The evaluation page has to say so beside the 
 Checked on the Apple M4 Max 48 GiB on 2026-12-27 with fake `pi` scripts: `tests/test_worker.py`, 80 tests, passed.
 Before the change the run with a hung command and `timeout=8` ended with exit 124 and no kill.
 
+## W3. A stopped run's report says when a file last changed
+
+A run stopped at the time limit has no closing report, so its reader could not tell a finished job still being tested
+from half a job. Now its report has one more line at the end of "Files changed":
+
+- `The last write or edit was PATH, 181 s into a run of 1200 s: none in the last 1019 s (changes made by shell
+  commands are not seen).`
+- or `The worker's write and edit tools changed no file (changes made by shell commands are not seen).`
+
+The record (`--json`) has `last_write`: `{"path", "at_s", "run_s"}`, both counted from the start of the `delegate`
+call over all its attempts, or null. It is there for every run; only the line is limited to the time limit. A `write`
+or `edit` counts when its call ends without an error, whatever the file is (a scratch file too). `worker.run_pi` has
+one more parameter, `writes`.
+
+With `--review N`, `delegate_reviewed` takes `last_write` from the last fix, like `stopped`: the path and both times
+are then that fix's own call. A fix that reaches the time limit without a `write` or `edit` prints "changed no file"
+although the task's first run may have changed some, which the list above the line shows.
+
+Checked on the Apple M4 Max 48 GiB on 2026-12-27 with fake `pi` scripts: `tests/test_worker.py`, 81 tests, passed.
+Once, with a stand-in for `run_pi` and not in the suite: a write of a first attempt stopped as a loop stayed in the
+report of a second one stopped by the limit, and `delegate_reviewed` took the fix's `last_write`. The names `write`
+and `edit` and their argument `path` were read in the source of the installed pi 1.3.0; pi was not run.
+
 ## Entries for shared files
 
 `CHANGELOG.md`:
@@ -87,5 +111,7 @@ Before the change the run with a hung command and `timeout=8` ended with exit 12
 - `redlite delegate` without `--tool-timeout` now kills a hung command after a quarter of the time the run has left,
   at most 600 s (135 s with `--timeout 540`, where it was never reached); a command that asks for more time itself
   gets up to half of it. `--tool-timeout S` works as before.
+- The report of a `redlite delegate` run stopped by the time limit says which file the worker's `write` or `edit` tool
+  changed last and when (or that they changed none); `--json` has `last_write`.
 
 `CLAUDE.md`, `docs/ROADMAP.md`, `docs/WHAT_DID_NOT_WORK.md`: nothing.
