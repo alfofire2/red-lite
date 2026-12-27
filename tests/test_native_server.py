@@ -516,7 +516,7 @@ class FakeServerStopTests(unittest.TestCase):
 
     def stand_in(self, at_sigint: str) -> FakeServer:
         """at_sigint: Python statements on one line; say(text) writes a line to stderr. Not a shell with a trap: bash
-        3.2, which is /bin/sh on macOS, now and then does not run the trap when the signal reaches it alone (2 of 700
+        3.2, which is /bin/sh on macOS, now and then does not run the trap when the signal reaches it alone (2 of 1100
         on a hosted macOS runner), and cannot trap a signal it inherits as ignored, as a job started with & does."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

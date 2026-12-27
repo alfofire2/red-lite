@@ -241,6 +241,10 @@ used more experts than half the cache holds, and it is refused now as well.
   fix failing on a 5596-token prompt with `invalid batched top-k pair layout` (every expert resident, and the
   4096 MiB cache); two xhard tasks through `redlite delegate` and the native server, whose runs both ended
   normally: one solution passed its hidden check (16/16), the other did not (20/30).
+  The first hosted macOS job of that pull request then failed in one of the five new tests of the test helper,
+  very likely because its stand-in for the server, a shell script, missed its SIGINT (trap 6 of the entry in
+  [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md), with the counts measured on a hosted runner). The stand-in was
+  rewritten as a Python script; no code of the servers or of the launcher changed.
 - **Not run:** a browser against a server without a key (the rule for `Origin` was tested with hand-made requests); a
   restart of the login service under a running request (the service has never been installed on a Mac); the real
   llama-server with a list or a socket path as host; a real release, the real `gh` or `origin`; a Mac with 24 GiB;
