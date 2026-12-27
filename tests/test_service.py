@@ -531,6 +531,8 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("something else answers", err)
         self.assertIn("launchctl state: not loaded", err)
+        self.assertIn("stop the other server, then redlite service restart", err)
+        self.assertNotIn("redlite service logs", err)   # launchd is not starting the job: the log need not say why
         self.calls()
         rc, out, _ = self.run_cli("restart", "--dry-run")
         self.assertEqual((rc, self.calls()), (0, []))
