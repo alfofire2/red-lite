@@ -35,7 +35,8 @@ see `docs/RESEARCH_2026_10.md`). dev43 adapts that idea.
   checkpoint and at last the new one. A write that is killed leaves `NAME.rlst.PID.tmp`: the trim removes such a file
   when no process has that pid, with or without a limit. The trim now also runs once when `redlite-server`,
   `redlite-qwen4-server` or `redlite-generate` opens the directory. Test: `redlite-statecache-offline-test`
-  (`scripts/build_statecache_test.sh`).
+  (`scripts/build_statecache_test.sh`); with a model, `scripts/dev/server_check.py --state-restart` plants such a file
+  for `redlite-server` and for `redlite-generate`.
 - **No checksum.** The data of a Qwen3 checkpoint has no checksum, so a file damaged in place with the right length is
   loaded (a Qwen4 checkpoint has one over its state).
 - **Where it is used:**

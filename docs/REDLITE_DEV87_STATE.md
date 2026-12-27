@@ -99,10 +99,13 @@ the restored state would not be the cold one; that needs a float16 cache first (
 - `qwen4_metal_check.sh MODEL` at `REDLITE_QWEN4_CACHE_MIB=18432`: every line OK (decode, four prefill sizes, greedy chat, MTP verify at depth 1 and 2, `--mtp` and `--mtp-depth 2` text).
 - `make test` (206 pass). The Qwen3 server's `--state-dir` path now runs on the shared store code: `server_check.py --state-restart` on the IQ2_XXS file, `SERVER STATE CHECK: YES` (4096 of 4212 tokens restored, identical answer).
 
-The dev88 changes, on the same Mac (macOS 27.3.1, 2026-12-27): `--state --mtp` again `QWEN4 STATE CHECK: YES`. By
-hand, on a folder the server from before the change had filled at `--batch 512`: that server at `--batch 1024` read a
-2,817-token prompt cold twice and stored nothing; the new one at `--batch 1024` replaced the file at the first request
-(2,560 tokens) and restored it at the second. `redlite-statecache-offline-test` checks the rules without a model.
+The dev88 changes, on the same Mac (macOS 27.3.1, 2026-12-27): `--state --mtp` again `QWEN4 STATE CHECK: YES`. The
+check now also gives B's end checkpoint another build tag and plants a killed write's file before the second server
+starts: the first is replaced when B is asked again, the second is gone when the server listens. The server from
+before the change fails those two lines only. By hand, on a folder the server from before the change had filled at
+`--batch 512`: that server at `--batch 1024` read a 2,817-token prompt cold twice and stored nothing; the new one at
+`--batch 1024` replaced the file at the first request (2,560 tokens) and restored it at the second.
+`redlite-statecache-offline-test` checks the rules without a model.
 
 ## Privacy of the directory
 

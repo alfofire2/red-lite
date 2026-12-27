@@ -185,10 +185,10 @@ in `redlite-statecache-offline-test`, without a model:
 
 | | What was wrong | What happens now | Test |
 | --- | --- | --- | --- |
-| Q1, important | After an upgrade, or a change of `--mtp` or `--batch`, an old checkpoint of `redlite-qwen4-server` was neither restored nor replaced: its prompt was read cold every time until the size limit evicted the file | A file counts as stored only when its header, length and ids fit; anything else under that name is replaced | `replaced_test` |
+| Q1, important | After an upgrade, or a change of `--mtp` or `--batch`, an old checkpoint of `redlite-qwen4-server` was neither restored nor replaced: its prompt was read cold every time until the size limit evicted the file | A file counts as stored only when its header, length and ids fit; anything else under that name is replaced | `replaced_test`; with a model `scripts/dev/qwen4_server_check.py --state` |
 | Q2 | `redlite-server` and `redlite-generate`: a checkpoint larger than `--state-max-mib` removed every other checkpoint and then itself | It is not written and removes nothing; one line on stderr per process. The Qwen4 server uses the same guard in place of its own | `limit_test` |
 | Q3 | Qwen3 checkpoints have no checksum | Not fixed: see *Left as it is* | |
-| Q4 | A checkpoint write that was killed left a `.tmp` file for good | The trim removes it when no process has its pid; it also runs when a folder is opened | `leftover_test` |
+| Q4 | A checkpoint write that was killed left a `.tmp` file for good | The trim removes it when no process has its pid; it also runs when a folder is opened | `leftover_test`; with a model `qwen4_server_check.py --state` and `server_check.py --state-restart` |
 
 What that round ran and found sound: the Anthropic event stream on twelve kinds of ending, and a storm of SIGTERMs
 with requests running, queued, half sent and counting, on ASan and ThreadSanitizer builds of the echo server: every
@@ -239,8 +239,10 @@ used more experts than half the cache holds, and it is refused now as well.
   M4 Max 48 GiB (macOS 27.3.1), `scripts/dev/local_ci.sh` and, with models, the Qwen4 state, idle unload and reserve
   checks with one draft on ISTA IQ3_S, the check of a replaced part 2 on UD-Q4_K_XL (the server from before the fix
   answers 200 there and fails it), a stale file replaced and then restored on ISTA IQ3_S, and
-  `scripts/dev/server_check.py --state-restart` on Qwen3-Next IQ2_XXS passed. Q2 and Q4 were not provoked with a
-  model.
+  `scripts/dev/server_check.py --state-restart` on Qwen3-Next IQ2_XXS passed. The Qwen4 state check now plants a stale
+  checkpoint and a killed write's file, `--state-restart` such a file for `redlite-server` and one for
+  `redlite-generate`; on the programs from before the fixes both checks fail on those lines and on nothing else. Q2
+  was not provoked with a model.
 - **Validated on a real model, of the first round:** only the server core's fixes, once, by the Qwen4 server check on
   ISTA IQ3_S with MTP depth 2 on the Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-26). `redlite-server` (Qwen3-Next)
   shares the core and was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the
