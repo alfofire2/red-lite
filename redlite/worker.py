@@ -34,6 +34,7 @@ LOOP_CHARS = 2000
 # Khmer, Chinese and Japanese with their punctuation), where a word would be a whole sentence.
 NO_SPACES = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3001-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff9f\U00020000-\U0003ffff"
 UNIT = re.compile(rf"[{NO_SPACES}]|[^\s{NO_SPACES}]+")
+TOOL_TIMEOUT = 600.0   # seconds: the most the tool limit that `delegate` takes from the time left can be
 STOP_WAIT = 5.0        # seconds pi gets to obey a SIGTERM before SIGKILL, and its output to end once it has exited
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
@@ -471,12 +472,14 @@ def kill_descendants(pid: int) -> int:
 
 
 def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard: bool = True,
-           progress=None, tool_timeout: float = 600, grace: float | None = None) -> tuple[str, int, str, int]:
+           progress=None, tool_timeout: float = 600, grace: float | None = None,
+           own_limit: float = 0) -> tuple[str, int, str, int]:
     """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason, tool timeouts): reason
     is "" or "timeout" or "loop" (the reasoning ended in LOOP_REPEATS copies of one passage: the run is stopped, pi's work so
     far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
-    processes below pi killed, so that the call returns an error the model can react to; when it still does not end
-    within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
+    processes below pi killed, so that the call returns an error the model can react to. A call that asks for a longer
+    `timeout` in its arguments gets it, up to `own_limit` seconds (0: what it asks is not looked at). When a killed
+    call still does not end within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
     pi cannot obey the first while a file it reads never opens (a FIFO)."""
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
@@ -499,7 +502,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
             pass
 
     import threading
-    running: dict[str, list] = {}     # toolCallId -> [started, killed at or None]
+    running: dict[str, list] = {}     # toolCallId -> [started, killed at or None, limit in seconds]
     lock = threading.Lock()
     done = threading.Event()
     failed: list[BaseException] = []
@@ -510,15 +513,15 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
         while not done.wait(min(1.0, tool_timeout / 4)):
             now = time.monotonic()
             with lock:
-                for call, (started, killed) in list(running.items()):
-                    if killed is None and now - started >= tool_timeout:
+                for call, (started, killed, limit) in list(running.items()):
+                    if killed is None and now - started >= limit:
                         # ponytail: kills every process below pi, so a parallel tool call would go too; pi runs one
                         # bash at a time in practice. Upgrade: match the command line of the call's `args`.
                         n = kill_descendants(proc.pid)
                         running[call][1] = now
                         tool_timeouts += 1
                         if progress:
-                            progress(f"{now - t0:6.0f} s  tool call still running after {tool_timeout:.0f} s: "
+                            progress(f"{now - t0:6.0f} s  tool call still running after {limit:.0f} s: "
                                      f"killed {n} process(es)")
                     elif killed is not None and now - killed >= grace and not reason:
                         stop("tool call hung")
@@ -540,8 +543,11 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
                     continue
                 kind = e.get("type")
                 if kind == "tool_execution_start":
+                    args = e.get("args")   # pi sends them before it validates them: anything can be there
+                    asked = args.get("timeout") if isinstance(args, dict) else None
+                    limit = max(tool_timeout, min(asked, own_limit)) if type(asked) in (int, float) else tool_timeout
                     with lock:
-                        running[str(e.get("toolCallId"))] = [time.monotonic(), None]
+                        running[str(e.get("toolCallId"))] = [time.monotonic(), None, limit]
                 elif kind == "tool_execution_end":
                     with lock:
                         running.pop(str(e.get("toolCallId")), None)
@@ -638,12 +644,14 @@ def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1"
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
              timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
-             progress=None, exclude_tools: str | None = None, tool_timeout: float = 600, retries: int = 0,
+             progress=None, exclude_tools: str | None = None, tool_timeout: float | None = None, retries: int = 0,
              log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None,
              native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard,
     by a hung tool call or by an answer cut at the output limit is started again up to `retries` times within the
     same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
+    With `tool_timeout` None the limit of a tool call is a quarter of the time the run has left, at most TOOL_TIMEOUT,
+    and a call that asks for more gets up to half of it; a number is used as it is.
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
     if not os.path.isdir(cwd):   # before a server is started for it
@@ -687,7 +695,8 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         with tempfile.TemporaryDirectory() as agent_dir:
             write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
             cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
-            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, tool_timeout)
+            limit, own = (min(TOOL_TIMEOUT, left / 4), left / 2) if tool_timeout is None else (tool_timeout, 0)
+            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own)
         logs.append(save_log(text, log_dir))
         report = read_pi_events(text)
         tool_timeouts += killed

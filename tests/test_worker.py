@@ -372,7 +372,7 @@ class WorkerTests(unittest.TestCase):
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
         self.assertEqual((args.task, args.thinking, args.port, args.session), (["fix", "the", "bug"], "high", 8080, "s"))
-        self.assertEqual(args.tool_timeout, 600)
+        self.assertIsNone(args.tool_timeout)   # no option: delegate takes it from the time left
         self.assertEqual(build_parser().parse_args(["delegate", "--tool-timeout", "0", "x"]).tool_timeout, 0)
 
     def run_fake_pi(self, ends_after_kill: bool):
@@ -1173,6 +1173,53 @@ while True:
                               + self.STUBBORN, tool_timeout=0.5)
         self.assertEqual((r["exit"], r["stopped"], r["tool_timeouts"]), (126, "tool call hung", 1))
         self.assertEqual(self.left, [])
+
+    def test_the_tool_limit_follows_the_time_left(self):
+        r = self.run_fake("""say(type="tool_execution_start", toolCallId="1", toolName="bash", args={"command": "sleep 1000"})
+child = subprocess.Popen(["sleep", "1000"], start_new_session=True)
+note(child.pid)
+child.wait()
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)
+answer("it hung, moved on")""", timeout=8)
+        self.assertEqual(r["exit"], 0)
+        self.assertEqual((r["tool_timeouts"], r["final"]), (1, "it hung, moved on"))
+
+    def test_a_call_with_its_own_timeout_gets_more(self):
+        # `true` is no number: the limit of 0.5 s prints as 0, a `true` counted as 1 s would print as 1
+        for base, asked, printed, least in ((1, "60", "3", 2.5), (0.5, "true", "0", 0.0)):
+            with self.subTest(asked=asked):
+                body = f"""
+say(type="tool_execution_start", toolCallId="1", toolName="bash", args=json.loads('{{"command": "x", "timeout": {asked}}}'))
+child = subprocess.Popen(["sleep", "703"], start_new_session=True)
+note(child.pid)
+child.wait()
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)"""
+                fake = self.bin / "pi.py"
+                fake.write_text(self.HEAD + body)
+                lines = []
+                self.addCleanup(self.kill_all)
+                t0 = time.monotonic()
+                _, rc, _, killed = worker.run_pi([sys.executable, str(fake)], self.work, str(self.work), timeout=60,
+                                                 progress=lines.append, tool_timeout=base, own_limit=3)
+                elapsed = time.monotonic() - t0
+                self.assertEqual((rc, killed), (0, 1))
+                self.assertIn(f"still running after {printed} s:", "\n".join(lines))
+                self.assertGreater(elapsed, least)
+                self.assertLess(elapsed, 30)
+
+    def test_an_explicit_tool_limit_is_used_as_given(self):
+        got = []
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0):
+            got.append((tool_timeout, own_limit))
+            return "", 0, "", 0
+
+        with mock.patch.object(worker, "run_pi", run_pi):
+            for given in (700, 0, None):
+                self.run_fake("", tool_timeout=given, timeout=1200)
+        self.assertEqual(got[:2], [(700, 0), (0, 0)])
+        for value, expected in zip(got[2], (300, 600)):   # a quarter and a half of the time left
+            self.assertAlmostEqual(value, expected, delta=1)
 
     def test_a_pi_that_ignores_sigterm_is_killed_after_a_loop(self):
         r = self.run_fake("""signal.signal(signal.SIGTERM, signal.SIG_IGN)

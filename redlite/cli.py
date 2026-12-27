@@ -1456,9 +1456,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=3600,
                    help="seconds before the run is stopped, retries included; with --review each conversation (task, "
                         "review, fix) has this limit of its own (default 3600)")
-    s.add_argument("--tool-timeout", type=float, default=600, metavar="SECONDS",
+    s.add_argument("--tool-timeout", type=float, default=None, metavar="SECONDS",
                    help="kill a command the model started that is still running after this long, so the model can "
-                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
+                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default: a quarter of "
+                        "the time the run has left, at most 600; a command that asks for more time itself gets up to "
+                        "half of it)")
     s.add_argument("--retries", type=int, default=1, metavar="N",
                    help="start the task again up to N times when the run was stopped by the loop guard, a hung "
                         "tool call or an answer cut at the output limit, within the same --timeout (default 1; 0 "
