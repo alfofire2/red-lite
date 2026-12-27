@@ -135,10 +135,11 @@ class GpuJobTests(unittest.TestCase):
         self.assertFalse(self.lock.exists())
 
     def test_a_lock_path_that_ends_in_a_slash(self):
-        slash = ("env", f"REDLITE_GPU_LOCK={self.lock}/")
-        self.assertEqual(self.job("exit 0", prefix=slash).wait(LONG), 0)
-        self.assertFalse(self.lock.exists(), "the log went into the lock directory")
-        self.assertEqual(len(self.log_lines("release ")), 1, self.text(self.log))
+        for n, end in enumerate(("/", "//"), 1):
+            slash = ("env", f"REDLITE_GPU_LOCK={self.lock}{end}")
+            self.assertEqual(self.job("exit 0", prefix=slash).wait(LONG), 0)
+            self.assertFalse(self.lock.exists(), "the log or the queue went into the lock directory")
+            self.assertEqual(len(self.log_lines("release ")), n, self.text(self.log))
 
     def test_waits_for_the_job_of_a_killed_wrapper(self):
         first = self.job('mkdir "$MARKER"; sleep 3; echo FIRST >> "$RESULTS"; rmdir "$MARKER"')
@@ -336,6 +337,113 @@ class GpuJobTests(unittest.TestCase):
 
     def test_storm(self):
         self.storm((6, 5, 5), 4)
+
+    def queued(self, script):
+        """Wait until the script stands in the queue and the clock's second has changed (its file is SECONDS.PID)."""
+        found = []
+        self.until(lambda: found or found.extend((self.dir / "gpu.lock.queue").glob(f"*.{script.pid}")) or found,
+                   f"the queue file of {script.pid}")
+        self.until(lambda: time.time() >= int(found[0].name.split(".")[0]) + 1, "the next second")
+        return found[0]
+
+    def test_waiters_run_in_the_order_they_came_and_who_asks_again_goes_to_the_back(self):
+        # one shell asks three times in a row: without the queue it has the lock back before a waiter looks again
+        ask = '"$S" bash -c \'echo $$ >> "$JOBPIDS"; {}echo {} >> "$RESULTS"\''
+        env = dict(os.environ, REDLITE_GPU_LOCK=str(self.lock), REDLITE_GPU_POLL=self.poll, REDLITE_GPU_BATT_LOW="0",
+                   MARKER=str(self.marker), RESULTS=str(self.results), JOBPIDS=str(self.groups), S=str(SCRIPT))
+        again = subprocess.Popen(
+            ["bash", "-c", "; ".join([ask.format('until [ -e "$MARKER" ]; do sleep 0.02; done; ', "again1"),
+                                      ask.format("", "again2"), ask.format("", "again3")])],
+            env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        self.procs.append(again)
+        self.until(lambda: self.log_lines("take "), "the first job")
+        first = self.job('echo first >> "$RESULTS"')
+        ticket = self.queued(first)
+        os.utime(ticket, (time.time() - 600,) * 2)      # a waiting script keeps its file fresh: real jobs wait hours
+        self.until(lambda: time.time() - ticket.stat().st_mtime < 300, "the refresh of a waiting script's file")
+        second = self.job('echo second >> "$RESULTS"')
+        self.queued(second)
+        self.marker.touch()
+        self.assertEqual([p.wait(LONG) for p in (again, first, second)], [0, 0, 0])
+        self.assertEqual(self.text(self.results).split(), ["again1", "first", "second", "again2", "again3"],
+                         self.text(self.log))
+        self.assertEqual(list((self.dir / "gpu.lock.queue").iterdir()), [])
+
+    def test_a_waiter_that_is_gone_or_stopped_does_not_hold_the_queue(self):
+        self.job('until [ -e "$MARKER" ]; do sleep 0.02; done')
+        self.until(lambda: self.log_lines("take "), "the holder")
+        gone = self.job('echo gone >> "$RESULTS"')
+        self.queued(gone)
+        gone.kill()
+        gone.wait()
+        stopped = self.job('echo stopped >> "$RESULTS"')
+        ticket = self.queued(stopped)
+        os.killpg(stopped.pid, signal.SIGSTOP)
+        self.until(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(stopped.pid)], capture_output=True,
+                                          text=True).stdout.strip().startswith("T"), "the stop")
+        os.utime(ticket, (time.time() - 600,) * 2)      # as if it had not looked for ten minutes
+        last = self.job('echo last >> "$RESULTS"')
+        self.queued(last)
+        self.marker.touch()
+        self.assertEqual(last.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["last"], self.text(self.log))
+        os.killpg(stopped.pid, signal.SIGCONT)
+        self.assertEqual(stopped.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["last", "stopped"], self.text(self.log))
+        self.assertEqual(list((self.dir / "gpu.lock.queue").iterdir()), [])
+
+    def holder(self):
+        self.job('until [ -e "$MARKER" ]; do sleep 0.02; done')
+        self.until(lambda: self.log_lines("take "), "the holder")
+
+    def test_a_script_waits_for_an_older_one_whatever_their_pids(self):
+        self.holder()
+        waiter = self.job('echo waiter >> "$RESULTS"')
+        ticket = self.queued(waiter)
+        # a live process that the queue takes for a script: it came long before and (pids rise) has the higher pid
+        older = self.start("bash", "-c", "sleep 300; :", "gpu_job-stand-in")
+        (ticket.parent / f"1.{older.pid}").write_text(ticket.read_text())
+        self.marker.touch()
+        self.until(lambda: not self.lock.exists(), "the release")
+        time.sleep(1)                                   # five looks of the waiter at a free lock
+        self.assertEqual(self.text(self.results), "", self.text(self.log))
+        older.kill()
+        older.wait()
+        self.assertEqual(waiter.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["waiter"])
+
+    def test_a_waiting_script_whose_queue_file_is_lost_keeps_its_place(self):
+        self.holder()
+        first = self.job('echo first >> "$RESULTS"')
+        ticket = self.queued(first)
+        shutil.rmtree(ticket.parent)                    # someone tidies up next to the lock
+        self.until(lambda: ticket.exists() and ticket.stat().st_size, "the same queue file again")
+        second = self.job('echo second >> "$RESULTS"')
+        self.queued(second)
+        self.marker.touch()
+        self.assertEqual([p.wait(LONG) for p in (first, second)], [0, 0])
+        self.assertEqual(self.text(self.results).split(), ["first", "second"], self.text(self.log))
+
+    def test_a_free_lock_that_is_an_older_scripts_turn_is_not_cleared(self):
+        """A script behind a stopped one looked at the free lock, counted it as a lock without a holder and at its
+        fourth look removed whatever directory was there: the lock a script from before dev88 had just made."""
+        self.holder()
+        first = self.job('echo first >> "$RESULTS"')
+        self.queued(first)
+        os.killpg(first.pid, signal.SIGSTOP)
+        self.until(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(first.pid)], capture_output=True,
+                                          text=True).stdout.strip().startswith("T"), "the stop")
+        calls = self.dir / "rmdir-calls"
+        second = self.job('echo second >> "$RESULTS"', rmdir=f'echo "$@" >> "{calls}"; exec /bin/rmdir "$@"')
+        self.queued(second)
+        self.marker.touch()
+        self.until(lambda: not self.lock.exists(), "the release")
+        time.sleep(2)                                   # ten looks of the second script at the free lock
+        self.assertEqual(self.text(calls), "", self.text(self.log))
+        os.killpg(first.pid, signal.SIGCONT)
+        self.assertEqual([p.wait(LONG) for p in (first, second)], [0, 0])
+        self.assertEqual(self.text(self.results).split(), ["first", "second"], self.text(self.log))
 
 
 if __name__ == "__main__":

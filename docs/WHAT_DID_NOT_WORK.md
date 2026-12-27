@@ -694,6 +694,27 @@ them.
   directory, which then never went away, and a stopped job now gets a CONT with its TERM. The new script also respects
   a lock made by the old one while that script lives, because both versions ran side by side on the day of the change.
   Still open: a process that a job moves to a session of its own is not seen.
+- **The GPU job lock was not first come, first served (dev88).** A script that found the lock held looked again
+  every 15 seconds, and whoever looked first after a release had it. A sequence of short jobs that asked again within
+  milliseconds of its own release therefore always won. On the Apple M4 Max 48 GiB (macOS 27.3.1), from 23:54 on
+  2026-12-26 to 01:25 the next morning, one agent's sequence of builds and checks took the lock 20 times in a row
+  over 91 minutes while three, then five, other jobs waited: one of them since 22:34, and an agent run of ten tasks
+  that was meant to use the night. When the sequence ended the lock went to a job that had waited since 23:40, not
+  to the oldest, which was still waiting after 3 hours 16 minutes. Now every waiting script has a file in
+  `gpu.lock.queue` and only the oldest may try; a script that asks again goes to the back. A sequence that must not
+  be interrupted (two timings to compare) is one job: `gpu_job.sh bash sequence.sh`. Tested without a GPU
+  (`tests/test_gpu_job.py`): the order of arrival, a script that asks three times in a row, a waiting script that was
+  killed and one that is stopped. The scripts that already waited that night kept the old rule until they ended.
+  A review of the first version of the queue, the same night, found two faults of its own. A waiting script whose
+  queue file was lost (a removed directory, a full disk) went behind every later script for as long as they kept
+  coming: `new1 ... new8 OLDER` in a stream of one job per second. And a script behind a stopped one counted its
+  looks at the free lock as looks at a lock without a holder, and at the fourth removed whatever directory was there:
+  with a script from before dev88, which keeps no file of its own in the lock, two jobs ran at once in 1 of 54
+  trials (12 of 18 with a `pmset` slowed by half a second). Now a lost file is written again under the same name,
+  a script that cannot write one tries whenever it looks, and only a lock directory that exists is counted. Seven
+  changed copies of the script (no turn check, order by pid, no refresh, no rewrite, the old counter, no five-minute
+  rule, one slash) each fail the test meant for them. Known and left: the order and the five minutes follow the
+  wall clock.
 
 ## Not reached, blocked or not attempted
 

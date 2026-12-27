@@ -20,6 +20,16 @@
 #     owner     "PID HH:MM:SS command", for people and for scripts that print it; nothing decides anything from it
 # REDLITE_GPU_LOCK.log   next to the directory, one line per event (wait, take, release, a take-over, LOST ...):
 #                    date and time, this script's pid, the event, the command
+# REDLITE_GPU_LOCK.queue   next to the directory: the scripts that wait, one file SECONDS.PID each, served in the
+#                    order they came (two of the same second: the lower pid first). A script that asks again goes to
+#                    the back, so a sequence of short jobs cannot keep the others out; a sequence that must not be
+#                    interrupted is one job (gpu_job.sh bash sequence.sh). The queue only says who may try: the lock
+#                    directory alone decides who runs. A file whose script is gone, or that was not touched for
+#                    5 minutes (a stopped script; a poll above 5 minutes), is passed over.
+#                    A script whose file is lost writes it again under the same name and keeps its place; one that
+#                    cannot write it (a full disk) tries as before the queue, whenever it looks. The order and the
+#                    5 minutes follow the wall clock: after the clock was set back, scripts that come in the seconds
+#                    that repeat go in front, and a stopped script's file counts as fresh for that much longer.
 # REDLITE_GPU_POLL   seconds between two looks at a lock that is held (default 15; fractions allowed)
 # REDLITE_GPU_BATT_LOW / REDLITE_GPU_BATT_OK   on battery-backed Macs a charger can give less than a run draws
 #                    (dev87: a 100 W charger gave about 85 W of the 100 to 105 W needed): below LOW percent (default 35)
@@ -32,7 +42,8 @@
 # script ends it.
 set -u
 if [ $# -eq 0 ]; then echo "usage: scripts/dev/gpu_job.sh CMD ARGS..." >&2; exit 2; fi
-L="${REDLITE_GPU_LOCK:-$HOME/.cache/redlite/gpu.lock}"; L="${L%/}"     # "$L.log" stays next to the directory
+L="${REDLITE_GPU_LOCK:-$HOME/.cache/redlite/gpu.lock}"
+while [ "${L%/}" != "$L" ]; do L="${L%/}"; done     # "$L.log" and "$L.queue" stay next to the directory
 LOW="${REDLITE_GPU_BATT_LOW:-35}"; OK="${REDLITE_GPU_BATT_OK:-55}"; POLL="${REDLITE_GPU_POLL:-15}"
 cmdline="$*"; cmdline="${cmdline//$'\n'/ }"
 mkdir -p "$(dirname "$L")"
@@ -45,9 +56,27 @@ alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
 zombie() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 0;; esac; return 1; }     # dead, not yet reaped
 boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 
+Q="$L.queue"; me="$(date +%s).$$"
+turn() {                                      # true when no script that came before this one still waits
+  local t
+  [ -s "$Q/$me" ] || return 0                 # no file of its own (a full disk): whoever looks first, as before
+  for t in $(ls "$Q" 2>/dev/null | sort -t. -k1,1n -k2,2n); do
+    [ "$t" = "$me" ] && return 0
+    if [ "$(cat "$Q/$t" 2>/dev/null)" != "$boot" ] ||
+       ! ps -o command= -p "${t##*.}" 2>/dev/null | grep -q gpu_job; then
+      rm -f "$Q/$t"                           # its script is gone, or it waited before a restart of the Mac
+    elif [ -z "$(find "$Q/$t" -mmin +5 2>/dev/null)" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 empty=0; waited=""; orphan=""
 while :; do
-  if mkdir "$L" 2>/dev/null; then
+  # this script's place in the queue: its name keeps the place when the file was lost and is written again
+  if [ -s "$Q/$me" ]; then touch "$Q/$me" 2>/dev/null; else mkdir -p "$Q" 2>/dev/null; put "$Q/$me" "$boot"; fi
+  if turn && mkdir "$L" 2>/dev/null; then
     if ! put "$L/pid.$$" "$boot"; then          # someone removed the directory under us, or the disk is full: leave
       rm -f "$L/pid.$$"; rmdir "$L" 2>/dev/null       # nothing behind that this or another script would wait for
       sleep "$POLL"; continue
@@ -68,6 +97,8 @@ while :; do
     old=$(cut -d' ' -f1 "$L/owner" 2>/dev/null)
     if [[ "$old" =~ ^[0-9]+$ ]] && [ "$old" != "$$" ] && ps -o command= -p "$old" 2>/dev/null | grep -q gpu_job; then
       empty=0
+    elif [ ! -d "$L" ]; then
+      empty=0                                 # a free lock that is an older script's turn: nothing here to clear
     else
       # a holder that died between its first two steps, or one being born this instant
       empty=$((empty + 1))
@@ -97,6 +128,7 @@ while :; do
   waited=1
   sleep "$POLL"
 done
+rm -f "$Q/$me"                                # the lock is this script's: the next in the queue is first now
 
 jobgroup=""; stop=""; t0=$SECONDS
 # CONT with the TERM: on Linux a stopped job takes the TERM only when it goes on
