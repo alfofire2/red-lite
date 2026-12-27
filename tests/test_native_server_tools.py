@@ -282,16 +282,20 @@ class ToolCallTests(unittest.TestCase):
         broken = {"no </function>": "<tool_call>\n<function=search>\n<parameter=query>\nx\n</parameter>\n</tool_call>",
                   "no </parameter>": "<tool_call>\n<function=search>\n<parameter=query>\nx\n</function>\n</tool_call>",
                   "neither": "<tool_call>\n<function=search>\n<parameter=query>\nx\n</tool_call>"}
+        followers = {"next line": "\n" + good, "prose between": "\nNow the next one.\n" + good,
+                     "doubled <tool_call>": "\n<tool_call>\n" + good,
+                     "next without <tool_call>": "\n" + good.removeprefix("<tool_call>\n")}
         for name, text in broken.items():
-            emitted = text + "\n" + good
-            for anthropic in (False, True):
-                for stream in (False, True):
-                    with self.subTest(name, anthropic=anthropic, stream=stream):
-                        self.assertEqual(self.answer("xml", anthropic, stream, emitted),
-                                         ("end_turn" if anthropic else "stop", emitted, []))
-            with self.subTest(name, after="a good call"):
-                self.assertEqual(self.answer("xml", False, False, good + "\n" + emitted),
-                                 ("tool_calls", "\n" + emitted, [("search", {"query": "y"})]))
+            for follower, tail in followers.items():
+                emitted = text + tail
+                for anthropic in (False, True):
+                    for stream in (False, True):
+                        with self.subTest(name, follower=follower, anthropic=anthropic, stream=stream):
+                            self.assertEqual(self.answer("xml", anthropic, stream, emitted),
+                                             ("end_turn" if anthropic else "stop", emitted, []))
+                with self.subTest(name, follower=follower, after="a good call"):
+                    self.assertEqual(self.answer("xml", False, False, good + "\n" + emitted),
+                                     ("tool_calls", "\n" + emitted, [("search", {"query": "y"})]))
 
     def test_a_short_form_parameter_the_tool_does_not_declare(self):
         """dev89: only a declared <KEY> ends the value before it."""
@@ -306,16 +310,19 @@ class ToolCallTests(unittest.TestCase):
                 self.assertEqual(self.answer("xml", False, False, text), ("tool_calls", "", [("search", wanted)]))
 
     def test_many_closing_tags_are_parsed_in_time(self):
-        """dev89: the search for a value's end has a budget. At -O2 on an M4 Max this took 10.5 s without it, 0.07 s with it."""
-        tool = {"type": "function", "function": {"name": "many", "parameters": {
-            "type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(200)}}}}
+        """dev89: the search for a value's end has a budget, which counts every property compared and costs no more for a
+        long name."""
+        many = {f"p{i}": {"type": "string"} for i in range(20000)}
         emitted = ("<tool_call>\n<function=many>\n" + "<k>1</k>\n" * 4000 + "</parameter><x" * 4000
                    + "\n</function>\n</tool_call>")
-        start = time.monotonic()
-        status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + emitted}], [tool], max_tokens=60000)
-        self.assertEqual(status, 200)
-        self.assertEqual(out["choices"][0]["message"]["content"], emitted)
-        self.assertLess(time.monotonic() - start, 5.0)
+        for name, properties in (("20000 properties", many), ("a name of 1 MB", {"n" * 1_000_000: {"type": "string"}})):
+            tool = {"type": "function", "function": {"name": "many", "parameters": {"type": "object", "properties": properties}}}
+            with self.subTest(name):
+                start = time.monotonic()
+                status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + emitted}], [tool], max_tokens=60000)
+                self.assertEqual(status, 200)
+                self.assertEqual(out["choices"][0]["message"]["content"], emitted)
+                self.assertLess(time.monotonic() - start, 5.0)
 
     def test_a_cut_after_a_call_runs_no_call(self):
         """dev89: max_tokens inside a second call: an agent must not run the first of two. The fake's token is 3 bytes."""
@@ -335,7 +342,7 @@ class ToolCallTests(unittest.TestCase):
 
     def test_markers_inside_a_value(self):
         values = {"json": ["a </tool_call> b"],
-                  "xml": ["a </tool_call> b", "one\n</parameter>\ntwo", "x</parameter>\n<div>y</div>",
+                  "xml": ["a </tool_call> b", "a </tool_call> <tool_call> b", "one\n</parameter>\ntwo", "x</parameter>\n<div>y</div>",
                           "x</parameter>\n<queryx>y"]}   # <queryx> is not the declared <query>
         for fmt, texts in values.items():
             for value in texts:

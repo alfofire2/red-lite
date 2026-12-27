@@ -2243,7 +2243,7 @@ static int starts(const char *p, const char *end, const char *with) {
     return (size_t)(end - p) >= n && memcmp(p, with, n) == 0;
 }
 
-#define VALUE_MAX_LOOKS (1u << 24)   /* bytes and properties the search for the ends of one call's values may cost */
+#define VALUE_MAX_LOOKS (1u << 24)   /* bytes the search for the ends of one call's values may scan and compare */
 
 /* dev89: where a value ends: the first </parameter> that another parameter or </function> follows, so that a value can
  * hold the tag. <KEY> counts only when the tool declares KEY: a value can hold HTML. When none is followed so, or looks
@@ -2251,13 +2251,17 @@ static int starts(const char *p, const char *end, const char *with) {
 static const char *value_end(const char *v, const char *end, const struct rl_json *props, uint32_t *looks) {
     static const char tag[] = "</parameter>";
     const char *first = find(v, end, tag), *seen = v;
-    for (const char *at = first; at && spend(looks, (size_t)(at - seen) + (props ? props->count : 0u)); at = find(at + 1, end, tag)) {
+    for (const char *at = first; at && spend(looks, (size_t)(at - seen)); at = find(at + 1, end, tag)) {
         seen = at;
         const char *q = at + sizeof(tag) - 1u;
         while (q < end && is_space(*q)) q++;
         if (starts(q, end, "<parameter=") || starts(q, end, "</function>")) return at;
-        for (uint32_t i = 0; props && props->type == 'o' && i < props->count && starts(q, end, "<"); ++i)
-            if (starts(q + 1, end, props->keys[i]) && starts(q + 1 + strlen(props->keys[i]), end, ">")) return at;
+        for (uint32_t i = 0; props && props->type == 'o' && i < props->count && starts(q, end, "<"); ++i) {
+            const char *k = props->keys[i], *t = q + 1;   /* no strlen: a long name costs what matches of it */
+            while (t < end && *k && *t == *k) t++, k++;
+            if (!spend(looks, (size_t)(t - q))) return first;
+            if (!*k && t < end && *t == '>') return at;
+        }
     }
     return first;
 }
@@ -2368,34 +2372,25 @@ static int parse_json_call(const char *p, const char *end, out_call *c) {
     return 1;
 }
 
-/* Whether an XML call begins at p, white space aside. */
-static int xml_call_opens(const char *p, const char *end) {
-    while (p < end && is_space(*p)) p++;
-    if (!starts(p, end, RL_TOOL_OPEN)) return 0;
-    p += sizeof(RL_TOOL_OPEN) - 1u;
-    while (p < end && is_space(*p)) p++;
-    return starts(p, end, "<function=");
-}
-
 /* dev89: where the call that begins at p (after <tool_call>) ends, or NULL. A </tool_call> inside a value does not end
  * it: XML ends at the one </function> stands before, JSON at the one after its value. Else the first one. An XML call
- * never runs past a </tool_call> that another call follows: without its </function> it would swallow that one. */
+ * never runs past a <function= that follows its first </tool_call>: without its </function> it would swallow that call. */
 static const char *call_end(const char *p, const char *end, int xml) {
     if (xml) {
-        for (const char *at = find(p, end, RL_TOOL_CLOSE); at; at = find(at + 1, end, RL_TOOL_CLOSE)) {
+        const char *first = find(p, end, RL_TOOL_CLOSE), *next = first ? find(first, end, "<function=") : NULL;
+        for (const char *at = first; at && (!next || at < next); at = find(at + 1, end, RL_TOOL_CLOSE)) {
             const char *q = at;
             while (q > p && is_space(q[-1])) q--;
             if (q - p >= 11 && memcmp(q - 11, "</function>", 11) == 0) return at;
-            if (xml_call_opens(at + sizeof(RL_TOOL_CLOSE) - 1u, end)) break;
         }
-    } else {
-        char err[8] = {0};
-        jp j = {p, end, 0, err, sizeof(err), 1};
-        if (jskip(&j)) {
-            const char *q = j.p;
-            while (q < end && is_space(*q)) q++;
-            if (starts(q, end, RL_TOOL_CLOSE)) return q;
-        }
+        return first;
+    }
+    char err[8] = {0};
+    jp j = {p, end, 0, err, sizeof(err), 1};
+    if (jskip(&j)) {
+        const char *q = j.p;
+        while (q < end && is_space(*q)) q++;
+        if (starts(q, end, RL_TOOL_CLOSE)) return q;
     }
     return find(p, end, RL_TOOL_CLOSE);
 }
