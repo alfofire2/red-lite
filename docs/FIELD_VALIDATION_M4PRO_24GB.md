@@ -23,8 +23,9 @@ Metal reported:
 - residency sets enabled
 - shared buffers enabled
 - recommended maximum working set: 21474.84 MB, which is 20480 MiB. That equals a GPU limit of 20 GiB, above the
-  17.76 GiB default measured on this Mac later (dev51, 2026-10-03), so the limit was very likely raised for this run.
-  Derived from the record: nothing written that day states the limit
+  17.76 GiB default measured on this Mac later (dev51, 2026-10-03), so the limit was very likely raised that day.
+  Derived from the record: nothing written that day states the limit, and the record does not say which of that day's
+  runs printed it
 - Tensor API disabled on M4 Pro (expected for pre-M5 hardware in this llama.cpp build)
 
 ## Interactive observation
