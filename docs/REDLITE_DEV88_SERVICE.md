@@ -60,7 +60,7 @@ It tells pi the context on the service's command line and prints one note naming
 | `install` | 0 installed, `/health` answers and the job is running (or `--dry-run`); 1 `launchctl bootstrap` failed (no GUI login session is named), the old job did not stop, no answer within 600 s or the server was started twice, `/health` answered while the job is not running, or `/props` without a key did not answer 401; 2 refused (usage, `--host ::1`, no key or a bad key file, a secret on the command line, busy port, also 10 s after the old job left, or an address that cannot be taken, a `--port` outside 1 to 65535, a relative path, a check of `serve`); 130 Ctrl-C while waiting for `/health` |
 | `uninstall` | 0, also when nothing was installed; 1 the job is still loaded after `bootout` (the plist stays) |
 | `restart` | 0 asked, without waiting; 1 `launchctl` failed; 3 not installed |
-| `status` | 0 `/health` answers; 1 installed or loaded without an answer (also a loaded job without its plist), or `/props` without a key did not answer 401; 3 neither |
+| `status` | 0 `/health` answers and the job is running; 1 installed or loaded without an answer (also a loaded job without its plist), `/health` answered while the job is not loaded or not running (something else answers there), or `/props` without a key did not answer 401; 3 neither |
 | `logs` | `tail`'s; 1 when there is no log yet |
 
 Of `launchctl print` two lines are read, `state` and `runs`; where they are missing nothing changes. A job that stays
@@ -110,7 +110,9 @@ all the others.
 
 An independent review of the merged code; each fix has a test with the fake `launchctl`.
 
-1. A taken port would have reloaded the native model every minute: `install` refused `--native` until B1; and `/health` from another server is no longer reported as our own (the job must be running).
+1. A taken port would have reloaded the native model every minute: `install` refused `--native` until B1; and `/health`
+   from another server is no longer reported as our own (the job must be running). That held for `install` only until
+   2026-12-27: `status` is covered too now.
 2. `uninstall` deleted the plist of a job still loaded: it keeps it, says what to try and exits 1.
 3. A failed or interrupted `install` left launchd retrying silently: it says so, and stops waiting once the server was started twice.
 4. `status` advised a `restart` that kills a load in progress: it says the model may still be loading.

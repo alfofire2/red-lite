@@ -378,6 +378,10 @@ def status() -> int:
     print(f"health: {body.strip() if body else 'not asked' if lost else 'no answer'}")
     print(f"log: {log_path()}")
     if body:
+        state = job_field("state") if running else "not loaded"
+        if state not in (None, "running"):   # before the key check: uninstall would not stop the other server
+            return _fail(f"something else answers on {where[0]}:{where[1]}: the service is not running (launchctl state: "
+                         f"{state}); redlite service logs shows why", 1)
         if key_configured(installed_command() or []) and (line := open_without_key(*where)):
             return _fail(line, 1)
         return 0

@@ -376,6 +376,23 @@ class ServiceTests(unittest.TestCase):
             (self.d / "print").write_text(text)
             self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0, text)
 
+    def test_status_does_not_take_another_server_for_the_service(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        with mock.patch.object(service, "props_status", return_value=200):   # the other server has no key
+            (self.d / "print").write_text("x = {\n\tstate = spawn scheduled\n\truns = 7\n}\n")
+            rc, _, err = self.run_cli("status")
+            self.assertEqual(rc, 1)
+            for words in (f"something else answers on 127.0.0.1:{self.port}", "is not running", "spawn scheduled",
+                          "redlite service logs"):
+                self.assertIn(words, err)
+            for words in ("answers without a key", "redlite service uninstall"):
+                self.assertNotIn(words, err)
+            (self.d / "print").write_text("x = {\n\tstate = running\n\truns = 1\n}\n")
+            self.assertIn("answers without a key", self.run_cli("status")[2])
+        for text in ("x = {\n\tstate = running\n\truns = 1\n}\n", "nothing to parse\n"):
+            (self.d / "print").write_text(text)
+            self.assertEqual(self.run_cli("status")[0], 0, text)
+
     def test_an_interrupted_or_unanswered_install_says_the_job_stays(self):
         for health, rc in ((mock.Mock(return_value=None), 1), (mock.Mock(side_effect=KeyboardInterrupt), 130)):
             with mock.patch.object(service, "health", health):
@@ -483,7 +500,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
         (self.d / "loaded").unlink()
         rc, _, err = self.run_cli("status")
-        self.assertEqual(rc, 0, err)
+        self.assertEqual(rc, 1)
+        self.assertIn("something else answers", err)
+        self.assertIn("launchctl state: not loaded", err)
         self.calls()
         rc, out, _ = self.run_cli("restart", "--dry-run")
         self.assertEqual((rc, self.calls()), (0, []))
