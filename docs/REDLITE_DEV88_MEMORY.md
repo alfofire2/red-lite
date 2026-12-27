@@ -507,8 +507,8 @@ token's command buffer took 44.7 ms of GPU time instead of about 12), with the d
 low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause was
 found the night after: macOS's thermal manager held the GPU back while both fans stood at 0 rpm, and its first sign
 in the system log is at 12:23:15, four minutes before that wake (`docs/WHAT_DID_NOT_WORK.md`, "Speed measured on a
-GPU that macOS's thermal manager held back"; `scripts/dev/gpu_clamp.sh` tells it in ten seconds). So every time on this
-page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the footprints (GiB) and the
+GPU that macOS's thermal manager held back"; `scripts/dev/gpu_clamp.sh` tells it in ten seconds). So every time on
+this page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the footprints (GiB) and the
 bit-identity results are not affected.
 
 ## Entries for shared files

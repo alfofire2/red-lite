@@ -265,7 +265,7 @@ The plan does not take these. Each one names what it blocks.
 | Publishing a bottle release (`bottles-X.Y.Z`) | F3 beyond its dry run | The workflow is merged and run with `dry_run` only |
 | A release 0.12.0 | Users getting any of this | Everything lands on `main` under "Unreleased" |
 | A default context above 131072 for `--native` | C3's last step | The default stays 131072; growth only lowers the footprint |
-| What a float32 context of 262144 should do on 48 GiB, where the state stops growing at the 70 % memory budget (about 33.6 GiB) before the context is full | Nothing | C3 answers 400 or ends the answer with `length` there; `--kv f16` fits |
+| What a float32 context of 262144 should do on 48 GiB, where the state stops growing at the 70 % memory budget (about 33.6 GiB) before the context is full | Nothing | C3 answers 400 or ends the answer with `length` there (a conversation that grows by steps; a first prompt that fills the context is let through, because the prefill scratch is not counted); `--kv f16` fits |
 | `--idle-unload` as a permanent setting: several load and unload cycles a day on the GPU are not measured | The default of B3's service | The service keeps the model loaded unless the option is given |
 | The answer length of the Qwen4 server for a client that sends no `max_tokens` (4096 today, thinking included) | Nothing | Unchanged; A5 publishes both the default and the real limit |
 | How many rounds E4 runs: with three runs per arm "not worse by two tasks" passes a truly worse arm about half the time | E4's claim | Three rounds, with that weakness written into the claim |
