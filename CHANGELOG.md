@@ -180,6 +180,15 @@ both native servers, without a model (`docs/REDLITE_DEV88_FUZZ.md`). Run on the 
 - **`Content-Length` is digits only:** `+5` was read as 5 and `-0` as 0. Anything but digits, an empty value too, is
   now a 400.
 
+**The third token of an MTP pass (dev88).** No runtime change (`docs/REDLITE_DEV88_VERIFY.md`; M4 Max 48 GiB, macOS
+27.3.1, ISTA-DASLab IQ3_S, 2026-12-26 and 27). In dev87 llama.cpp's third token cost 2.4 ms less than the native
+runtime's; its concurrent encoder accounts for 0.23 ms of that and its fused operations for 0.16. In tokens per pass
+the two engines are level when both always draft two. Running the experts of a pass's rows side by side made a
+three-token pass 0.85 to 1.44 ms shorter in six series, with the same bits. On eight requests it gave +2.58 % and
++1.58 % in two series against a bar of more than +2.0 %, so it was not merged: the code is the branch
+`dev88/verify-conc`, commit `470a710`. What stays is `--ab VAR[=V0,V1]` of `scripts/dev/qwen4_mtp_depth_bench.py`,
+which compares two values of one environment variable at the launcher's setting.
+
 **A review of everything since 0.11.0, and its fixes (dev88).** Fifteen defects found by reading and confirmed by a
 second reader (`docs/REDLITE_DEV88_REVIEW.md`); fourteen fixed, each with a test that failed first. Tested without a
 model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-26).

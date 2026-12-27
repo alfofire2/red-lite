@@ -114,7 +114,9 @@ Not tried:
 
 - the rows' expert dispatches side by side (it needs an activation buffer per row in `redmetal_topk.m`, which Qwen3-Next
   links). Related attempts found little: concurrent decode encoders gave nothing on the one-token step, and both rows'
-  gate/up in one dispatch was +2.1 %, inside the spread ([what did not work](WHAT_DID_NOT_WORK.md));
+  gate/up in one dispatch was +2.1 %, inside the spread ([what did not work](WHAT_DID_NOT_WORK.md)). Tried in
+  dev88: about 1 ms less per three-token pass, bit-identical, not merged
+  ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md));
 - the rows' attention dispatches side by side (0.4 ms per row);
 - fewer or cheaper MTP block steps at depth 2 (outside the trunk's rows).
 
