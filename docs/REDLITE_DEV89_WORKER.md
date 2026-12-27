@@ -178,6 +178,17 @@ the task alone. Two tests of earlier packages changed: W4's now allows the sente
 text, and the reviewer's log test reads the first line of each prompt. `make test` and `scripts/dev/local_ci.sh` were
 not run for this package.
 
+## After the reviews
+
+Each package passed an independent review, which left minor findings, and a security review of W1's commit left one
+more. The sections above describe the branch with their follow-ups: the planner's token and the check (W1), an empty
+trial file (W4), the line with `--review` (W3), the test of the trial-text errors, which now fails before a driver
+starts anything, and tests for what the reviews' mutations showed unpinned.
+
+Checked on the Apple M4 Max 48 GiB on 2026-12-27 at commit a1ac403, through the GPU job lock: `ruff check redlite
+tests --select E9,F63,F7,F82` and `python3 -m compileall -q redlite scripts tests` passed, and `make test` ran 631
+tests, OK, 38 skipped. `scripts/dev/local_ci.sh` was not run. No model, server, `pi` or `claude` was run.
+
 ## Entries for shared files
 
 Applied with this branch (`CHANGELOG.md`, `CLAUDE.md`, `docs/README.md`, `docs/REDLITE_DEV86_SUBAGENT.md`).
