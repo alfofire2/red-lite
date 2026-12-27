@@ -1044,8 +1044,9 @@ start: report.
     (`docs/WHAT_DID_NOT_WORK.md`, "`redlite gpu-limit` on 48 GiB Macs"). 0.70 is `NATIVE_WORKING_SET_FRACTION` of
     `redlite/planner.py`, the limit behind the launcher's warning; name it in the comment. By this page's estimates it lets
     131072 (about 29 GiB) and 196608 (32.5) fill up, and stops a float32 262144 (36) before its end.
-    (corrected 2026-12-27 after C3: with the bytes counted as first written in the next point, a conversation that
-    grows by steps was refused at 147456 positions of 196608. With the corrected count 196608 fills up, and a float32
+    (corrected 2026-12-27 after C3: with the bytes counted as first written in the next point, a walk of grows of
+    16384 positions, as a conversation would make them, was refused at 147456 positions of 196608. With the corrected
+    count 196608 fills up, and a float32
     262144 stops at 229376 when it grows by steps, but not when a server's first prompt fills it: the prefill scratch
     is not counted.)
   - The bytes the grow adds: over the attention layers and the MTP block, the new sizes by the formulas of C2 minus the

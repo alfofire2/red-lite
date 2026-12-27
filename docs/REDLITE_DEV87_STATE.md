@@ -1,6 +1,7 @@
 # Red Lite dev87: the Qwen4 session state on disk
 
-Status: **checked** on the Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-22, ISTA IQ3_S. Not released.
+Status: **checked** on the Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-22, ISTA IQ3_S; released in 0.11.0. The dev88
+changes below (2026-12-27, macOS 27.3.1) are not released.
 
 `redlite-qwen4-server` keeps one live state. A prompt that extends it, or the last prompt (the mark), is cheap; a second
 conversation or a restart re-read the whole prompt, and an agent client sends about 13,000 tokens of system prompt and
@@ -45,9 +46,10 @@ Three rules changed in dev88 (findings Q0 to Q2 and Q4 of [REDLITE_DEV88_REVIEW.
 - **An old file under a checkpoint's name is replaced.** The name holds only the model tag and the hash of the ids, so
   after an upgrade, or with another `--batch` or `--mtp`, the old file has the name of the new checkpoint. It used to
   count as stored: that prompt was neither restored nor stored again until the size limit removed the file. Now
-  `rl_statecache_has` reads the header, the length and the ids, and only a checkpoint that this server could restore
-  counts as stored. The build tag, the chunk and `--mtp` are still not in the name, so two servers with different
-  settings on one folder replace each other's files for the same prompt: give each its own folder.
+  `rl_statecache_has` reads the header, the length and the ids, and only a file where all three fit counts as stored.
+  The state itself is not read there: a damaged one is found, and the file deleted, when it is restored. The build
+  tag, the chunk and `--mtp` are still not in the name, so two servers with different settings on one folder replace
+  each other's files for the same prompt: give each its own folder.
 - **The table's size is in the tag without `--ple` too.** For a build whose table is its own part 2, the server names
   that file itself; before, part 1's size was hashed twice. The checkpoints of such a build have a new name once.
 - **A checkpoint above `--state-max-mib` is not written** and removes no other; the log says so once per process. What
@@ -105,7 +107,8 @@ starts: the first is replaced when B is asked again, the second is gone when the
 before the change fails those two lines only. By hand, on a folder the server from before the change had filled at
 `--batch 512`: that server at `--batch 1024` read a 2,817-token prompt cold twice and stored nothing; the new one at
 `--batch 1024` replaced the file at the first request (2,560 tokens) and restored it at the second.
-`redlite-statecache-offline-test` checks the rules without a model.
+`redlite-statecache-offline-test` checks the first and the third rule without a model. Of the second, the name of part
+2 is tested in `redlite-qwen4-offline-test`; that its size enters the tag was read in the code, no test pins it.
 
 ## Privacy of the directory
 

@@ -15,8 +15,8 @@ M4 Max 48 GiB on 2026-12-25 and 2026-12-26 with ISTA-DASLab IQ3_S at context 131
 - **Room before the first token:** `redlite-qwen4-server` makes room for a request before it starts and answers 400
   `context_length_exceeded` when the prompt has no room; an answer that finds no more memory ends with `length` and
   the conversation stays; a grow is refused above a budget, 70 % of the Mac's memory or Metal's own limit if that is
-  lower (the scratch of a first long prompt is not counted in it); `redlite serve --qwen4 --native` prints what the
-  state costs now and when full.
+  lower (the scratch of a first long prompt is not counted in it); `redlite serve --qwen4 --native` prints an estimate
+  of the server's memory after a short conversation and with the whole context in use.
 - **Four memory fixes, Qwen4 Metal:** the indexer's block scores are sized from the positions in use; an MTP input buffer
   replaced by a longer one is released; the attention partials of a context above 131072 take no more than at 131072; the
   copy to the CPU reference waits for the MTP block's steps in flight.

@@ -221,8 +221,8 @@ After the first series the switch was on by default on the branch for a while (c
 is the reviewer's.
 
 **Profile.** Apple M4 Max 48 GiB, macOS 27.3.1, 100 W charger, ISTA IQ3_S, on the code with the growing state
-(`RL_QWEN4_GROW`, not set here) merged in. Series 1 on 2026-12-26 at 20:16, series 2 on 2026-12-27 at 01:50. Five runs
-each, alternated, 300 tokens, every pass of three rows.
+(`RL_QWEN4_GROW` not set, which on that code meant the whole context at open) merged in. Series 1 on 2026-12-26 at
+20:16, series 2 on 2026-12-27 at 01:50. Five runs each, alternated, 300 tokens, every pass of three rows.
 
 ```bash
 # needs the branch dev88/verify-conc
@@ -382,7 +382,8 @@ change that.
 - Measured: tokens per pass of both engines with two ungated drafts, eight requests, one round, one Mac, one model
   file, 2026-12-26. No runtime change follows.
 - Not measured: llama.cpp drafting with the model file's own block (`--spec-type draft-mtp` without `-md`).
-- Not measured: what a two-row pass gains by itself; tokens per second with `RL_QWEN4_GROW` set.
+- Not measured: what a two-row pass gains by itself; tokens per second of these series with the growing state (the
+  default since track C's pull request; here the whole context was allocated at open).
 - Not varied: `GGML_METAL_GRAPH_OPTIMIZE_DISABLE`, llama.cpp's reordering of the graph.
 - llama.cpp's timings are those of one session, not a benchmark of it: two of the settings are ones nobody would serve
   with.

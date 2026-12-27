@@ -1,17 +1,18 @@
 # dev88: the Qwen4 state grows with the context in use
 
 Work of [REDLITE_DEV88_PLAN_C_MEMORY.md](REDLITE_DEV88_PLAN_C_MEMORY.md). Everything here was measured on one Apple M4 Max
-48 GiB (macOS 27.3.1, build 26C91), on 2026-12-25 unless a line says 2026-12-26.
+48 GiB (macOS 27.3.1, build 26C91), on 2026-12-25 unless a line gives another date (2026-12-26 or 2026-12-27).
 
 ## Scope boundary
 
 - **Implemented:** C0, `scripts/dev/metal_buffer_probe.m` and `scripts/dev/qwen4_ctx_mem.py`; C1, four memory fixes in
-  `native/redmetal_qwen4.m` ("Four fixes" below); C2, a state that grows in steps of `RL_QWEN4_GROW` positions ("How the
-  state grows"). **It is the default since 2026-12-26** (C2b, the integrator's decision), in steps of 16384 positions;
-  `RL_QWEN4_GROW=0` gives the whole context at open, as before. Two of the plan's memory limits for a full context did not
-  hold, and the step went on by default anyway ("Memory"). The state never shrinks while the model is loaded. C3 (2026-12-26),
-  what a user sees of it: the server makes room before it generates, answers 400 when a prompt has none and ends an answer
-  with `length` when it runs out; a grow has a memory budget; the launcher says what the state costs. **The default context is
+  `native/redmetal_qwen4.m` ("Four fixes" below); C2, a state that grows in steps of `RL_QWEN4_GROW` positions ("How
+  the state grows"). **It is the default since 2026-12-26** (C2b, the integrator's decision), in steps of 16384
+  positions; `RL_QWEN4_GROW=0` gives the whole context at open, as before. Two of the plan's memory limits for a full
+  context did not hold, and the step went on by default anyway ("Memory"). The state never shrinks while the model is
+  loaded. C3 (2026-12-26), what a user sees of it: the server makes room before it generates, answers 400 when a
+  prompt has none and ends an answer with `length` when it runs out; a grow has a memory budget; the launcher prints
+  an estimate of the server's memory after a short conversation and with the context full. **The default context is
   unchanged, 131072.**
 - **Tested without a model:** `python3 scripts/dev/qwen4_ctx_mem.py --selftest`; each of the four fixes in
   `redlite-qwen4-metal-test`, with K and V in float32 and in half; the growth, its failures included, in the same test.
@@ -260,7 +261,8 @@ edited, and `scripts/dev/local_ci.sh` printed `LOCAL CI: PASS`. On the real mode
 Run 5 prints no count of the grows. They follow from the positions: the second turn after each reload ends at 136, past the
 first step of 128. Run 6 compares Metal with Metal: K and V in half are not parity-exact against the CPU reference.
 
-**After C3** (2026-12-26, M4 Max 48 GiB, ISTA IQ3_S, both tools built after the change; pass or fail only):
+**After C3** (2026-12-26, with the first budget rule; all five passed again with the rule of "The budget" in the
+night to 2026-12-27; M4 Max 48 GiB, ISTA IQ3_S, both tools built after the change; pass or fail only):
 
 | Command | Result |
 |---|---|
@@ -286,9 +288,9 @@ A prompt of 21,579 tokens with `--mtp`, three runs of each, alternated:
 | Maximum, median (lowest to highest) | 26.015 GiB (26.015 to 26.016) | **21.246 GiB** (21.245 to 21.247) | 21.5 |
 | After | 26.013 GiB | 21.244 GiB | |
 
-The answer and the 300-token second turn are the same text in all six runs. The second series ("Speed") gave the same maxima
-to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts. So did the six pairs of 2026-12-26: 26.013 to 26.016 GiB
-and 21.245 to 21.246.
+The answer and the 300-token second turn are the same text in all six runs. The second series ("Speed") gave the same
+maxima to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts. The six pairs of 2026-12-26 gave the same texts
+and the same maxima to about 3 MiB: 26.013 to 26.016 GiB and 21.245 to 21.246.
 
 A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three (the whole context with
 `--mtp` was not run at this length that day, see "The decision" below; dev87 measured 26.15 GiB before the four fixes):
@@ -365,19 +367,21 @@ is there already when the prompt fits. Only when that fails too, the answer is a
 prompt is too long: 5611 tokens > 255 maximum; this Mac has no memory for a longer state (start the server with --kv f16 or a smaller --cache-mib)
 ```
 
-A server that already runs with `--kv f16` is not told to: there the text names the cache only. The code is `context_length_exceeded` on the OpenAI route. The maximum is the capacity less one, as for the context. Before,
-this was a 500 and the conversation was lost: the state had been reset by then. A failure that is not a shortage (a GPU error)
-is still an error.
+A server that already runs with `--kv f16` is not told to: there the text names the cache only. The code is
+`context_length_exceeded` on the OpenAI route. The maximum is the capacity less one, as for the context. Before, this
+was a 500 and the conversation was lost: the state had been reset by then. A failure that is not a shortage (a GPU
+error) is still an error.
 
 Since the room is made in one go, the 128,421-token prompt of "Memory" grows once, from 16384 to 131072 positions, and not
 seven times: 741 MiB copied in 321 ms instead of 22,806 MiB in 1.35 s (one run each, 2026-12-26).
 
 ## When an answer runs out of room
 
-An answer longer than 4096 tokens, or one that started on the second try above, grows the state while it decodes. The loop
-asks for room at the top of each pass, for the pending token and its drafts. When there is none the answer ends with
-`finish_reason` `length`, as at the end of the context. The state holds exactly the history, so the next request goes on from
-it or from the mark. The server's log says `answer ended at N positions`.
+An answer longer than 4096 tokens, or one that started on the second try above, can reach the end of the capacity and
+then has to grow the state while it decodes. The loop asks for room at the top of each pass, for the pending token and
+its drafts. When there is none the answer ends with `finish_reason` `length`, as at the end of the context. The state
+holds exactly the history, so the next request goes on from it or from the mark. The server's log says `answer ended
+at N positions`.
 
 `qwen4_server_check.py MODEL --ple TABLE --reserve` tests both with a state that may not grow past 512 positions (M4 Max 48
 GiB, ISTA IQ3_S, 2026-12-26):
@@ -390,14 +394,16 @@ GiB, ISTA IQ3_S, 2026-12-26):
 | a long answer, `max_tokens` 6000 | 500 | 200, `length` after 512 tokens in all |
 | the next turn of that one | 200, 0 cached | 200, 39 cached (the mark) |
 
-Since 2026-12-27 the same command starts two servers. The first stores the long prompt with `--state-dir`. The
-second, limited to 512 positions, refuses that prompt on `/v1/chat/completions` and on `/v1/messages`, streamed or
-not, and the checkpoint file is unchanged afterwards (M4 Max 48 GiB, ISTA IQ3_S, `--mtp`, 2026-12-27: every line
-passes). A refusal by the real memory budget is not in the check: it would need the Mac's memory filled.
+In its first form (one server, the five requests of the table) the check ended with `QWEN4 RESERVE CHECK: YES` with
+`--mtp`, with `--mtp --mtp-depth 2` and without drafts (513 tokens in all in the last two); with the budget below as
+it is now it was run again in all three, and with `--mtp` on K and V in half (`RL_QWEN4_KV_F16=1`, which also checks
+the 400's advice): `YES` in all four (2026-12-27).
 
-It ends with `QWEN4 RESERVE CHECK: YES` with `--mtp`, with `--mtp --mtp-depth 2` and without drafts (513 tokens in all in the last
-two); with the budget below as it is now it was run again in all three, and with `--mtp` on K and V in half (`RL_QWEN4_KV_F16=1`, which
-also checks the 400's advice): `YES` in all four (2026-12-27).
+Since 2026-12-27 the same command starts two servers. The first stores the long prompt with `--state-dir`. The second,
+limited to 512 positions, refuses that prompt on `/v1/chat/completions` and on `/v1/messages`, streamed or not, and
+the checkpoint file is unchanged afterwards (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-27: every line passes). This form was
+run with `--mtp` and one draft only. A refusal by the real memory budget is not in the check: it would need the Mac's
+memory filled.
 
 ## The budget
 
@@ -466,9 +472,10 @@ and V in half ([REDLITE_DEV87_KV16.md](REDLITE_DEV87_KV16.md)):
 | Time to read the prompt | 143.5 s (895 tok/s) | 304.7 s (636 tok/s) | about 391 s (651 tok/s) |
 | Decode of the second turn, 300 tokens | 80.6 tok/s | 79.2 tok/s | 63.7 tok/s |
 
-The 196608 run was not refused: one grow from 16384 positions, 29.1 of 33.6 GiB allocated. The runner's guard is at 31 GiB. A
-conversation that reaches the same length by steps ends higher, at 30.9 GiB allocated and a footprint of 29.58 ("The budget"). One run
-recommends nothing.
+The 196608 run was not refused: one grow from 16384 positions, 29.1 of 33.6 GiB allocated. The runner's guard is at 31
+GiB. A conversation that filled the same context by steps, with two drafts, had 30.9 GiB allocated after its last grow
+(the prompt scratch included, which the 29.1 above is not) and a peak footprint of 29.58 in samples, about the same as
+this run ("The budget"). One run recommends nothing.
 
 ## Speed
 
