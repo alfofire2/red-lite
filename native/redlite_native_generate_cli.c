@@ -608,6 +608,7 @@ int main(int argc, char **argv) {
     if (mtp_measure_mode) return mtp_measure(e, ids, prompt_len, max_tokens, in->vocab);
     uint32_t state_loaded = 0, state_saved = 0;
     const rl_statecache scache = {state_dir, (uint64_t)state_max_mib * 1024u * 1024u};
+    if (state_dir) rl_statecache_trim(&scache);
     if (g_steer_path && g_steer_base != 0.0f && prompt_len >= 2u) {   /* dev52: the last prompt token is steered */
         if (!rl_statecache_prefill(e, RL_BACKEND_GPU, &scache, ids, prompt_len - 1u, logits, &st, &state_loaded, &state_saved, error, sizeof(error)) ||
             (steer_at(e, 0u), !rl_engine_step(e, RL_BACKEND_GPU, ids[prompt_len - 1u], logits, &st, error, sizeof(error)))) {

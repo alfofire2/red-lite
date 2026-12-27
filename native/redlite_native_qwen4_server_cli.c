@@ -180,17 +180,9 @@ static uint32_t q4_state_restore(q4srv *c, const uint32_t *ids, uint32_t count) 
 static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
     const rl_statekey k = q4_key(c);
     char path[4096], tmp[4200], err[256] = "";
-    rl_statecache_path(&c->states, &k, ids, n, path, sizeof(path));
-    if (access(path, F_OK) == 0) return;   /* already stored */
-    /* the trim after a commit deletes files until the directory fits: a file larger than the limit would go at once, after
-     * every other one (header and ids rounded up to 4 KiB and 4 bytes an id) */
-    const uint64_t bytes = q4_state_bytes(c, n) + (uint64_t)n * sizeof(uint32_t) + 4096u;
-    if (c->states.max_bytes && bytes > c->states.max_bytes) {
-        fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %.0f MiB, --state-max-mib is %llu\n", n, (double)bytes / 1048576.0,
-                (unsigned long long)(c->states.max_bytes >> 20));
-        return;
-    }
-    FILE *f = rl_statecache_create(&c->states, &k, ids, n, tmp, sizeof(tmp), path, sizeof(path));
+    if (rl_statecache_has(&c->states, &k, ids, n, 0u)) return;   /* already stored; dev88: a file of another build or setting is replaced */
+    FILE *f = rl_statecache_create(&c->states, &k, ids, n, 0u, tmp, sizeof(tmp), path, sizeof(path));
+    if (!f && errno == EFBIG) return;   /* above --state-max-mib: the store said so */
     if (!f) { fprintf(stderr, "[redlite-qwen4-server] state file create failed (does --state-dir exist?)\n"); return; }
     const double t0 = now_ms();
     const int ok = rl_qwen4_metal_state_save(c->m, c->mtp, f, err, sizeof(err)) &&
@@ -673,6 +665,7 @@ int main(int argc, char **argv) {
         struct stat sb2;
         c.states.dir = state_dir;
         c.states.max_bytes = (uint64_t)state_max_mib << 20;
+        rl_statecache_trim(&c.states);
         c.user_id = rl_tokenizer_lookup(tk, "user");
         /* a state file holds this model's weights' result: the file sizes (and the n-gram table's) and the shape name its model */
         uint64_t t = 1469598103934665603ull;
