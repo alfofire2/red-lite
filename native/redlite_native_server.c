@@ -2277,7 +2277,15 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
         if (count++) sb_puts(&a, ", ");
         json_str(&a, key, strlen(key));
         sb_puts(&a, ": ");
-        struct rl_json *parsed = param_may_be_text(tools, c->name, key) ? NULL : jparse_text(v, (size_t)(vend - v));
+        struct rl_json *parsed = NULL;
+        if (!param_may_be_text(tools, c->name, key)) {   /* dev89: Python's words, when one is the whole value, are JSON's */
+            static const char *const words[3][2] = {{"True", "true"}, {"False", "false"}, {"None", "null"}};
+            const char *text = v;
+            size_t len = (size_t)(vend - v);
+            for (uint32_t i = 0; i < 3u; ++i)
+                if (len == strlen(words[i][0]) && memcmp(text, words[i][0], len) == 0) { text = words[i][1]; len = strlen(text); break; }
+            parsed = jparse_text(text, len);
+        }
         if (parsed) jdump(&a, parsed); else json_str(&a, v, (size_t)(vend - v));
         rl_json_free(parsed);
         free(key);

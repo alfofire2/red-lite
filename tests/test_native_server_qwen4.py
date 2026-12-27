@@ -285,6 +285,13 @@ class Qwen4FormatTests(unittest.TestCase):
     def test_schemas_that_may_be_text_or_say_nothing_give_strings(self):
         self.check_arguments([(schema, text, text) for schema, text in TEXT])
 
+    def test_python_words_are_json_only_as_the_whole_value_of_a_typed_parameter(self):
+        flag, maybe = {"type": "boolean"}, {"anyOf": [INT, NULL]}
+        self.check_arguments([
+            (flag, "True", True), (flag, "False", False), (maybe, "None", None), ({"$ref": "#/$defs/E"}, "None", None),
+            (flag, "TRUE", "TRUE"), (flag, " True", " True"), (flag, "True.", "True."), (flag, "Tru", "Tru"), (maybe, "Nones", "Nones"),
+            ({"type": "array"}, "[True]", "[True]"), (STR, "True", "True"), ({"anyOf": [flag, STR]}, "False", "False"), ({}, "None", "None")])
+
     def test_undeclared_parameters_and_tools_give_strings(self):
         for tool in ({"name": "t"}, {"name": "t", "parameters": {"$defs": DEFS}}, {"name": "other", "parameters": MODEL}):
             with self.subTest(tool=tool["name"]):
