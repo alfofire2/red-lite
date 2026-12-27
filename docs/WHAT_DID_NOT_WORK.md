@@ -759,9 +759,17 @@ them.
   shutdown path: of the protocol tests only the few about shutdown looked. The helper now fails the test; the
   sanitized run showed nothing that had been hidden. (5) A helper that looks for a sanitizer report by its words must
   skip the server's own log lines, which can quote a client: its first version failed the test of a healthy server
-  whose log quoted a client's `ERROR: AddressSanitizer`. (6) A job that a script starts with `&` inherits an ignored
-  SIGINT, which a shell script cannot trap: five tests of the helper, whose stand-in server is a shell script, failed
-  in such a job and passed in the foreground, until the tests set the signal back themselves. (7) On Python 3.12.3,
+  whose log quoted a client's `ERROR: AddressSanitizer`. (6) A shell script is a poor stand-in
+  for a server that has to act on SIGINT. A job that a script starts with `&` inherits an ignored SIGINT, which a
+  shell cannot trap: five tests of the helper, whose stand-in server was a shell script with a trap, failed in such
+  a job and passed in the foreground. And bash 3.2, which is `/bin/sh` on macOS, now and then does not run the trap
+  when the signal reaches the shell alone: on a hosted macOS runner (3 cores, bash 3.2.57) 2 of 1100 such signals
+  were missed, with dash none of 800, and on the M4 Max none of about 1300. One of the five tests failed in the
+  first hosted macOS run of the pull request, after it had passed in the same job's sanitized run: two errors of
+  the helper where one was expected. The job's log does not show their text, so that a missed signal was the
+  cause is an inference from these counts. The stand-in is now a Python script that sets its own handler, so no
+  shell trap is involved (600 stops on the same runner, none missed; at a miss rate that low the count alone
+  would prove little). (7) On Python 3.12.3,
   after a signal handler raises inside `Thread.join()`, `is_alive()` returns False while the thread still runs (3.14.8
   says True; six lines show it): a `finally` that asked `is_alive()` after such a join skipped its cleanup, and a
   process pi had left behind outlived the Ctrl-C. `delegate` keeps a flag of its own.

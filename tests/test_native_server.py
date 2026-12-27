@@ -15,6 +15,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -511,28 +512,37 @@ class NativeServerProtocolTests(unittest.TestCase):
 
 
 class FakeServerStopTests(unittest.TestCase):
-    """FakeServer.stop() itself, on a stand-in for the server: a shell script that does what the test says at SIGINT."""
+    """FakeServer.stop() itself, on a stand-in for the server: a Python script that does what the test says at SIGINT."""
 
     def stand_in(self, at_sigint: str) -> FakeServer:
+        """at_sigint: Python statements on one line; say(text) writes a line to stderr. Not a shell with a trap: bash
+        3.2, which is /bin/sh on macOS, now and then does not run the trap when the signal reaches it alone (2 of 1100
+        on a hosted macOS runner), and cannot trap a signal it inherits as ignored, as a job started with & does."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        script = Path(tmp.name) / "server"
-        script.write_text(f"#!/bin/sh\ntrap '{at_sigint}' INT\necho http://127.0.0.1:1\nwhile :; do sleep 0.05; done\n")
+        code = Path(tmp.name) / "server.py"
+        code.write_text("import os, signal, sys, time\n"
+                        "def say(text): sys.stderr.write(text + '\\n'); sys.stderr.flush()\n"
+                        f"def at_sigint(*_): {at_sigint}\n"
+                        "signal.signal(signal.SIGINT, at_sigint)\n"
+                        "print('http://127.0.0.1:1', flush=True)\n"
+                        "while True: time.sleep(0.05)\n")
+        script = Path(tmp.name) / "server"   # FakeServer starts one program with its own arguments
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}"\n')
         script.chmod(0o755)
-        # a shell cannot trap a signal it inherits as ignored, and a job started with & inherits SIGINT so
-        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         srv = FakeServer(script)
         self.addCleanup(srv.proc.wait)
         self.addCleanup(srv.proc.kill)   # runs before wait
         return srv
 
     def test_a_clean_end_passes(self):
-        srv = self.stand_in("echo bye >&2; exit 0")
+        srv = self.stand_in("say('bye'); sys.exit(0)")
         self.assertEqual((srv.log(), srv.stop()), ("bye\n", 0))
 
     def test_an_exit_status_a_crash_and_a_hang_fail(self):
-        for at_sigint, status in (("echo last words >&2; exit 23", "23"), ("echo last words >&2; kill -KILL $$", "-9"),
-                                  ("echo last words >&2", "-9 (killed: still running 1 s after SIGINT)")):
+        for at_sigint, status in (("say('last words'); sys.exit(23)", "23"),
+                                  ("say('last words'); os.kill(os.getpid(), signal.SIGKILL)", "-9"),
+                                  ("say('last words')", "-9 (killed: still running 1 s after SIGINT)")):
             with self.subTest(at_sigint=at_sigint), self.assertRaises(AssertionError) as e:
                 self.stand_in(at_sigint).stop(timeout=1)
             self.assertEqual(str(e.exception), f"the server ended with status {status}: last words\n")
@@ -541,16 +551,16 @@ class FakeServerStopTests(unittest.TestCase):
         for line in ("==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1", "a.c:1:2: runtime error: signed integer overflow",
                      "==1==ERROR: LeakSanitizer: detected memory leaks", "WARNING: ThreadSanitizer: data race (pid=1)"):
             with self.subTest(line=line), self.assertRaisesRegex(AssertionError, "Sanitizer: |runtime error: "):
-                self.stand_in(f'echo "{line}" >&2; exit 0').stop()
+                self.stand_in(f"say({line!r}); sys.exit(0)").stop()
 
     def test_the_words_of_a_report_in_the_servers_own_log_pass(self):
         line = "[redlite-server] request 1: unparsed tool call: "   # what follows is text of the client or the model
         for text in ("a runtime error: x", "==1==ERROR: AddressSanitizer: heap"):
             with self.subTest(text=text):
-                self.assertEqual(self.stand_in(f'echo "{line}{text}" >&2; exit 0').stop(), 0)
+                self.assertEqual(self.stand_in(f"say({line + text!r}); sys.exit(0)").stop(), 0)
 
     def test_a_class_whose_server_ends_badly_is_not_successful(self):
-        bad, good = self.stand_in("exit 23"), self.stand_in("exit 0")
+        bad, good = self.stand_in("sys.exit(23)"), self.stand_in("sys.exit(0)")
 
         class Case(unittest.TestCase):
             @classmethod
@@ -563,7 +573,7 @@ class FakeServerStopTests(unittest.TestCase):
 
         result = unittest.TestResult()
         unittest.defaultTestLoader.loadTestsFromTestCase(Case).run(result)
-        self.assertEqual((result.testsRun, len(result.errors), result.wasSuccessful()), (1, 1, False))
+        self.assertEqual((result.testsRun, len(result.errors), result.wasSuccessful()), (1, 1, False), result.errors)
         self.assertIn("the server ended with status 23", result.errors[0][1])
         self.assertEqual(good.proc.returncode, 0)   # stopped all the same
 
