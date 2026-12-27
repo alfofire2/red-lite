@@ -25,6 +25,16 @@ from .service import LOCAL
 LOOP_WORDS = 12        # a passage is found again by its last run of this many words...
 LOOP_REPEATS = 6       # ...and this many copies of it back to back at the end of the reasoning are a loop
 LOOP_MATCH = 0.9       # share of equal words that makes two copies the same (a counter may change between them)
+# The copies must also fill this many characters at the end: a drafted 16 by 16 grid of zeros (about 780) is one row 16
+# times, and no loop. The check runs every 2000 characters, so with 2000 a real loop is found at its first or second
+# check when its passage is short (up to about 650 characters; a longer one once six copies are written), and with more
+# only at a later one. A grid from about 24 by 24 on is still taken for a loop.
+LOOP_CHARS = 2000
+# What two copies are compared by: words, or single characters in scripts written without spaces (Thai, Lao, Myanmar,
+# Khmer, Chinese and Japanese with their punctuation), where a word would be a whole sentence.
+NO_SPACES = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3001-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff9f\U00020000-\U0003ffff"
+UNIT = re.compile(rf"[{NO_SPACES}]|[^\s{NO_SPACES}]+")
+STOP_WAIT = 5.0        # seconds pi gets to obey a SIGTERM before SIGKILL, and its output to end once it has exited
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
 LOG_KEEP = 50          # event logs kept in the state folder (a folder the caller names is never pruned)
@@ -50,17 +60,21 @@ def repeats(text: str, words: int = LOOP_WORDS) -> int:
 
 
 def looping(text: str, words: int = LOOP_WORDS, copies: int = LOOP_REPEATS) -> bool:
-    """True when the text ends in `copies` copies of one passage, back to back. A run of words that only comes back
-    here and there (an idiom of the code the model drafts in its reasoning) is not a loop: counting those stopped a
-    run that was working (docs/WHAT_DID_NOT_WORK.md)."""
-    w = text.split()
+    """True when the text ends in `copies` copies of one passage or more, back to back over LOOP_CHARS characters. A
+    run of words that only comes back here and there (an idiom of the code the model drafts in its reasoning) is not a
+    loop: counting those stopped a run that was working (docs/WHAT_DID_NOT_WORK.md)."""
+    if len(text) < LOOP_CHARS:
+        return False
+    units = list(UNIT.finditer(text))[:-1]            # without the last word: the stream may stop inside it
+    w = [u[0] for u in units]
     n = len(w)
+    least = sum(len(text) - u.start() <= LOOP_CHARS for u in units)
     key = w[n - words:]
     for j in range(n - words - 1, -1, -1):            # earlier places of the last run, the nearest first
         if w[j:j + words] != key:
             continue
         period = n - words - j
-        span = (copies - 1) * max(period, words)
+        span = max((copies - 1) * max(period, words), least - period)
         if span + period > n:
             return False
         if sum(w[i] == w[i - period] for i in range(n - span, n)) >= LOOP_MATCH * span:
@@ -76,7 +90,7 @@ def read_pi_events(text: str) -> dict:
     last_text = ""
     commands: list[dict] = []
     running: dict[str, dict] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):   # not splitlines(): pi writes U+2028, U+2029 and U+0085 as they are inside a line
         try:
             e = json.loads(line)
         except ValueError:
@@ -144,7 +158,7 @@ def save_log(text: str, log_dir: str | Path | None = None) -> str:
     d = Path(log_dir) if log_dir else private_state_dir() / "delegate-logs"
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{time.monotonic_ns() % 1000000:06d}.jsonl"
-    with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+    with open(path, "w", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
         f.write(text)
     if not log_dir:
         for old in sorted(d.glob("*.jsonl"))[:-LOG_KEEP]:
@@ -357,6 +371,12 @@ def git_head(cwd: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else EMPTY_TREE if r.returncode == 1 else None
 
 
+def head_range(cwd: Path, head: str | None) -> str | None:
+    """The commits FROM..TO when HEAD is no longer `head` (what `git_head` said before), else None."""
+    now = git_head(cwd) if head else None
+    return f"{head[:7]}..{now[:7]}" if now and now != head else None
+
+
 def snapshot(cwd: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
     """Path -> (mtime_ns, size) of the files under cwd (hidden directories skipped): the change list outside git."""
     out: dict[str, tuple[int, int]] = {}
@@ -456,18 +476,22 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     is "" or "timeout" or "loop" (the reasoning ended in LOOP_REPEATS copies of one passage: the run is stopped, pi's work so
     far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
     processes below pi killed, so that the call returns an error the model can react to; when it still does not end
-    within `grace` seconds (TOOL_GRACE) the run is stopped."""
+    within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
+    pi cannot obey the first while a file it reads never opens (a FIFO)."""
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
+    said = tempfile.TemporaryFile()   # pi's stderr: a pipe nobody reads until the end blocks pi once it is full
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+                            stderr=said, start_new_session=True,
+                            encoding="utf-8", errors="replace")   # a killed pi can end inside a character
     lines: list[str] = []
     reason = ""
     t0 = time.monotonic()
-    thinking = ""
 
     def stop(why: str) -> None:
         nonlocal reason
+        if reason:
+            return             # the first cause is the one reported
         reason = why
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -475,11 +499,10 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
             pass
 
     import threading
-    timer = threading.Timer(timeout, stop, args=("timeout",))
-    timer.start()
     running: dict[str, list] = {}     # toolCallId -> [started, killed at or None]
     lock = threading.Lock()
     done = threading.Event()
+    failed: list[BaseException] = []
     tool_timeouts = 0
 
     def watch() -> None:
@@ -502,45 +525,83 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
 
     if tool_timeout > 0:
         threading.Thread(target=watch, daemon=True).start()
+
+    def read() -> None:
+        thinking = ""
+        updates: dict[str, int] = {}   # toolCallId -> where its newest update is in `lines`
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                kind = e.get("type")
+                if kind == "tool_execution_start":
+                    with lock:
+                        running[str(e.get("toolCallId"))] = [time.monotonic(), None]
+                elif kind == "tool_execution_end":
+                    with lock:
+                        running.pop(str(e.get("toolCallId")), None)
+                elif kind == "tool_execution_update":   # up to ten a second, each with the last 50 KB of output
+                    call = str(e.get("toolCallId"))
+                    if call in updates:
+                        lines[updates[call]] = ""
+                    updates[call] = len(lines) - 1
+                if kind == "tool_execution_start" and progress:
+                    progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
+                elif kind == "message_start":
+                    thinking = ""
+                elif kind == "message_update" and loop_guard and not reason:
+                    d = e.get("assistantMessageEvent") or {}
+                    if d.get("type") == "thinking_delta":
+                        thinking += d.get("delta", "")
+                        # the check costs a pass over the block: run it every ~2000 characters of new reasoning
+                        if len(thinking) % 2000 < len(d.get("delta", "")) and looping(thinking[-20000:]):
+                            stop("loop")
+        except BaseException as e:   # raised again below: a run nobody reads would only end at the time limit
+            failed.append(e)
+
+    # a thread, because the end of pi's output is not the end of pi: a process it left behind can hold the pipe open
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            lines.append(line)
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(e, dict):
-                continue
-            kind = e.get("type")
-            if kind == "tool_execution_start":
-                with lock:
-                    running[str(e.get("toolCallId"))] = [time.monotonic(), None]
-            elif kind == "tool_execution_end":
-                with lock:
-                    running.pop(str(e.get("toolCallId")), None)
-            if kind == "tool_execution_start" and progress:
-                progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
-            elif kind == "message_start":
-                thinking = ""
-            elif kind == "message_update" and loop_guard and not reason:
-                d = e.get("assistantMessageEvent") or {}
-                if d.get("type") == "thinking_delta":
-                    thinking += d.get("delta", "")
-                    # the check costs a pass over the block: run it every ~2000 characters of new reasoning
-                    if len(thinking) % 2000 < len(d.get("delta", "")) and looping(thinking[-20000:]):
-                        stop("loop")
-        proc.wait()
+        while proc.poll() is None and not reason and not failed:
+            if time.monotonic() - t0 >= timeout:
+                stop("timeout")
+            time.sleep(0.05)
     finally:
-        timer.cancel()
         done.set()
-        if proc.poll() is None:   # Ctrl-C, SIGTERM or an error here: pi and its commands are in sessions of their own
-            kill_descendants(proc.pid)   # first, while pi is still their parent
-            stop_process(proc, 5)
-    err = proc.stderr.read() if proc.stderr else ""
-    for pipe in (proc.stdout, proc.stderr):
-        if pipe:
-            pipe.close()
+        if proc.poll() is None:
+            if not reason:   # Ctrl-C, SIGTERM or an error here: pi and its commands are in sessions of their own
+                kill_descendants(proc.pid)   # first, while pi is still their parent
+                stop("interrupted")
+            try:
+                proc.wait(STOP_WAIT)
+            except subprocess.TimeoutExpired:
+                pass
+            finally:   # also when the first Ctrl-C or SIGTERM comes during that wait: nobody else would kill pi
+                if proc.poll() is None:
+                    try:
+                        kill_descendants(proc.pid)
+                    finally:
+                        stop_process(proc, 0)
+    reader.join(STOP_WAIT)
+    if reader.is_alive():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)   # what pi left in its own group; one in another session is let be
+        except OSError:
+            pass
+        reader.join(1)
+    if failed:
+        raise failed[0]
+    # pread: a process pi left behind shares the file's position
+    err = os.pread(said.fileno(), 4000, max(0, os.fstat(said.fileno()).st_size - 4000)).decode("utf-8", "replace")
+    said.close()
+    if not reader.is_alive():   # else close() would wait for it
+        proc.stdout.close()
     rc = STOP_CODES[reason] if reason else proc.returncode
     return "".join(lines), rc, reason or err[-400:], tool_timeouts
 
@@ -652,9 +713,8 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
         "changed": changed_files(cwd, before_git, before, head), "cwd": str(cwd), "session": session or "",
     })
-    now = git_head(cwd) if head else None
-    if now and now != head:
-        report["commits"] = f"{head[:7]}..{now[:7]}"
+    if moved := head_range(cwd, head):
+        report["commits"] = moved
     return report
 
 
@@ -677,6 +737,7 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
     """The offline supervised variant: the model does the task, then a second conversation with no memory of the
     first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most."""
     session = kw.pop("session", None) or f"auto-{int(time.time())}-{os.getpid()}"
+    head = git_head(cwd)
     report = delegate(task, cwd, session=session, **kw)
     report["reviews"] = []
     total = report.get("wall_s", 0.0)
@@ -693,6 +754,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
                                   "error": review.get("error") or ("" if review.get("ok") or review.get("stopped")
                                                                    else f"pi exit {review.get('exit')}"),
                                   "pi_output_tokens": review.get("pi_output_tokens", 0), "changed": tampered})
+        logs = report.get("logs", [])   # the last one stays the run that wrote `final`
+        report["logs"] = logs[:-1] + review.get("logs", []) + logs[-1:]
         if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
             break
         fix = delegate("A reviewer checked your work against the task and found these defects. Fix each one, run the "
@@ -704,8 +767,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         for k in ("retried", "logs"):
             report[k] = report.get(k, []) + fix.get(k, [])
-        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "commits")
-                       if k in fix})
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands") if k in fix})
+        report["commits"] = head_range(cwd, head) or ""   # the task's commits too, not only the fix's
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
     return report
@@ -717,6 +780,10 @@ def capped(text: str, log: str) -> str:
         return text
     return (f"{text[:1400]}\n[... {len(text) - REPORT_CHARS} characters left out: the whole text is the last assistant "
             f"message in {log} ...]\n{text[-600:]}")
+
+
+def listed(changed: list[str]) -> list[str]:
+    return changed[:60] + ([f"... and {len(changed) - 60} more"] if len(changed) > 60 else [])
 
 
 def format_report(r: dict) -> str:
@@ -744,9 +811,7 @@ def format_report(r: dict) -> str:
                      "follows)\n" + final)
     lines = [head, "", "## The local model's report", final, "",
              f"## Files changed ({len(r['changed'])})"]
-    lines += r["changed"][:60] or ["(none)"]
-    if len(r["changed"]) > 60:
-        lines.append(f"... and {len(r['changed']) - 60} more")
+    lines += listed(r["changed"]) or ["(none)"]
     if r.get("commits"):
         lines.append(f"HEAD moved during the run: {r['commits']}")
     if "commands" in r:
@@ -758,6 +823,8 @@ def format_report(r: dict) -> str:
             why = " ".join((rev.get("stopped") or rev.get("error") or "unknown").split())
             lines.append(f"(the review did not finish: {why}; the work is NOT reviewed; its last text follows)")
         lines.append(rev["verdict"] or "(no verdict)")
+        if changed := rev.get("changed"):
+            lines += [f"(the reviewer changed {len(changed)} file(s) itself)", *listed(changed)]
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
               f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
               + (f", {r['tool_timeouts']} tool call(s) killed after the tool timeout" if r.get("tool_timeouts") else "")
