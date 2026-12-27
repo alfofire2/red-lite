@@ -7,13 +7,14 @@ Track W of [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (plan page:
 
 - Implemented: W1 (the agent evaluation records the failed hidden cases and keeps the work; `xhard_report.py` shows
   them), W2 (the tool limit of `redlite delegate` follows the time that is left), W3 (the report of a run stopped by
-  the time limit says when a file last changed), W4 (the agent evaluation can give the worker a trial text).
+  the time limit says when a file last changed), W4 (the agent evaluation can give the worker a trial text), W5 (the
+  worker is told that exit code 137 is the tool limit).
 - Tested without a model: W1, with made-up suites and a fake driver (`tests/test_agent_eval.py`) and made-up result
   files (`tests/test_xhard_report.py`); W2 and W3, with fake `pi` scripts (`tests/test_worker.py`); W4, with a
   patched `run_pi` (`tests/test_worker.py`), a patched `delegate` (`tests/test_agent_eval.py`) and a fake launcher
-  and evaluator (`tests/test_xhard_run.py`).
+  and evaluator (`tests/test_xhard_run.py`); W5, with a patched `run_pi` (`tests/test_worker.py`).
 - Not run: no model, server, `pi` or `claude`. No agent run has written W1's new fields yet, none has run with
-  W2's limit, no real run has printed W3's line, and no trial text has reached a model.
+  W2's limit, no real run has printed W3's line, and no trial text or W5 sentence has reached a model.
 
 ## W1. Failed cases and the kept work
 
@@ -137,6 +138,38 @@ Checked on the Apple M4 Max 48 GiB on 2026-12-27, CPU only and with fakes: `test
 `TypeError: delegate() got an unexpected keyword argument 'note'`. `make test` and `scripts/dev/local_ci.sh` were not
 run for this package.
 
+## W5. The worker is told what exit code 137 means
+
+A command killed by the tool limit comes back as `(no output)` and `Command exited with code 137`. By the study of the
+logs of 2026-12-27 (not counted again here), in all 7 such events the model's next thought named memory.
+
+The user prompt of every attempt of `worker.delegate`, a retry's, the review's and the fix's too, now ends, after an
+empty line, with `worker.KILL_NOTE`:
+
+```
+A command that runs longer than 300 s without a timeout of its own is killed and shows exit code 137: that is the time limit, not memory.
+```
+
+- The number is the limit W2 gives this attempt, rounded down. With `--tool-timeout S` it is S and the words
+  `without a timeout of its own` are left out, because every call then gets S.
+- With `--tool-timeout 0` nothing is added. `inf`, which never kills either, adds nothing too.
+- A text of W4 comes after the sentence, after an empty line of its own.
+- The system prompt and the first line of the prompt, which is the task (or the retry note), are unchanged.
+
+The evaluation's `delegate` and `review` drivers call `worker.delegate`, and the planner of the `claude` driver calls
+`redlite delegate`, so their workers get the sentence; the `pi` driver starts `pi` itself and does not.
+
+No effect on results is claimed: none was measured, and it is not known whether the model uses the sentence. The logs
+of the next suite runs will hold such events: count what the model thinks after each. The sentence names one cause; a
+command that something else ends with exit code 137 is not covered by it.
+
+Checked on the Apple M4 Max 48 GiB on 2026-12-27, CPU only and with fakes: `test_worker.py` 83 tests,
+`test_agent_eval.py` 28, `test_xhard_report.py` 5, `test_xhard_run.py` 13 and `test_cli.py` 30 passed, and
+`ruff check redlite tests --select E9,F63,F7,F82` passed. Before the change the new test failed because the prompt was
+the task alone. Two tests of earlier packages changed: W4's now allows the sentence between the task and the trial
+text, and the reviewer's log test reads the first line of each prompt. `make test` and `scripts/dev/local_ci.sh` were
+not run for this package.
+
 ## Entries for shared files
 
 `CHANGELOG.md`:
@@ -154,6 +187,9 @@ run for this package.
   `agent_eval.py --append-system TEXT|FILE` (now for them too) and `--append-prompt FILE` (at the end of the worker's
   prompt; `{minutes}` is the time left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with
   `xhard_run.sh`. The reviewer does not get it; each record has `worker_text`, a hash of the two texts.
+
+- `redlite delegate` tells the model, at the end of its prompt, the tool limit in seconds and that a command it kills
+  shows exit code 137 (the time limit, not memory); with `--tool-timeout 0` nothing is added.
 
 `CLAUDE.md`, after the line of `scripts/dev/xhard_run.sh` in "Commands":
 
