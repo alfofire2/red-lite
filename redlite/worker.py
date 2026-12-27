@@ -26,7 +26,8 @@ LOOP_REPEATS = 6       # ...and this many copies of it back to back at the end o
 LOOP_MATCH = 0.9       # share of equal words that makes two copies the same (a counter may change between them)
 # The copies must also fill this many characters at the end: a drafted 16 by 16 grid of zeros (about 780) is one row 16
 # times, and no loop. The check runs every 2000 characters, so with 2000 a real loop is found at its first or second
-# check, and with more only at a later one. A grid from about 24 by 24 on is still taken for a loop.
+# check when its passage is short (up to about 650 characters; a longer one once six copies are written), and with more
+# only at a later one. A grid from about 24 by 24 on is still taken for a loop.
 LOOP_CHARS = 2000
 # What two copies are compared by: words, or single characters in scripts written without spaces (Thai, Lao, Myanmar,
 # Khmer, Chinese and Japanese with their punctuation), where a word would be a whole sentence.
