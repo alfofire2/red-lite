@@ -8,7 +8,7 @@
 # decode4  : same prompt, --cache-mib 4096 (bounded cache); one warm-up run first so the GGUF
 #            is in the page cache, as in the dev19/dev21 records
 # prefill  : redlite-engine logits, first 1100 tokens of tests/fixtures/long_context_prompt.txt
-#            ingested by the batched prefill in chunks of 512 (the default), --cache-mib 4096
+#            ingested by the batched prefill in chunks of 512 (--batch 512), --cache-mib 4096
 #            (one untimed warm-up run first, as for decode4, so the page cache state does not decide the number)
 # prefill8192 : same, 8192 ids (the fixture ids repeated, as in long_positions.sh)
 # prefill4  : 1100 and 8192 ids, --cache-mib 4096 with the engine's default chunk (2048 since dev34)
