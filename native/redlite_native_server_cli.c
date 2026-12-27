@@ -615,6 +615,7 @@ int main(int argc, char **argv) {
         if (ctx.nslots == 2) fprintf(stderr, "[redlite-server] 2 parallel requests (their decode steps run as pairs)\n");
     }
     ctx.states.max_bytes = (uint64_t)state_max_mib * 1024u * 1024u;
+    if (state_dir) rl_statecache_trim(&ctx.states);
     ctx.mtp_max_context = mtp_max_context;
     if (steer_path) {
         if (!rl_engine_load_steering(e, steer_path, steer_first, steer_last, 0.0f, error, sizeof(error))) {

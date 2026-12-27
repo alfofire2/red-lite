@@ -5,7 +5,7 @@
  "os": "macOS 27.3.1 (26C91)",
  "model": "ISTA-DASLab IQ3_S, Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf, with the n-gram table Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
  "doc": "docs/REDLITE_DEV88_MEMORY.md (\"How memory is measured\", \"Four fixes\", \"Memory\"); docs/REDLITE_DEV88_SERVICE.md (\"B1. Idle unload in redlite-qwen4-server\", \"Checks on the merged branch\")",
- "note": "Process footprints in GiB, field observations. The footprint leaves out the mapped dense weights (about 3 GiB, an estimate). No speed is recorded here: part of the runs was made while the Mac's GPU was held back, which does not affect a footprint.",
+ "note": "Process footprints in GiB, field observations. A run made on another day than the date above has its own. The footprint leaves out the mapped dense weights (about 3 GiB, an estimate). The only speeds here are in growing_state_speed, measured with the GPU checked before and after; part of the runs of 2026-12-25 was made while the Mac's GPU was held back, which does not affect a footprint. The growing state is the default since 2026-12-26; runs called \"whole context at open\" are RL_QWEN4_GROW=0 today.",
  "context_state": {
   "command": "scripts/dev/gpu_job.sh python3 scripts/dev/qwen4_ctx_mem.py --model MODEL --ple TABLE --needle needle-src/scripts/dev/needle_check.py --context 131072 --tokens 20000 --tag TAG --out DIR (the command of the 21,579-token baseline; the page gives none for the 128,421-token runs)",
   "server": "--context 131072 --cache-mib 18432, chunks of 2048, K/V in float32; --mtp (one draft) where mtp is true",
@@ -69,6 +69,143 @@
     "runs": 1,
     "maximum_gib": 25.639,
     "after_second_turn_gib": 25.312
+   },
+   {
+    "what": "after the four fixes, whole context at open (RL_QWEN4_GROW=0)",
+    "date": "2026-12-26",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.208,
+    "after_second_turn_gib": 26.205
+   },
+   {
+    "what": "the step of 16384 as the default",
+    "date": "2026-12-26",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.395,
+    "after_second_turn_gib": 26.205
+   },
+   {
+    "what": "after the four fixes, whole context at open (RL_QWEN4_GROW=0)",
+    "date": "2026-12-26",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.208,
+    "after_second_turn_gib": 26.205,
+    "by": "the reviewer of C2b"
+   },
+   {
+    "what": "the step of 16384 as the default",
+    "date": "2026-12-26",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.469,
+    "after_second_turn_gib": 26.205,
+    "by": "the reviewer of C2b"
+   },
+   {
+    "what": "the step of 16384 as the default, after C3: the room for the prompt made in one grow (under the first budget rule, which did not refuse it)",
+    "date": "2026-12-26",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "grows": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.21,
+    "after_second_turn_gib": 26.208
+   }
+  ]
+ },
+ "growing_state_speed": {
+  "date": "2026-12-26",
+  "command": "scripts/dev/gpu_job.sh python3 scripts/dev/qwen4_ctx_mem.py --model MODEL --ple TABLE --needle needle-src/scripts/dev/needle_check.py --context 131072 --tokens 20000 --tag TAG --out DIR",
+  "commit": "19916b5",
+  "order": "a discarded run, then whole context (RL_QWEN4_GROW=0) and growing (16384) alternated, the whole context first in each pair; prompt of 21,579 tokens, decode of the 300-token second turn",
+  "rule": "no median more than 2 % below the whole context",
+  "gpu_check": "redlite-gpu-clamp 10: verdict full before and after each series",
+  "series": [
+   {
+    "started": "10:19",
+    "whole_prefill_tok_s": [
+     878.0,
+     939.3,
+     983.2
+    ],
+    "growing_prefill_tok_s": [
+     900.7,
+     996.3,
+     981.7
+    ],
+    "whole_decode_tok_s": [
+     86.8,
+     85.2,
+     85.9
+    ],
+    "growing_decode_tok_s": [
+     85.6,
+     84.7,
+     87.3
+    ],
+    "whole_maximum_gib": [
+     26.015,
+     26.015,
+     26.016
+    ],
+    "growing_maximum_gib": [
+     21.246,
+     21.245,
+     21.246
+    ],
+    "gpu_ms_per_buffer": [
+     11.68,
+     11.66
+    ]
+   },
+   {
+    "started": "10:40",
+    "whole_prefill_tok_s": [
+     895.1,
+     979.6,
+     1001.2
+    ],
+    "growing_prefill_tok_s": [
+     962.1,
+     1007.7,
+     1011.0
+    ],
+    "whole_decode_tok_s": [
+     84.1,
+     83.4,
+     85.5
+    ],
+    "growing_decode_tok_s": [
+     83.2,
+     83.4,
+     85.4
+    ],
+    "whole_maximum_gib": [
+     26.015,
+     26.015,
+     26.013
+    ],
+    "growing_maximum_gib": [
+     21.245,
+     21.246,
+     21.245
+    ],
+    "gpu_ms_per_buffer": [
+     11.65,
+     11.71
+    ]
    }
   ]
  },
@@ -83,7 +220,8 @@
      0.22,
      0.22,
      0.22
-    ]
+    ],
+    "state": "whole context at open"
    },
    {
     "date": "2026-12-26",
@@ -93,6 +231,19 @@
      0.22,
      0.22,
      0.22
+    ],
+    "state": "whole context at open"
+   },
+   {
+    "date": "2026-12-26",
+    "state": "the step of 16384 as the default",
+    "command": "the same with --mtp alone (one draft, not two)",
+    "by": "the reviewer of C2b, one run; another job ran beside it",
+    "loaded_gib": 18.99,
+    "unloaded_gib": [
+     0.22,
+     0.22,
+     0.23
     ]
    }
   ]

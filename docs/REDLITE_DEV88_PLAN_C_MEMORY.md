@@ -187,8 +187,9 @@ release_1s_mib=N
 - **Rule 3, is a released buffer given back at once:** "small" means at most 5 % of the three buffers (154 MiB of 3072),
   by the median of the three runs. `release_now_mib` small: **at once**. Otherwise, `release_100ms_mib` or
   `release_1s_mib` small: **late**; C2 then reports the transient of a grow (`max_footprint_gib` less
-  `requests[0].footprint_gib`) and C3's budget counts the old buffers as still held. None of the three small: stop after C1 and report,
-  because a grow would hold the old and the new state together.
+  `requests[0].footprint_gib`) and C3's budget counts the old buffers as still held (corrected 2026-12-27 after C3:
+  the budget counts twice the longest buffer replaced, not all the old buffers). None of the three small: stop after
+  C1 and report, because a grow would hold the old and the new state together.
 - What moves into `qwen4_ctx_mem.py` is the whole private runner: the `rusage`, `swap_mib` and `vm` readers, the watcher
   thread with its two limits (footprint above `--limit-gib`, swap grown by more than 1 GiB: the server is killed and
   `killed` says why), the needle request of 64 tokens and the second turn of 300. What changes:
@@ -858,6 +859,103 @@ WHAT_DID_NOT_WORK: the numbers, if the default ends at 0. FINDINGS and the READM
 
 ---
 
+## C2b: The growing state on by default (the integrator's decision of 2026-12-26)
+
+**Outcome:** without any switch `redlite-qwen4-server` and `redlite-qwen4 generate --metal` take memory for the context
+in use: at a prompt of 21,579 tokens the server's maximum footprint is about 21.2 GiB, not 26.0. `RL_QWEN4_GROW=0` gives
+the whole context at open, as before.
+
+**Why now.** C2 left the default at 0 for two reasons: the limits of a full context were missed by 0.07 and 0.22 GiB (the
+moment of the last grow), and its speed pairs ran on a machine whose GPU macOS's thermal manager was holding back. On
+2026-12-26, after a restart, the integrator repeated the pairs with the GPU's state checked before and after
+(`verdict: full`): two series, each a discarded run and three alternated pairs of the baseline command. Their logs are
+`$REDLITE_MAIN/.deps/dev88/C2speed/pairs.log` and `pairs2.log`; per run there are `<tag>.out`, `<tag>.json` and
+`<tag>.server.log` in that directory (`w1` to `w6` the whole context, `g1` to `g6` the step 16384). First series, 10:19 to
+10:22, sixteen minutes after the boot, prefill still rising from run to run: prefill 878.0, 939.3, 983.2 tok/s whole
+against 900.7, 996.3, 981.7 growing; decode of the second turn 86.8, 85.2, 85.9 against 85.6, 84.7, 87.3 tok/s; maximum
+26.015 against 21.246 GiB. The decision: the step is on by default. About 0.3 GiB more for a moment, at the last grow of
+a full context, is accepted for 4.77 GiB less at 21,579 tokens.
+
+Branch `dev88/context-default` (the chain's stacked branch), before C3.
+
+**Files**
+
+| Modify | Search for |
+| --- | --- |
+| `native/redmetal_qwen4.m` | `which says why it is not the default` |
+| `native/redlite_native_qwen4.h` | `the default, 0,` in the comment above `rl_qwen4_metal_reserve` |
+| `docs/REDLITE_DEV88_MEMORY.md` | "Scope boundary", "How the state grows", the last paragraph of "Memory", "The pause of a grow", "Speed", "Checks" |
+
+**Decisions**
+
+- One constant: unset means 16384 (`: 16384u`), with the comment
+  `/* dev88: the step measured in docs/REDLITE_DEV88_MEMORY.md; RL_QWEN4_GROW=0 is the whole context at open */`. The
+  header comment becomes: "The state starts at RL_QWEN4_GROW positions (default 16384; 0 = the whole context at open)
+  and grows by itself in such steps."
+- Nothing else in the code changes, and no test is edited to pass. A model-free test that fails with the new default is
+  a finding: stop and report.
+- The speed rule, per series: the median of the three growing runs is no more than 2 % below the median of the three
+  whole runs, for the prefill and for the decode of the second turn. Compute it from the two logs. If a series breaks
+  the rule for either number, do not flip: report.
+- The evidence on the real model. Everything through the lock, one command at a time, output under `$DEV88_OUT/C2b/`,
+  both tools built in the worktree after the flip:
+  1. `RL_QWEN4_GROW=1024 REDLITE_QWEN4_PLE="$PLE" REDLITE_QWEN4_CACHE_MIB=18432 $GPU scripts/dev/qwen4_metal_check.sh "$MODEL" --long`:
+     exit 0, every `qwen4.` line `OK`, among them `qwen4.state_grow: OK`.
+  2. The same command without `RL_QWEN4_GROW`: the new default.
+  3. `RL_QWEN4_GROW=128 $GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --mtp --mtp-depth 2 --mtp-pmin1 0.7`:
+     the grow line `PASS` and `QWEN4 SERVER CHECK: YES`.
+  4. `RL_QWEN4_GROW=1024 $GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --state --mtp`: the grow
+     line `PASS` and `QWEN4 STATE CHECK: YES`.
+  5. `RL_QWEN4_GROW=128 $GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --unload --mtp --mtp-depth 2 --mtp-pmin1 0.7`:
+     `QWEN4 UNLOAD CHECK: YES`. Idle unload came after C2: a state that has grown was never unloaded and loaded again.
+  6. Half-precision K/V, Metal against Metal (it is not parity-exact against the CPU). With
+     `P="$(head -c 9000 docs/FINDINGS.md)"`, run
+     `.deps/redmetal/redlite-qwen4 generate "$MODEL" --ple "$PLE" --prompt "$P" --metal --kv f16 --batch 512 --mtp --max-tokens 120 --cache-mib 18432 --context 8192`
+     once with `RL_QWEN4_GROW=0` and once with `RL_QWEN4_GROW=1024 RL_QWEN4_GROW_LOG=1`: the two standard outputs are
+     the same bytes and not empty, and the second run's standard error has at least one `state grown` line.
+  7. The full context on the healthy machine: the baseline command with `--tokens 118000` (128,421 tokens), once with
+     `--env RL_QWEN4_GROW=0` (the cell C2 did not measure: the whole context with `--mtp`) and once at the default.
+     For each: the maximum, the footprint after, the three passphrases found, the same texts; for the second also the
+     grows (how many, MiB copied, ms each) from its server log.
+- C2's memory limits stay as written. The page says which were missed and that the step went on by default anyway.
+- Speed is not measured in this package: the pairs are done. No time of these runs is reported as a speed.
+
+**Steps**
+
+- [ ] 1. Precondition: the last line of both logs is `PAIRS DONE`, and each has two `verdict: full` lines. Compute the
+  four medians of each series and the rule. If a log is missing or incomplete, or the rule is broken, stop and report.
+- [ ] 2. Change the constant and the two comments. `bash scripts/build_qwen4_server.sh`, then
+  `$GPU bash scripts/build_qwen4_metal.sh > "$DEV88_OUT/C2b/metal.log" 2>&1` (the model-free test at the new default
+  and at `RL_QWEN4_GROW=8`), then `$GPU bash scripts/build_qwen4.sh`. Commit (`dev88: the Qwen4 state grows by default`).
+- [ ] 3. Start evidence 1 first (it takes more than an hour on the CPU reference), then 2 to 7 in order.
+- [ ] 4. Update the result page (below). Commit.
+- [ ] 5. Acceptance.
+
+**Acceptance**
+
+- The seven lines of evidence as decided above.
+- A baseline run at the default (`--tokens 20000`, no `--env`): `max_footprint_gib` between 21.0 and 21.5.
+- `$GPU scripts/dev/local_ci.sh`: `LOCAL CI: PASS`. `git status`: clean.
+
+**Traps**
+
+- `qwen4_server_check.py` and `qwen4_ctx_mem.py` run `.deps/redmetal/redlite-qwen4-server` of the worktree: build it
+  after the flip, or the runs test the old default. The acceptance run above is the check that the new one is in.
+- At the default step nothing grows before 16384 positions: the small steps (128, 1024) are what make the short checks
+  grow.
+- A worktree has no `models/`: the files come from `$MODEL` and `$PLE`.
+
+**Result page.** In `docs/REDLITE_DEV88_MEMORY.md`: "Scope boundary" and "How the state grows" (the default, the date,
+who decided); the last paragraph of "Memory" (the decision, with the full-context numbers of evidence 7 beside C2's);
+"The pause of a grow" (the lines of the healthy machine); "Speed" (a table for 2026-12-26 with both series: medians,
+lowest to highest, the ratio, the GPU verdicts before and after from the logs, and the sentence that the first series
+ran while the prefill was still rising after the boot; the table of 2026-12-25 stays, marked as taken on the held-back
+GPU); "Checks" (one line for each of 1 to 6). Under "Entries for shared files": `CHANGELOG.md` (the step is the
+default), `CLAUDE.md` (the `RL_QWEN4_GROW=0|N` line of the command list), the sentences of `docs/FINDINGS.md` section 12
+and of `README.md` that call the growing state opt-in (quote each and give its new wording),
+`benchmarks/m4max-dev88-qwen4-memory.json` (the pairs as a record: say which fields), `docs/WHAT_DID_NOT_WORK.md` (the
+limits that were missed stay missed).
+
 ## C3: Server reserve, memory budget, launcher default context
 
 **Outcome:** a request that needs a longer state gets it before the first token. When there is no memory, a prompt that
@@ -946,8 +1044,15 @@ start: report.
     (`docs/WHAT_DID_NOT_WORK.md`, "`redlite gpu-limit` on 48 GiB Macs"). 0.70 is `NATIVE_WORKING_SET_FRACTION` of
     `redlite/planner.py`, the limit behind the launcher's warning; name it in the comment. By this page's estimates it lets
     131072 (about 29 GiB) and 196608 (32.5) fill up, and stops a float32 262144 (36) before its end.
+    (corrected 2026-12-27 after C3: with the bytes counted as first written in the next point, a walk of grows of
+    16384 positions, as a conversation would make them, was refused at 147456 positions of 196608. With the corrected
+    count 196608 fills up, and a float32
+    262144 stops at 229376 when it grows by steps, but not when a server's first prompt fills it: the prefill scratch
+    is not counted.)
   - The bytes the grow adds: over the attention layers and the MTP block, the new sizes by the formulas of C2 minus the
     lengths of the buffers there. If C0's rule 3 said "late", do not subtract: the old buffers still count.
+    (corrected 2026-12-27 after C3: The bytes the grow adds: the new sizes minus the lengths there, plus twice the
+    longest buffer replaced (rule 3: late).)
   - `RL_QWEN4_GROW_BUDGET_MIB=N` replaces the budget (tests). The last number of the `RL_QWEN4_GROW_LOG` line becomes the
     budget in use instead of `recommendedMaxWorkingSetSize`.
 - **The launcher.** After the line that starts `[redlite] native Qwen4 server:` it prints

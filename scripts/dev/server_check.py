@@ -57,6 +57,15 @@ def random_key():
         yield f.name, {"Authorization": f"Bearer {key}"}
 
 
+def leftover(state_dir) -> Path:
+    """dev88: plants what a killed checkpoint write leaves in a --state-dir: NAME.rlst.PID.tmp of a process that is gone."""
+    p = subprocess.Popen([sys.executable, "-c", ""])
+    p.wait()
+    f = Path(state_dir) / f"0011223344556677-8899aabbccddeeff.rlst.{p.pid}.tmp"
+    f.write_bytes(b"x")
+    return f
+
+
 def key_check(port: int, auth: dict) -> bool:
     """dev88: the server started with --api-key-file asks for the key: the file it read reached the server core."""
     body = {"messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 1}
@@ -175,7 +184,8 @@ def multi_turn(bin_dir: Path, model: str, cache_mib: str, port: int, max_tokens:
 
 def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) -> bool:
     """dev43: a long prompt on a server with --state-dir, then the same request after a restart: the second
-    server restores the stored chunk-aligned prefix (cached_tokens > 0) and answers identically."""
+    server restores the stored chunk-aligned prefix (cached_tokens > 0) and answers identically. dev88: the second server,
+    and then redlite-generate on a short prompt that stores nothing, remove a killed write's file when they open the folder."""
     import tempfile
     fixture = (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "long_context_prompt.txt").read_text()
     body = {"messages": [{"role": "user", "content": fixture * 3 + "\nSummarize the text above in two sentences."}],
@@ -183,9 +193,11 @@ def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) ->
     with tempfile.TemporaryDirectory() as state_dir:
         answers = []
         for run in ("first", "restart"):
+            killed = leftover(state_dir) if run == "restart" else None
             srv, port = start_server(bin_dir, model, cache_mib, "--state-dir", state_dir, "--context", "8192")
             if not srv:
                 return False
+            server_cleans = killed is not None and not killed.exists()   # before any request: a stored checkpoint trims as well
             try:
                 content, usage, ttft = stream_chat(port, body)
             finally:
@@ -195,8 +207,14 @@ def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) ->
             answers.append((content, cached, rc))
         ok = (answers[0][1] == 0 and answers[1][1] >= 2048 and answers[0][0] == answers[1][0] and bool(answers[0][0])
               and answers[0][2] == 0 and answers[1][2] == 0)
+        killed = leftover(state_dir)
+        gen = subprocess.run([str(bin_dir / "redlite-generate"), model, "--prompt", PROMPT, "--max-tokens", "1", "--temperature", "0",
+                              "--cache-mib", cache_mib, "--state-dir", state_dir], capture_output=True)
+        generate_cleans = gen.returncode == 0 and not killed.exists()
+    print(f"a killed write's file removed at the start: redlite-server {'yes' if server_cleans else 'NO'}, redlite-generate "
+          f"{'yes' if generate_cleans else 'NO'} (exit {gen.returncode})")
     print(f"state restart: {'identical greedy answer' if ok else 'MISMATCH'}")
-    return ok
+    return ok and server_cleans and generate_cleans
 
 
 def parallel(bin_dir: Path, model: str, max_tokens: int) -> bool:

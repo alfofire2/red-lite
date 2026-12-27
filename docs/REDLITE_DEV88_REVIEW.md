@@ -4,8 +4,7 @@ Before the next release, everything that entered `main` after `v0.11.0` (up to `
 added, 730 removed) was read again on 2026-12-26 by reviewers that had not written it. They reported fifteen defects.
 Each one then went to a second reviewer, who had to reproduce it or show it in the code and could refute it: all
 fifteen were confirmed. Two matter to anyone who uses the servers or `redlite delegate`; thirteen are small. Fourteen
-are fixed here, each with a test that failed first. One waits for the pull request of track C3, which changes the same
-file.
+were fixed at once, each with a test that failed first; the last one (Q0) with track C, which changed the same file.
 
 The review itself ran without a model and without the GPU: the servers with the echo backend, the launcher with fake
 engines and a fake pi, the release scripts in temporary repositories with a fake `gh`, and once the real pi 1.3.0
@@ -13,7 +12,8 @@ against a stand-in server on localhost. The fixed server core then ran once agai
 fixes were checked*).
 
 Two more rounds followed, on the evening of 2026-12-26 and on 2026-12-27 (sections *A second round* and *A third
-round*): 24 and 19 more findings, every one confirmed, all fixed but four that wait for track C3.
+round*): 24 and 19 more findings, every one confirmed. All are fixed but one, the missing checksum of Qwen3
+checkpoints (Q3); three about the same files were fixed with track C.
 
 ## What was read
 
@@ -62,7 +62,7 @@ stand-in server through the real pi with one request each, and a task that start
 | L3 | `redlite/worker.py:672` | yes | `delegate --review N` showed the half sentence of a review that was stopped as its verdict | `(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`; the exit code stays 0 and `reviews[].ok` is false | `test_a_review_that_did_not_finish_is_not_shown_as_a_verdict` |
 | L4 | `redlite/worker.py:135` | yes | event logs, sessions and the server log under `~/.cache/redlite` were readable by every user of the Mac; they quote tasks, source files and command output | the folder is 0700 (set so when it exists), a log written to a folder the caller names is 0600 | `PrivateStateTests` in `test_worker.py` |
 | L5 | `redlite/worker.py:443` | yes | a `--cwd` that is not a directory ended in a traceback, after a server might have been started | `DELEGATE FAILED: --cwd DIR: not a directory`, before any server is probed | `test_a_missing_cwd_fails_before_any_server_is_probed_or_started` |
-| Q0 | `native/redlite_native_qwen4_server_cli.c:229` | half | without `--ple`, an n-gram table (part 2 of a build) replaced on disk is not noticed by the reload after an idle unload (new) nor by the tag of a checkpoint, which hashes part 1's size twice (in 0.11.0) | not fixed here: it goes with track C3, which changes the same file | |
+| Q0 | `native/redlite_native_qwen4_server_cli.c:229` | half | without `--ple`, an n-gram table (part 2 of a build) replaced on disk is not noticed by the reload after an idle unload (new) nor by the tag of a checkpoint, which hashes part 1's size twice (in 0.11.0) | fixed with track C: the server names part 2 itself, so the reload refuses a replaced one and the tag holds its size | the table path cases of `redlite-qwen4-offline-test`; on a real model `scripts/dev/qwen4_server_check.py MODEL_PART_1 --unload` without `--ple` (the reload only; the tag was read, not tested) |
 | R0 | `scripts/release.sh:140` | no (the script is new) | `build` accepted binaries of another commit when `HEAD` moved while they were compiled | the commit the checks were made on is kept: `build` refuses and removes its tarball when `HEAD` is elsewhere, `BUILDINFO` is compared with that commit, and `publish` tags it | `test_build_refuses_when_head_moves_during_the_build`, `test_publish_without_yes_changes_nothing` |
 | R1 | `scripts/package_release.sh:64` | yes, the released tarball is clean | the Python part of the tarball was a copy of two folders, so a file git ignores (`.DS_Store`, a log) went into the public tarball; the clean-tree check does not see such files | only tracked files are copied, with the content of the working tree; the list and content of the packaged Python files did not change, and nothing of the 0.11.0 tarball is lost | `test_only_tracked_files_as_they_are_in_the_working_tree`, `test_without_git_the_folders_are_copied_whole` |
 | R2 | `scripts/release.sh:121` | no | `--allow-no-macos-ci`, meant for a job the runner dropped, also let a macOS job through that ran and failed | a failure is refused with the flag too; for the rest the refusal and the note say what was found (cancelled, still running, none); a successful rerun wins | `test_a_macos_job_that_failed_is_not_waived`, `test_the_macos_refusal_and_the_note_name_what_was_found` |
@@ -129,7 +129,9 @@ during a server's load, twice, followed by Ctrl-C or SIGTERM during the clean-up
 
 ## Left as it is
 
-- **Q0**, until track C3 is merged.
+- **Q3** (second round): Qwen3 checkpoints have no checksum, so a file damaged in place with the right length is
+  loaded. A checksum changes the file format in the engine's state path, which is more than a review fix;
+  [REDLITE_DEV43_STATE_CACHE.md](REDLITE_DEV43_STATE_CACHE.md) says so.
 - `redlite serve --qwen4` on llama.cpp without a key warns that the server "answers anyone who reaches it" also for a
   list of loopback addresses and for a socket path. The warning is wrong there and errs on the safe side.
 - In a `--host` list that holds `::`, llama-server listens on IPv6 only, while the port check also looks for an IPv4
@@ -178,12 +180,15 @@ gaps in the tests on a defect planted for it:
 
 The sanitized protocol tests, run with the stricter helper, showed no report that had been hidden until then.
 
-Still open, for the pull request of track C3, which changes the same code:
+Four were about the files in `--state-dir`. Three are fixed with track C, which changed the same code; the tests are
+in `redlite-statecache-offline-test`, without a model:
 
-| What | Where | Weight |
-| --- | --- | --- |
-| After an upgrade, or a change of `--mtp` or `--batch`, an old checkpoint in `--state-dir` is neither restored nor replaced: its prompt is read cold every time until the size limit evicts the file | `native/redlite_native_qwen4_server_cli.c` | important |
-| `redlite-server` and `redlite-generate`: a checkpoint larger than `--state-max-mib` removes every other checkpoint and then itself; Qwen3 checkpoints have no checksum; a checkpoint write that is killed leaves a `.tmp` file for good | `native/redlite_native_statecache.c` | minor |
+| | What was wrong | What happens now | Test |
+| --- | --- | --- | --- |
+| Q1, important | After an upgrade, or a change of `--mtp` or `--batch`, an old checkpoint of `redlite-qwen4-server` was neither restored nor replaced: its prompt was read cold every time until the size limit evicted the file | A file counts as stored only when its header, length and ids fit; any other file under that name is replaced (a directory there is not: the store fails and is logged at each try) | `replaced_test`; with a model `scripts/dev/qwen4_server_check.py --state` |
+| Q2 | `redlite-server` and `redlite-generate`: a checkpoint larger than `--state-max-mib` removed every other checkpoint and then itself | It is not written and removes nothing; one line on stderr per process. The Qwen4 server uses the same guard in place of its own | `limit_test` |
+| Q3 | Qwen3 checkpoints have no checksum | Not fixed: see *Left as it is* | |
+| Q4 | A checkpoint write that was killed left a `.tmp` file for good | The trim removes it when no process has its pid; it also runs when a folder is opened | `leftover_test`; with a model `qwen4_server_check.py --state` and `server_check.py --state-restart` |
 
 What that round ran and found sound: the Anthropic event stream on twelve kinds of ending, and a storm of SIGTERMs
 with requests running, queued, half sent and counting, on ASan and ThreadSanitizer builds of the echo server: every
@@ -230,21 +235,31 @@ used more experts than half the cache holds, and it is refused now as well.
 
 - **Tested without a model:** every fix, by the tests named above with the echo backend, fake engines, a fake pi and a
   fake `gh`.
-- **Validated on a real model:** only the server core's fixes, once, by the Qwen4 server check on ISTA IQ3_S with MTP
-  depth 2 on the Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-26). `redlite-server` (Qwen3-Next) shares the core and
-  was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the merged fixes
-  (`00c6459`) ran `scripts/dev/local_ci.sh` and three checks with a model on the same Mac, all passing: the Qwen4
-  server check with MTP depth 2, the idle unload check, and `scripts/dev/server_check.py` on Qwen3-Next IQ2_XXS.
-  The fixes of the second and third rounds, merged (`982c19b`), ran on the same Mac on 2026-12-27 from 05:27 to
-  05:48: `scripts/dev/local_ci.sh`, the Qwen4 server check with MTP depth 2 and `scripts/dev/server_check.py` on
-  Qwen3-Next IQ2_XXS, all passing; `redlite-server --batch 4096` refused at once, and the binary from before that
-  fix failing on a 5596-token prompt with `invalid batched top-k pair layout` (every expert resident, and the
-  4096 MiB cache); two xhard tasks through `redlite delegate` and the native server, whose runs both ended
-  normally: one solution passed its hidden check (16/16), the other did not (20/30).
-  The first hosted macOS job of that pull request then failed in one of the five new tests of the test helper,
-  very likely because its stand-in for the server, a shell script, missed its SIGINT (trap 6 of the entry in
-  [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md), with the counts measured on a hosted runner). The stand-in was
-  rewritten as a Python script; no code of the servers or of the launcher changed.
+- **The state files (Q0, Q1, Q2, Q4), on 2026-12-27:** tested without a model by the tests named above. On the Apple
+  M4 Max 48 GiB (macOS 27.3.1), `scripts/dev/local_ci.sh` and, with models, the Qwen4 state, idle unload and reserve
+  checks with one draft on ISTA IQ3_S, the check of a replaced part 2 on UD-Q4_K_XL (the server from before the fix
+  answers 200 there and fails it), a stale file replaced and then restored on ISTA IQ3_S, and
+  `scripts/dev/server_check.py --state-restart` on Qwen3-Next IQ2_XXS passed on `fbb1e7d`, before `main` was merged
+  into the branch; on the merged branch `scripts/dev/local_ci.sh` passed again (2026-12-27, 10:48 to 11:01), the
+  checks with a model were not repeated there. The Qwen4 state check now plants a stale checkpoint and a killed
+  write's file, `--state-restart` such a file for `redlite-server` and one for `redlite-generate`; on the programs
+  from before the fixes both checks fail on those lines and on nothing else. Q2 was not provoked with a model, and
+  nothing of the state files was built on Linux before the hosted run of this pull request.
+- **Validated on a real model, of the first round:** only the server core's fixes, once, by the Qwen4 server check on
+  ISTA IQ3_S with MTP depth 2 on the Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-26). `redlite-server` (Qwen3-Next)
+  shares the core and was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the
+  merged fixes (`00c6459`) ran `scripts/dev/local_ci.sh` and three checks with a model on the same Mac, all passing:
+  the Qwen4 server check with MTP depth 2, the idle unload check, and `scripts/dev/server_check.py` on Qwen3-Next
+  IQ2_XXS. The fixes of the second and third rounds, merged (`982c19b`), ran on the same Mac on 2026-12-27 from 05:27
+  to 05:48: `scripts/dev/local_ci.sh`, the Qwen4 server check with MTP depth 2 and `scripts/dev/server_check.py` on
+  Qwen3-Next IQ2_XXS, all passing; `redlite-server --batch 4096` refused at once, and the binary from before that fix
+  failing on a 5596-token prompt with `invalid batched top-k pair layout` (every expert resident, and the 4096 MiB
+  cache); two xhard tasks through `redlite delegate` and the native server, whose runs both ended normally: one
+  solution passed its hidden check (16/16), the other did not (20/30). The first hosted macOS job of that pull request
+  then failed in one of the five new tests of the test helper, very likely because its stand-in for the server, a
+  shell script, missed its SIGINT (trap 6 of the entry in [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md), with the
+  counts measured on a hosted runner). The stand-in was rewritten as a Python script; no code of the servers or of the
+  launcher changed.
 - **Not run:** a browser against a server without a key (the rule for `Origin` was tested with hand-made requests); a
   restart of the login service under a running request (the service has never been installed on a Mac); the real
   llama-server with a list or a socket path as host; a real release, the real `gh` or `origin`; a Mac with 24 GiB;

@@ -3,13 +3,20 @@
 ## Unreleased
 
 **Memory (dev88).** The memory of the Qwen4 native runtime's context (`docs/REDLITE_DEV88_MEMORY.md`), measured on the
-M4 Max 48 GiB on 2026-12-25 with ISTA-DASLab IQ3_S at context 131072.
+M4 Max 48 GiB on 2026-12-25 and 2026-12-26 with ISTA-DASLab IQ3_S at context 131072.
 
-- **A state that grows, opt-in:** `redlite-qwen4-server` and `redlite-qwen4` can take memory for the context in use
-  (`RL_QWEN4_GROW=16384`; unset, the whole context at open, as before). A 21,579-token prompt peaks at 21.25 GiB instead
-  of 26.02, outputs bit-identical. It is not the default: a full context peaks about 0.3 GiB higher while the state grows
-  for the last time, and two of the plan's limits were missed (26.468 GiB against 26.4 with MTP; 0.323 GiB above the
-  whole-context run without it, 0.1 allowed). Its cost in speed is not settled.
+- **A state that grows with the context in use, on by default:** `redlite-qwen4-server` and `redlite-qwen4 ...
+  --metal` take memory in steps of 16384 positions (`RL_QWEN4_GROW=N`; `RL_QWEN4_GROW=0` is the whole context at open,
+  as before). A 21,579-token prompt peaks at 21.25 GiB instead of 26.02, outputs bit-identical. In two series of three
+  alternated pairs (2026-12-26) no median speed was more than the allowed 2 % below the whole context's. A full
+  context reached in steps peaked 0.2 to 0.3 GiB higher for a moment, and missed two of the plan's limits; the step is
+  the default anyway. A single large prompt now grows the state once ("Room before the first token"): one run of
+  128,421 tokens with one draft peaked at 26.210 GiB, against 26.208 with the whole context.
+- **Room before the first token:** `redlite-qwen4-server` makes room for a request before it starts and answers 400
+  `context_length_exceeded` when the prompt has no room; an answer that finds no more memory ends with `length` and
+  the conversation stays; a grow is refused above a budget, 70 % of the Mac's memory or Metal's own limit if that is
+  lower (the scratch of a first long prompt is not counted in it); `redlite serve --qwen4 --native` prints an estimate
+  of the server's memory after a short conversation and with the whole context in use.
 - **Four memory fixes, Qwen4 Metal:** the indexer's block scores are sized from the positions in use; an MTP input buffer
   replaced by a longer one is released; the attention partials of a context above 131072 take no more than at 131072; the
   copy to the CPU reference waits for the MTP block's steps in flight.
@@ -149,8 +156,9 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
 - **`redlite-qwen4-server --idle-unload S`**, also through `redlite serve --qwen4 --native` and `redlite delegate --native`: the
   model leaves memory after S seconds without a request and is loaded again for the next one; with `--state-dir` the
   conversation is kept. `/health` says `"loaded":false` meanwhile. One run on a held-back GPU with the files in the file
-  cache: footprint 24.61 GiB loaded and 0.22 GiB unloaded, reloads of 2.6 to 2.8 s. A load that fits only by swapping is not
-  noticed, and weeks of such cycles are not measured. `--idle-unload` without `--qwen4` is now an error; it used to be ignored.
+  cache: footprint 24.61 GiB loaded (with the whole context at open, before the growing state became the default) and
+  0.22 GiB unloaded, reloads of 2.6 to 2.8 s. A load that fits only by swapping is not noticed, and weeks of such
+  cycles are not measured. `--idle-unload` without `--qwen4` is now an error; it used to be ignored.
 - **The port and `--state-dir` before the model:** `redlite-qwen4-server` checks both before it loads, so a busy port or a bad
   directory fails at once. `redlite serve --qwen4` looks at the port before it starts either engine (exit 2), and an address
   that cannot be taken at all is named with its reason.
@@ -220,8 +228,7 @@ model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48
   `build` refuses and removes its tarball when `HEAD` moved since the checks, and `publish` tags the checked commit;
   `scripts/package_release.sh` copies only tracked files of the launcher and the skill, so an ignored file cannot
   enter the tarball (the packaged Python files are the same as before).
-- **Not fixed here:** without `--ple`, an n-gram table replaced on disk is not noticed by the reload after an idle
-  unload nor by a checkpoint's tag. It goes with the growing state's pull request.
+- The fifteenth, a replaced n-gram table that went unnoticed without `--ple`, is fixed with the state files below.
 
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 
@@ -238,7 +245,7 @@ commands the pages give: 24 and 19 findings, every one confirmed by a second rea
 (`docs/REDLITE_DEV88_REVIEW.md`). Nine of the second round's were corrected with the first round; its launcher and
 test findings and all nineteen of the third are fixed here: each defect in the code with a test that failed first,
 each gap in the tests with a test that fails on a defect planted for it; two of the nineteen were lines of
-`CLAUDE.md`. Four about the files in `--state-dir` stay open for the pull request that changes the same code. Tested
+`CLAUDE.md`. Of the four about the files in `--state-dir`, three are fixed in the entry below and one is not. Tested
 without a model; the merged branch (`982c19b`) then ran `scripts/dev/local_ci.sh` and both real-model server checks on
 the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27), and two xhard tasks through `redlite delegate` and the native server:
 both runs ended normally, one solution passed its hidden check (16/16), the other did not (20/30).
@@ -297,6 +304,25 @@ both runs ended normally, one solution passed its hidden check (16/16), the othe
   check that it asks for the key.
 - `CLAUDE.md` gave 512 as `redlite-generate`'s default `--batch` (2048 since dev34) and two runs of the Qwen4 Metal
   test (three).
+
+**The session state files after an upgrade, at the size limit and after a kill (dev88).** Four findings of the reviews
+above (Q0, Q1, Q2 and Q4 in `docs/REDLITE_DEV88_REVIEW.md`). Q1, Q2 and Q4 each have a test that failed first; for Q0
+the check of a replaced part 2 was run on the old server after the fix was written, and fails there, and the
+checkpoint's tag was read, not tested. Tested without a model; Q0, Q1 and the clean-up of Q4 also on one, on the M4
+Max 48 GiB (macOS 27.3.1, 2026-12-27).
+
+- **An old checkpoint no longer blocks its prompt (`redlite-qwen4-server`).** After an upgrade, or with another
+  `--batch` or `--mtp`, a file in `--state-dir` was neither restored nor replaced, so that prompt was read cold every
+  time; release 0.11.0 does. It is now replaced. Two servers with different settings need a folder each: on one they
+  replace each other's files for the same prompt.
+- **A checkpoint above `--state-max-mib` is not written.** `redlite-server` and `redlite-generate` wrote it, then
+  deleted every other checkpoint and the new one. All three programs now say so once and delete nothing.
+- **What a killed write leaves is removed:** `*.rlst.PID.tmp` in `--state-dir`, when no process has that pid. The
+  clean-up and the size limit are applied when a program opens the folder, not only after a new checkpoint.
+- **A replaced part 2 is noticed without `--ple`.** For a build whose n-gram table is its own part 2, the reload after
+  an idle unload refuses a table with another size or date, and a checkpoint's tag holds the table's size. The
+  checkpoints of such a build are not found once, as after every new build of the server.
+- **Not fixed (Q3):** Qwen3 checkpoints have no checksum; a file damaged in place with the right length is loaded.
 
 **A check of the GPU before a measurement (dev88).** `scripts/dev/gpu_clamp.sh` runs a fixed GPU job for ten seconds
 and reads what macOS's controllers did during it (the GPU's performance states, the state its boost controller asked

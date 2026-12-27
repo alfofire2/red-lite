@@ -22,6 +22,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "redlite_native_gguf_dir.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -85,6 +87,11 @@ typedef struct {
 
 typedef struct rl_qwen4 rl_qwen4;
 
+/* dev88: the file beside the model file g (opened from path) that the n-gram table comes from: ple_path when one is given; NULL
+ * when g holds the table; else part 2's name, written to buf (NULL when path has no -00001-of-). rl_qwen4_open asks it, and so
+ * does a caller that has to notice when that file changes */
+const char *rl_qwen4_table_path(const rl_gguf_model *g, const char *path, const char *ple_path, char *buf, size_t cap);
+
 /* ple_path: the file holding per_layer_token_embd.weight; NULL takes it from the model file or, for a split GGUF
  * named ...-00001-of-0000N.gguf, from part 2. context: positions of state to allocate. */
 int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int threads, rl_qwen4 **out, char *error, size_t cap);
@@ -146,6 +153,7 @@ typedef struct {
     uint32_t state_grows;                  /* dev88: times they were replaced by longer ones (the first allocation not counted) */
     uint64_t state_bytes;                  /* dev88: bytes of those buffers, the MTP block's too */
     uint64_t state_copied;                 /* dev88: bytes the grows copied (the MTP block's only once the block has run) */
+    uint64_t allocated_bytes;              /* dev88: what Metal counts for this process now, the number a grow's budget starts from */
 } rl_qwen4_metal_stats;
 
 /* dev87: RL_QWEN4_KV_F16=1 in the environment stores the K/V rows of every attention layer and of the MTP block in half
@@ -225,8 +233,8 @@ int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, s
 int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap);
 /* dev88: room in the Metal state for `positions` positions (clamped to the context), allocated now instead of by the pass
  * that needs it. 1 done or already there; 0 with the reason: the session is then unchanged and can go on within the
- * capacity it has. With RL_QWEN4_GROW=N the state starts at N positions and grows by itself in steps of N; the default, 0,
- * is the whole context at open. */
+ * capacity it has. The state starts at RL_QWEN4_GROW positions (default 16384; 0 = the whole context at open) and grows by
+ * itself in such steps. */
 int rl_qwen4_metal_reserve(rl_qwen4 *m, uint32_t positions, char *error, size_t cap);
 /* dev87: the Metal trunk's state (and the MTP block's attention rows, when the file has the block) copied into the CPU
  * reference, which then steps from the same position: a parity aid for positions the reference cannot reach by itself in

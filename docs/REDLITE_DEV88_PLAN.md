@@ -92,8 +92,9 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | B4 | `setup-pi --base-url`, the Tailscale Serve recipe | CPU | M | B3 | same | merged, pull requests 104 and 108 |
 | C0 | Probe: what a Metal buffer costs; the memory runner in the repository | GPU | M | | `dev88/state-growth` | merged, pull request 116 |
 | C1 | Four small memory fixes in the Qwen4 Metal state | GPU | H | C0 | same | merged, pull request 116 |
-| C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (opt-in, `RL_QWEN4_GROW`, off by default) |
-| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | in work since 2026-12-26: the speed pairs were measured on a GPU at full speed, the growing state becomes the default |
+| C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (off by default there; on since C2b) |
+| C2b | The growing state on by default (decided on 2026-12-26, after speed pairs on a healthy GPU) | GPU | M | C2 | `dev88/memory-c3` | merged, pull request 131 |
+| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/memory-c3` | merged, pull request 131 (the default context stays 131072) |
 | D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | measured 2026-12-26: neither the concurrent encoder nor the fusion explains it, pull request 130 |
 | D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | the kill test passed (1.0 ms per three-token pass, the same bits); the code is not merged, the page comes with pull request 130 |
 | D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | not kept alone: +2.58 % and +1.58 % on requests in two series, the bar is more than +2.0 %; the branch stays unmerged as the record, the bench and the page are pull request 130 |
@@ -117,8 +118,8 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | G6 | SECURITY.md, CONTRIBUTING.md, a hardware report template | CPU | M | | `dev88/community-files` | draft pull request 111, for the owner |
 | H1 | A fuzz of the server core: the harness, the key, parse and limits stages | CPU | M | | `dev88/server-fuzz` | merged, pull request 124 |
 | H2 | The live stage: mutated requests against the whole server | CPU | H | H1 | same | merged, pull request 124 |
-| R1 | A review of everything merged since 0.11.0, and the fixes of fourteen of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request 125 (Q0 goes with C3) |
-| R2 | A second review round (24 findings): nine corrected with R1, the launcher's six and the tests' five here, the four about state files with C3 | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
+| R1 | A review of everything merged since 0.11.0, and the fixes of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request 125 (Q0: fixed on `dev88/state-files`, in track C's pull request) |
+| R2 | A second review round (24 findings): nine corrected with R1, the launcher's six and the tests' five here, of the four about state files Q1, Q2 and Q4 with C3; Q3 (no checksum in Qwen3 checkpoints) is not fixed | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
 | R3 | A third review round (19 findings: the login service, the servers' options, `delegate` and pi, the pages' commands) and its fixes | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
 
 Order. First wave, in parallel, one implementer per branch: A1 to A8; B3 and B4; C0 to C2; E0 to E3; F1 to F4; G1
@@ -264,7 +265,7 @@ The plan does not take these. Each one names what it blocks.
 | Publishing a bottle release (`bottles-X.Y.Z`) | F3 beyond its dry run | The workflow is merged and run with `dry_run` only |
 | A release 0.12.0 | Users getting any of this | Everything lands on `main` under "Unreleased" |
 | A default context above 131072 for `--native` | C3's last step | The default stays 131072; growth only lowers the footprint |
-| What a float32 context of 262144 should do on 48 GiB, where the state stops growing at the 70 % memory budget (about 33.6 GiB) before the context is full | Nothing | C3 answers 400 or ends the answer with `length` there; `--kv f16` fits |
+| What a float32 context of 262144 should do on 48 GiB, where the state stops growing at the 70 % memory budget (about 33.6 GiB) before the context is full | Nothing | C3 answers 400 or ends the answer with `length` there (a conversation that grows by steps; a first prompt that fills the context is let through, because the prefill scratch is not counted); `--kv f16` fits |
 | `--idle-unload` as a permanent setting: several load and unload cycles a day on the GPU are not measured | The default of B3's service | The service keeps the model loaded unless the option is given |
 | The answer length of the Qwen4 server for a client that sends no `max_tokens` (4096 today, thinking included) | Nothing | Unchanged; A5 publishes both the default and the real limit |
 | How many rounds E4 runs: with three runs per arm "not worse by two tasks" passes a truly worse arm about half the time | E4's claim | Three rounds, with that weakness written into the claim |
