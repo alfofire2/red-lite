@@ -341,7 +341,8 @@ python3 scripts/dev/steer_extract.py $M --pos POS.txt --neg NEG.txt --layer 24 -
 
 **Long prompts that come back.** `--state-dir DIR` (generate and server) saves the engine state of a prompt's
 prefix to disk; the next run, or a restarted server, with the same prefix skips its ingestion. A restored
-session is bit-identical to a cold one.
+session is bit-identical to a cold one as long as the stored file is undamaged (a Qwen4 checkpoint has a checksum
+over its state, a Qwen3 one has none).
 
 On a Mac with 40 GiB or more, put Bartowski's `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ3_XXS.gguf`
 in `models/` too (`redlite download 48gb`): `redlite chat` then picks it (see *Chat defaults*).

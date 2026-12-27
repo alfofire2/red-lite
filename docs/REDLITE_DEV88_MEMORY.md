@@ -390,6 +390,11 @@ GiB, ISTA IQ3_S, 2026-12-26):
 | a long answer, `max_tokens` 6000 | 500 | 200, `length` after 512 tokens in all |
 | the next turn of that one | 200, 0 cached | 200, 39 cached (the mark) |
 
+Since 2026-12-27 the same command starts two servers. The first stores the long prompt with `--state-dir`. The
+second, limited to 512 positions, refuses that prompt on `/v1/chat/completions` and on `/v1/messages`, streamed or
+not, and the checkpoint file is unchanged afterwards (M4 Max 48 GiB, ISTA IQ3_S, `--mtp`, 2026-12-27: every line
+passes). A refusal by the real memory budget is not in the check: it would need the Mac's memory filled.
+
 It ends with `QWEN4 RESERVE CHECK: YES` with `--mtp`, with `--mtp --mtp-depth 2` and without drafts (513 tokens in all in the last
 two); with the budget below as it is now it was run again in all three, and with `--mtp` on K and V in half (`RL_QWEN4_KV_F16=1`, which
 also checks the 400's advice): `YES` in all four (2026-12-27).
