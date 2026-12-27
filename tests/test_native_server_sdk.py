@@ -50,6 +50,13 @@ class SdkCase(unittest.TestCase):
         cls.slow_srv = FakeServer(cls.binary, "--token-delay-ms", "20", "--ping-ms", "100")
         cls.addClassCleanup(cls.slow_srv.stop)
 
+    def unloadable(self) -> FakeServer:
+        """A server whose model is unloaded and cannot be loaded again."""
+        srv = FakeServer(self.binary, "--idle-unload", "1", "--fail-loads", "9")
+        self.addCleanup(srv.stop)
+        srv.wait_for("model unloaded")
+        return srv
+
 
 def ask(content, **extra) -> dict:
     return {"model": "redlite-fake-echo", "max_tokens": 1000, "messages": [{"role": "user", "content": content}], **extra}
@@ -120,6 +127,13 @@ class AnthropicSdkTests(SdkCase):
             self.client(key="wrong").messages.create(**ask("hi"))
         self.assertEqual(e.exception.body["error"]["type"], "authentication_error")
 
+    def test_a_model_that_cannot_be_loaded_is_not_retried(self):   # K4
+        srv = self.unloadable()
+        c = self.client(srv).with_options(max_retries=2)   # the SDK's default
+        with self.assertRaises(anthropic.InternalServerError):
+            c.messages.create(**ask("hi"))
+        self.assertEqual(srv.log().count("[fake] load "), 1)
+
     def test_models(self):   # A19
         c = self.client()
         [model] = list(c.models.list())
@@ -184,6 +198,13 @@ class OpenAISdkTests(SdkCase):
             self.assertEqual(e.exception.code, "context_length_exceeded")
         with self.assertRaises(openai.AuthenticationError):
             self.client(key="wrong").chat.completions.create(**ask("hi"))
+
+    def test_a_model_that_cannot_be_loaded_is_not_retried(self):   # K4
+        srv = self.unloadable()
+        c = self.client(srv).with_options(max_retries=2)   # the SDK's default
+        with self.assertRaises(openai.InternalServerError):
+            c.chat.completions.create(**ask("hi"))
+        self.assertEqual(srv.log().count("[fake] load "), 1)
 
     def test_models(self):   # O13
         c = self.client()

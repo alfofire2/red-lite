@@ -284,7 +284,7 @@ class AnthropicMessagesTests(unittest.TestCase):
             ahead = self.send(srv, path, stream=False)
             queued = self.send(srv, path)
             self.assertEqual(select.select([queued, ahead], [], [], 0.25)[0], [])
-            same = lambda t: re.sub(r'(chatcmpl-redlite-|msg_)[0-9a-f-]+|"created":\d+|"cached_tokens":\d+', "", t)
+            same = lambda t: re.sub(r'(chatcmpl-redlite-|msg_)[0-9a-f-]+|req_\d+|"created":\d+|"cached_tokens":\d+', "", t)
             self.assertEqual(same(self.read(queued)), same(alone))
 
     def test_queued_stream_fails_on_the_open_stream(self):

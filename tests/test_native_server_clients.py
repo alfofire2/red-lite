@@ -848,6 +848,9 @@ class ClientTests(unittest.TestCase):
             head, _, body = answer.partition(b"\r\n\r\n")
             self.assertTrue(head.startswith(b"HTTP/1.1 503 ") and b"\r\nRetry-After: 1" in head, answer)
             self.assertEqual(json.loads(body)["error"]["type"], "overloaded_error")
+            rid = json.loads(body)["request_id"]
+            self.assertTrue(re.fullmatch(r"req_\d+", rid), answer)
+            self.assertIn(b"\r\nrequest-id: %s\r\nx-request-id: %s\r\n" % (rid.encode(), rid.encode()), head)
         for sock in stalled:
             sock.close()
         deadline = time.monotonic() + 5
@@ -998,7 +1001,49 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(lines), 21, lines)
         self.assertIn("GET /00" + "a" * 77 + " 404: unknown endpoint", lines[0])
         self.assertNotIn("a" * 78, lines[0])
-        self.assertIn("GET /last 404: unknown endpoint (5 refusal lines dropped)", lines[20])
+        self.assertIn("GET /last 404: unknown endpoint (request 26) (5 refusal lines dropped)", lines[20])
+
+    # ---- K4
+
+    def request_id(self, resp) -> str:
+        rid = resp.getheader("request-id")
+        self.assertTrue(re.fullmatch(r"req_\d+", rid or ""))
+        self.assertEqual(resp.getheader("x-request-id"), rid)
+        return rid
+
+    def test_every_answer_has_a_request_id(self):
+        srv = self.server()
+        ids = [self.request_id(srv.request("GET", path)[0]) for path in ("/health", "/v1/models")]
+        refused = {}
+        for path in (CHAT, MESSAGES):
+            for stream in (False, True):
+                ids.append(self.request_id(self.post(srv, path, "hi", stream=stream)[0]))
+            resp, data = self.post(srv, path, 5)   # content is neither a string nor an array
+            self.assertEqual(resp.status, 400)
+            refused[path] = rid = self.request_id(resp)
+            ids.append(rid)
+            self.assertEqual(json.loads(data).get("request_id"), rid if path == MESSAGES else None, data)
+        self.assertEqual(len(set(ids)), len(ids), ids)
+        # an error on an open stream
+        resp, data = self.post(srv, MESSAGES, "__fail_late__", stream=True)
+        event, error = parse_events(data)[-1]
+        self.assertEqual((event, error["request_id"]), ("error", self.request_id(resp)))
+        log = self.log(srv)
+        for path, rid in refused.items():
+            self.assertRegex(log, r"refused POST %s 400: .* \(request %s\)\n" % (path, rid[4:]))
+
+    def test_retry_advice(self):
+        for path in (CHAT, MESSAGES):
+            srv = self.server("--queue", "1", "--token-delay-ms", "20")
+            self.open(srv, path, "x" * 3000)   # 20 s of answer: it runs until the server is stopped
+            self.open(srv, path, "waits")
+            resp, data = self.post(srv, path, "third")
+            self.assertEqual((resp.status, resp.getheader("Retry-After"), resp.getheader("x-should-retry")), (503, "5", None), data)
+        srv = self.server()
+        for path in (CHAT, MESSAGES):
+            for content, status, advice in (("__fail__", 500, "false"), (5, 400, None)):
+                resp, data = self.post(srv, path, content)
+                self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (status, advice, None), data)
 
     def test_expect_100_continue(self):
         srv = self.server("--api-key-file", self.keyed())

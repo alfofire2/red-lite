@@ -141,8 +141,10 @@ class IdleUnloadTests(unittest.TestCase):
         self.wait_unloaded(srv)
         resp, data = self.post(srv, CHAT, "hi")
         self.assertEqual((resp.status, json.loads(data)["error"]["message"], json.loads(data)["error"]["type"]), (500, why, "server_error"))
+        self.assertEqual(resp.getheader("x-should-retry"), "false")
         answers = data.decode()
         resp, data = self.post(srv, MESSAGES, "hi")
+        self.assertEqual(resp.getheader("x-should-retry"), "false")
         self.assertEqual((resp.status, json.loads(data)["error"]), (500, {"type": "api_error", "message": why}))
         text = self.read_all(self.open(srv, CHAT, "hi", stream=True))   # its headers went out with the first ping
         self.assertIn("HTTP/1.1 200", text)

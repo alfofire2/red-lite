@@ -1553,6 +1553,12 @@ int rl_server_tool_format(const char *chat_template) {
 
 /* ------------------------------------------------------------------ HTTP transport */
 
+/* dev89: the number of the request this thread is writing for, sent as req_N on every answer (a thread serves one
+ * request at a time) and written on a refusal's log line */
+static _Thread_local unsigned long answering;
+#define ID_HEADERS "request-id: req_%lu\r\nx-request-id: req_%lu\r\n"   /* Anthropic's SDK reads the first, OpenAI's the second */
+#define NO_RETRY "x-should-retry: false\r\n"   /* dev89: both SDKs would try again, and it would fail the same way */
+
 static int send_all(int fd, const char *p, size_t n) {
     while (n) {
         const ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
@@ -1584,15 +1590,16 @@ static const char *status_text(int status) {
     }
 }
 
-static int send_response(int fd, int status, const char *content_type, const char *body, size_t len) {
+/* extra: a whole header line with its \r\n, or "" */
+static int send_response(int fd, int status, const char *content_type, const char *body, size_t len, const char *extra) {
     char head[512];
     const int n = snprintf(head, sizeof(head),
-        "HTTP/1.1 %d %s\r\n%sContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-        status, status_text(status), status == 401 ? "WWW-Authenticate: Bearer\r\n" : "", content_type, len);
+        "HTTP/1.1 %d %s\r\n%s" ID_HEADERS "%sContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+        status, status_text(status), status == 401 ? "WWW-Authenticate: Bearer\r\n" : "", answering, answering, extra, content_type, len);
     return n > 0 && (size_t)n < sizeof(head) && send_all(fd, head, (size_t)n) && send_all(fd, body, len);
 }
 
-static void send_json_error(int fd, int status, const char *message) {
+static void send_json_error(int fd, int status, const char *message, const char *extra) {
     sb b = {0};
     const char *type = status >= 500 && status != RL_SERVER_CONTEXT_EXCEEDED ? "server_error" : "invalid_request_error";
     const char *code = status == 401 ? "\"invalid_api_key\"" : status == RL_SERVER_CONTEXT_EXCEEDED ? "\"context_length_exceeded\"" : "null";
@@ -1600,25 +1607,25 @@ static void send_json_error(int fd, int status, const char *message) {
     sb_puts(&b, "{\"error\":{\"message\":");
     json_str(&b, message, strlen(message));
     sb_printf(&b, ",\"type\":\"%s\",\"param\":null,\"code\":%s}}", type, code);
-    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len);
+    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len, extra);
     sb_free(&b);
 }
 
 /* dev87: the same errors on the Anthropic route: {"type":"error","error":{"type":...,"message":...}} */
-static void send_anthropic_error(int fd, int status, const char *message) {
+static void send_anthropic_error(int fd, int status, const char *message, const char *extra) {
     sb b = {0};
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
     const char *type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
                        status == 503 ? "overloaded_error" : status >= 500 ? "api_error" : "invalid_request_error";
     sb_printf(&b, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":", type);
     json_str(&b, message, strlen(message));
-    sb_puts(&b, "}}");
-    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len);
+    sb_printf(&b, "},\"request_id\":\"req_%lu\"}", answering);
+    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len, extra);
     sb_free(&b);
 }
 
-static void send_api_error(int fd, int status, const char *message, int anthropic) {
-    if (anthropic) send_anthropic_error(fd, status, message); else send_json_error(fd, status, message);
+static void send_api_error(int fd, int status, const char *message, int anthropic, const char *extra) {
+    if (anthropic) send_anthropic_error(fd, status, message, extra); else send_json_error(fd, status, message, extra);
 }
 
 typedef struct {
@@ -1916,9 +1923,11 @@ static void chunk_prefix(sink_state *s, sb *b) {
 
 static int sse_headers(sink_state *s) {
     if (s->headers_sent) return 1;
-    static const char head[] =
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-    if (!send_all(s->fd, head, sizeof(head) - 1u)) { s->client_gone = 1; return 0; }
+    char head[256];
+    const int n = snprintf(head, sizeof(head),
+        "HTTP/1.1 200 OK\r\n" ID_HEADERS "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        answering, answering);
+    if (!send_all(s->fd, head, (size_t)n)) { s->client_gone = 1; return 0; }
     s->headers_sent = 1;
     sb b = {0};
     if (s->anthropic) {   /* the counts, when the prompt is counted by now (zeros from a ping while queued); message_delta has the final ones */
@@ -2045,7 +2054,7 @@ static void sse_error(sink_state *s, int status, const char *message) {
         sb_printf(&b, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":",
                   bad ? "invalid_request_error" : status == 503 ? "overloaded_error" : "api_error");
         json_str(&b, message, strlen(message));
-        sb_puts(&b, "}}\n\n");
+        sb_printf(&b, "},\"request_id\":\"req_%lu\"}\n\n", answering);
     } else {
         sb_puts(&b, "data: {\"error\":{\"message\":");
         json_str(&b, message, strlen(message));
@@ -2534,7 +2543,7 @@ static void a_response(int fd, const sink_state *s, const char *model, const out
     sb_puts(&b, ",\"usage\":");
     put_a_usage(&b, r, r->completion_tokens);
     sb_puts(&b, "}");
-    if (b.oom) send_anthropic_error(fd, 500, "out of memory"); else send_response(fd, 200, "application/json", b.data, b.len);
+    if (b.oom) send_anthropic_error(fd, 500, "out of memory", ""); else send_response(fd, 200, "application/json", b.data, b.len, "");
     sb_free(&b);
 }
 
@@ -2652,13 +2661,14 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         if (s.stream && s.headers_sent) {
             if (!s.client_gone) sse_error(&s, status, error);
         } else if (!s.client_gone) {
-            send_api_error(fd, status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500, error, s.anthropic);
+            const int sent = status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500;
+            send_api_error(fd, sent, error, s.anthropic, sent == 500 ? NO_RETRY : "");
         }
     } else if (s.client_gone) {
         fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens\n", request_no, result.completion_tokens);
     } else if (cut) {   /* the words a queued request gets */
         if (s.headers_sent) sse_error(&s, 503, "server is shutting down");
-        else send_api_error(fd, 503, "server is shutting down", s.anthropic);
+        else send_api_error(fd, 503, "server is shutting down", s.anthropic, "");
     } else if (s.anthropic) {
         if (s.stream) a_stream_end(&s, calls, call_count, a_reason, &result);
         else a_response(fd, &s, backend->model_id, calls, call_count, a_reason, &result);
@@ -2702,8 +2712,8 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         sb_printf(&b, "},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":", finish);
         put_usage(&b, &result);
         sb_puts(&b, "}");
-        if (b.oom) send_json_error(fd, 500, "out of memory");
-        else send_response(fd, 200, "application/json", b.data, b.len);
+        if (b.oom) send_json_error(fd, 500, "out of memory", "");
+        else send_response(fd, 200, "application/json", b.data, b.len, "");
         sb_free(&b);
     }
     if (ok && !s.client_gone) {
@@ -2758,6 +2768,7 @@ static void ping_queued(chat_queue *q) {
         const int flags = fcntl(job->fd, F_GETFL);
         if (flags < 0 || fcntl(job->fd, F_SETFL, flags | O_NONBLOCK) < 0) continue;
         job_sink_init(job, q->backend->model_id, q->ping_ms);
+        answering = job->request_no;
         sse_ping(&job->sink);
         fcntl(job->fd, F_SETFL, flags);
     }
@@ -2853,10 +2864,11 @@ static void *chat_worker(void *user) {
         q->waiting--;
         q->running++;
         pthread_mutex_unlock(&q->mu);
+        answering = job->request_no;
 
         if (q->stop && *q->stop) {
             if (job->sink.headers_sent) sse_error(&job->sink, 503, "server is shutting down");
-            else send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic);
+            else send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic, "");
             rl_chat_request_free(&job->req);
         } else if (job->sink.client_gone || client_closed(job->fd)) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
@@ -2865,7 +2877,7 @@ static void *chat_worker(void *user) {
             /* not the reason: a loader's message can hold the path of the model */
             static const char msg[] = "the model could not be loaded (the reason is in the server's log)";
             if (job->sink.headers_sent) sse_error(&job->sink, 500, msg);
-            else send_api_error(job->fd, 500, msg, job->req.anthropic);
+            else send_api_error(job->fd, 500, msg, job->req.anthropic, NO_RETRY);
             rl_chat_request_free(&job->req);
         } else {
             run_chat(job, q->backend, q->stop, q->ping_ms);
@@ -2893,14 +2905,14 @@ static void log_refusal(const char *line) {
     if (lines >= RL_SERVER_LOG_LINES) dropped++;
     else {
         lines++;
-        if (dropped) fprintf(stderr, "[redlite-server] refused %s (%lu refusal lines dropped)\n", line, dropped);
-        else fprintf(stderr, "[redlite-server] refused %s\n", line);
+        if (dropped) fprintf(stderr, "[redlite-server] refused %s (request %lu) (%lu refusal lines dropped)\n", line, answering, dropped);
+        else fprintf(stderr, "[redlite-server] refused %s (request %lu)\n", line, answering);
         dropped = 0;
     }
     pthread_mutex_unlock(&mu);
 }
 
-static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic) {
+static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic, const char *extra) {
     sb b = {0};
     const char *method = req->method[0] ? req->method : "-", *path = req->path[0] ? req->path : "-";
     size_t path_len = strlen(path);
@@ -2915,7 +2927,7 @@ static void refuse(int fd, const http_request *req, int status, const char *mess
     log_text(&b, message, strlen(message));
     if (!b.oom) log_refusal(b.data);
     sb_free(&b);
-    send_api_error(fd, status, message, anthropic);
+    send_api_error(fd, status, message, anthropic, extra);
 }
 
 /* dev88: one model, as an entry of /v1/models and as the body of GET /v1/models/ID, in both APIs' fields. An answer is cut
@@ -2965,9 +2977,9 @@ static void answer_count(int fd, const http_request *req, const rl_server_backen
     if (status == 200) {
         char out[48];
         const int n = snprintf(out, sizeof(out), "{\"input_tokens\":%u}", tokens);
-        send_response(fd, 200, "application/json", out, (size_t)n);
+        send_response(fd, 200, "application/json", out, (size_t)n, "");
     } else {
-        refuse(fd, req, status, error, 1);
+        refuse(fd, req, status, error, 1, "");
     }
 }
 
@@ -2975,6 +2987,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
     http_request req;
+    answering = request_no;
     const int status = read_request(fd, &req, cfg, q->stop, msg, sizeof(msg));
     /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked);
      * dev88: /v1/models does for a client that says it is Anthropic's */
@@ -2982,10 +2995,10 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0 ||
                      (models && req.anthropic_version);
     if (status < 0) { close_client(fd); return; }
-    if (status > 0) { refuse(fd, &req, status, msg, anth); close_client(fd); return; }
+    if (status > 0) { refuse(fd, &req, status, msg, anth, ""); close_client(fd); return; }
 
     if (strcmp(req.path, "/health") == 0 || strcmp(req.path, "/v1/health") == 0) {
-        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth);
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth, "");
         else {
             pthread_mutex_lock(&q->mu);
             const uint32_t queued = q->waiting;
@@ -2998,16 +3011,16 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             json_str(&b, backend->model_id, strlen(backend->model_id));
             sb_printf(&b, ",\"context\":%u,\"loaded\":%s,\"queued\":%u,\"running\":%s}", backend->context, loaded ? "true" : "false",
                       queued, running ? "true" : "false");
-            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
+            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len, "");
             sb_free(&b);
         }
     } else if (models) {
         const char *id = req.path[10] ? req.path + 11 : NULL;   /* dev88: GET /v1/models/ID, compared as sent */
-        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth);
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth, "");
         else if (id && strcmp(id, backend->model_id) != 0) {
             char missing[320];
             snprintf(missing, sizeof(missing), "model \"%.80s\" not found", id);
-            refuse(fd, &req, 404, missing, anth);
+            refuse(fd, &req, 404, missing, anth, "");
         } else {
             sb b = {0};
             if (!id) sb_puts(&b, "{\"object\":\"list\",\"data\":[");
@@ -3019,20 +3032,20 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
                 json_str(&b, backend->model_id, strlen(backend->model_id));
                 sb_puts(&b, ",\"has_more\":false}");
             }
-            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
+            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len, "");
             sb_free(&b);
         }
     } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {
-        if (!backend->count_tokens) refuse(fd, &req, 404, "count_tokens is not supported", 1);
-        else if (strcmp(req.method, "POST") != 0) refuse(fd, &req, 405, "use POST", 1);
+        if (!backend->count_tokens) refuse(fd, &req, 404, "count_tokens is not supported", 1, "");
+        else if (strcmp(req.method, "POST") != 0) refuse(fd, &req, 405, "use POST", 1, "");
         else answer_count(fd, &req, backend);
     } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
-        if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth); free(req.body); close_client(fd); return; }
+        if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth, ""); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));
         char error[512] = {0};
-        if (!job) { refuse(fd, &req, 500, "out of memory", anth); free(req.body); close_client(fd); return; }
+        if (!job) { refuse(fd, &req, 500, "out of memory", anth, ""); free(req.body); close_client(fd); return; }
         if (!(anth ? rl_messages_request_parse : rl_chat_request_parse)(req.body, req.body_len, &job->req, error, sizeof(error))) {
-            refuse(fd, &req, 400, error, anth);
+            refuse(fd, &req, 400, error, anth, "");
             free(job); free(req.body); close_client(fd);
             return;
         }
@@ -3063,7 +3076,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             drop_left(left);
             char busy[128];
             snprintf(busy, sizeof(busy), "server busy: %u requests already waiting (--queue %u)", waiting, limit);
-            refuse(fd, &req, 503, busy, anth);
+            refuse(fd, &req, 503, busy, anth, "Retry-After: 5\r\n");   /* the SDKs' two retries then take about 10 s */
             rl_chat_request_free(&job->req);
             free(job);
             close_client(fd);
@@ -3079,7 +3092,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         if (ahead) fprintf(stderr, "[redlite-server] request %lu queued behind %u\n", request_no, ahead);
         return; /* the worker answers and closes fd */
     } else {
-        refuse(fd, &req, 404, "unknown endpoint", 0);
+        refuse(fd, &req, 404, "unknown endpoint", 0, "");
     }
     free(req.body);
     close_client(fd);
@@ -3112,12 +3125,14 @@ static void *reader_main(void *user) {
 }
 
 /* A connection no reader can take is not read: a fixed 503, sent without waiting. */
-static void turn_away(int fd) {
-#define BUSY "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"server busy: too many requests are being read\"}}"
-    char out[512];
+static void turn_away(int fd, unsigned long request_no) {
+    answering = request_no;
+    char body[192], out[512];
+    const int len = snprintf(body, sizeof(body), "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":"
+                             "\"server busy: too many requests are being read\"},\"request_id\":\"req_%lu\"}", request_no);
     const int n = snprintf(out, sizeof(out), "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
-                           "Content-Length: %zu\r\nRetry-After: 1\r\nConnection: close\r\n\r\n%s", sizeof(BUSY) - 1u, BUSY);
-#undef BUSY
+                           "Content-Length: %d\r\nRetry-After: 1\r\n" ID_HEADERS "Connection: close\r\n\r\n%s",
+                           len, request_no, request_no, body);
     log_refusal("- - 503: too many requests are being read");
     (void)send(fd, out, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
     close_client(fd);
@@ -3157,7 +3172,7 @@ static void start_reader(int fd, const rl_server_config *cfg, const rl_server_ba
         }
         reader_leaves(q);
     }
-    turn_away(fd);
+    turn_away(fd, request_no);
 }
 
 int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap) {
