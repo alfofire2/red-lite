@@ -20,9 +20,13 @@ Track W of [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (plan page:
 
 `scripts/dev/agent_eval.py`:
 
-- A record whose score is short of full has `failed_cases`, a list of `[name, reason]` (the reason cut at 200
-  characters, its first line only), and `failed_count`, total less passed. A check prints at most 15 names, so the
-  list can be shorter than the count.
+- A record whose score is short of full has `failed_cases`, a list of `[name, reason]` (the name cut at 80
+  characters, the reason at 200, its first line only), and `failed_count`, total less passed. A check prints at most
+  15 names, so the list can be shorter than the count.
+- The check runs code that the model under test wrote. It is started without `CLAUDE_CODE_OAUTH_TOKEN` in its
+  environment, the rest of the environment as before. In what it prints, the token's value is replaced by `[redacted]`
+  before anything is read from it and before any cut: in the names, the reasons and the line of its stderr that
+  `problems` holds.
 - With `--keep`, the work directory of a task that has a check is copied to `KEEP/trees/ID.rRUN.UNIXTIME/` before
   the check is written into it, and the record has `tree`, that folder's name. Left out: `.git`, `__pycache__`,
   `.pytest_cache`, `.mypy_cache`, `.ruff_cache` and `.pi-sessions` directories, `*.pyc`, files over 1,000,000 bytes,
@@ -38,8 +42,8 @@ Track W of [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (plan page:
   is the case failing in k of the n records of that task in that column, `-` a column without the task. At most 40
   rows, the most frequent first, then `... and N more`. The planner table of dev88 comes after it.
 
-The token rule applies with every driver, not only `claude` and `alone`: it costs nothing when the variable is not
-set. It does not cover a token written in another form (split, encoded), a file name or a link's target.
+The token rules apply with every driver, not only `claude` and `alone`: they cost nothing when the variable is not
+set. They do not cover a token written in another form (split, encoded), a file name or a link's target.
 
 Two limits of the third table. `k` is a lower bound for a run with more than 15 failed cases, because the names past
 the fifteenth are not printed. A result file from before this change has no names, so its records count in `n` and
@@ -69,7 +73,8 @@ whether it should go to 240 is the owner's and has no answer yet.
 pass none, get the new limit too.
 
 What it does not cover: the limit is taken once, when the attempt starts, and counted from the start of each call. A
-command that starts to hang in the last quarter of an attempt can still take it to the time limit.
+command that starts to hang in the last quarter of an attempt can still take it to the time limit, and one that asks
+for a long timeout of its own, in the last half.
 
 Known cost, from the study of the logs of 2026-12-27 (not counted again here): of 979 commands, 955 took under 60 s.
 Two stress tests of `fast_timeline` that set no `timeout` of their own and ended normally took 218 and 388 s; at
@@ -96,8 +101,10 @@ or `edit` counts when its call ends without an error, whatever the file is (a sc
 one more parameter, `writes`.
 
 With `--review N`, `delegate_reviewed` takes `last_write` from the last fix, like `stopped`: the path and both times
-are then that fix's own call. A fix that reaches the time limit without a `write` or `edit` prints "changed no file"
-although the task's first run may have changed some, which the list above the line shows.
+are then that fix's own call. A fix without a `write` or `edit` does not erase an earlier one: the record keeps that
+`last_write`, with its own times and `"before_review": true`, and a run stopped by the time limit prints
+`The last write or edit before the last review was PATH, 181 s into a run of 1200 s; the fix after that review made
+none (changes made by shell commands are not seen).`
 
 Checked on the Apple M4 Max 48 GiB on 2026-12-27 with fake `pi` scripts: `tests/test_worker.py`, 81 tests, passed.
 Once, with a stand-in for `run_pi` and not in the suite: a write of a first attempt stopped as a loop stayed in the
@@ -112,8 +119,8 @@ and `edit` and their argument `path` were read in the source of the installed pi
   attempt, a retry's too. `{minutes}` in it becomes the whole minutes the attempt has left, at least 1; other braces
   stay as they are.
 - `delegate_reviewed` gives `note` and `append_system` to the task's run and to the fixes, not to the review.
-- `redlite delegate` has no option for either: this is a tool of the evaluation. Without a text the command line of pi
-  is what it was.
+- `redlite delegate` has no option for either: this is a tool of the evaluation. Without a text W4 adds
+  nothing to the command line of pi (W5 adds its sentence).
 
 `scripts/dev/agent_eval.py`:
 
@@ -121,12 +128,12 @@ and `edit` and their argument `path` were read in the source of the installed pi
   a value that names a file is read. `pi` still gets the value as it is given.
 - New `--append-prompt FILE`, for `delegate` and `review`: the file's text is the `note`.
 - Exit 2, before any task: either option with `claude` or `alone`; `--append-prompt` with `pi`; an `--append-prompt`
-  file that is not there.
+  file that is not there; a file of either option that is empty.
 - A record of a run with a text has `worker_text`: the first 12 hexadecimal digits of the SHA-256 of the system text
   and the prompt text joined by a NUL. Without a text the key is missing.
 
 `scripts/dev/xhard_run.sh` reads `REDLITE_EVAL_APPEND_SYSTEM` and `REDLITE_EVAL_APPEND_PROMPT`, each a file. A file
-that is not there, or one of them without `REDLITE_EVAL_NAME`: exit 2 before anything starts.
+that is not there or is empty, or one of them without `REDLITE_EVAL_NAME`: exit 2 before anything starts.
 
 What this does not do: `xhard_report.py` does not read `worker_text`, and `--resume` does not compare it. Runs stay
 apart in a table by their `REDLITE_EVAL_NAME` only, so each text needs a name that was not used for another one; the
@@ -140,8 +147,9 @@ run for this package.
 
 ## W5. The worker is told what exit code 137 means
 
-A command killed by the tool limit comes back as `(no output)` and `Command exited with code 137`. By the study of the
-logs of 2026-12-27 (not counted again here), in all 7 such events the model's next thought named memory.
+A command killed by the tool limit usually comes back as `(no output)` and `Command exited with code 137`. By the
+study of the logs of 2026-12-27 (not counted again here), in all 7 such events the model's next thought named memory,
+but in at least five it also named a timeout or a hang: only the two `interp` runs plainly looked for the wrong cause.
 
 The user prompt of every attempt of `worker.delegate`, a retry's, the review's and the fix's too, now ends, after an
 empty line, with `worker.KILL_NOTE`:
@@ -171,6 +179,8 @@ text, and the reviewer's log test reads the first line of each prompt. `make tes
 not run for this package.
 
 ## Entries for shared files
+
+Applied with this branch (`CHANGELOG.md`, `CLAUDE.md`, `docs/README.md`, `docs/REDLITE_DEV86_SUBAGENT.md`).
 
 `CHANGELOG.md`:
 

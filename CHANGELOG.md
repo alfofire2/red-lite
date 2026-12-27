@@ -388,6 +388,27 @@ without a real `hf` and without the network (fakes, sparse files, the echo backe
   one is named. A Qwen4 file given to these commands, to `chat` or to `serve --native` ends in
   `this is a Qwen4 file: redlite serve --qwen4 PATH [--native]`.
 
+**The worker behind `redlite delegate`, and what its evaluation keeps (dev89).** From the same study
+(`docs/REDLITE_DEV89_WORKER.md`), tested with fakes only: no model, `pi` or `claude` was run, and no effect on the
+results of the agent suites is claimed.
+
+- **A hung command no longer ends the run.** `redlite delegate` without `--tool-timeout` kills a command after a
+  quarter of the time the run has left, at most 600 s (135 s with `--timeout 540`, where the old 600 s were never
+  reached); a command that asks for more time itself gets up to half of it. `--tool-timeout S` works as before.
+- **The model is told the limit**, at the end of its prompt: the seconds, and that a command it kills shows exit code
+  137, which is the time limit and not memory. With `--tool-timeout 0` nothing is added.
+- **The report of a run stopped by the time limit** says which file the worker's `write` or `edit` tool changed last
+  and when, or that they changed none; `--json` has `last_write`. With `--review`, when the fix that was stopped wrote
+  nothing, it names the last write before that review.
+- **The agent evaluation** (`scripts/dev/agent_eval.py`) records which hidden cases failed (`failed_cases`,
+  `failed_count`) and, with `--keep`, keeps each checked task's final tree under `KEEP/trees/`. The hidden check is
+  started without `CLAUDE_CODE_OAUTH_TOKEN`, and the token's value is replaced in what it prints. `xhard_report.py`
+  counts the tasks that hit the time limit with a full score and, from two runs on, tables the failed cases.
+- **A trial text for the worker** of the drivers `delegate` and `review`, not for the reviewer: `--append-system
+  TEXT|FILE` (now for them too) and `--append-prompt FILE` (at the end of the worker's prompt; `{minutes}` is the time
+  left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with `xhard_run.sh`. Each record has
+  `worker_text`, a hash of the two texts.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and

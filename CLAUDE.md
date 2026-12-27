@@ -107,8 +107,10 @@ redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlit
 redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
 python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
 python3 scripts/dev/agent_tasks_xhard.py --selftest   # dev86: every xhard fixture fails its hidden check, every reference solution passes it
-python3 scripts/dev/xhard_report.py xhard_NAME_EFFORT_DRIVER_rRUN.json ...   # dev86: Markdown tables of xhard runs (summary and per task)
+python3 scripts/dev/xhard_report.py xhard_NAME_EFFORT_DRIVER_rRUN.json ...   # dev86: Markdown tables of xhard runs (summary and per task; dev89: a column of full scores over the time limit, and from two runs that name failed cases a table of them)
 scripts/dev/xhard_run.sh native|llama RUN [serve args]   # dev88: the ten xhard tasks with the worker, run through $GPU; files under $REDLITE_EVAL_OUT (.deps/eval)
+REDLITE_EVAL_APPEND_SYSTEM=FILE / REDLITE_EVAL_APPEND_PROMPT=FILE scripts/dev/xhard_run.sh ...   # dev89: a trial text for the worker, not the reviewer (needs REDLITE_EVAL_NAME; records have worker_text)
+python3 scripts/dev/agent_eval.py --qwen4 --driver delegate|review ... [--append-system TEXT|FILE] [--append-prompt FILE] [--keep DIR]   # dev89: the trial text ({minutes} in FILE: the time left; an empty file is exit 2); --keep also holds DIR/trees, each checked task's final tree
 python3 scripts/dev/agent_eval.py --qwen4 --driver claude --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR [--resume] ...   # dev88: isolated planner; exit 75 on a usage limit
 python3 scripts/dev/agent_eval.py --driver alone --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR --server-log /dev/null ...   # dev88: the planner without the worker
 scripts/release.sh check|build|publish X.Y.Z   # dev88: a release, checked first; build runs a Metal self-test (GPU job lock); publish only prints without --yes (--notes FILE)

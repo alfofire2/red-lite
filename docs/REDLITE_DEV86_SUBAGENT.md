@@ -135,13 +135,16 @@ call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
   `DELEGATE FAILED: ...`;
 - `## The local model's report`: the model's last text message, its own summary;
 - `## Files changed (N)`: the `git status --porcelain` lines that are new since the start, or, outside a git work
-  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed;
+  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed; after a stop
+  at the time limit, one more line (dev89): the file the worker's `write` or `edit` tool changed last and when, or that
+  those tools changed none (with `--review`, when the fix wrote nothing, the last write before that review);
 - `## Review i` for each self-review;
 - `## Run`: wall time, turns, tool calls and how many failed, tokens written, characters of reasoning, tool calls
   killed by the timeout, retries and why, and the session name to continue.
 
 `--json` prints the whole record, which also holds pi's input and cached token counts, the longest repetition seen
-in the reasoning (`max_repeat`) and the paths of the event logs (the reviews' too; the last is the run
+in the reasoning (`max_repeat`), `last_write` (dev89: `path`, `at_s`, `run_s` or null; `before_review` when it is
+from before the last review) and the paths of the event logs (the reviews' too; the last is the run
 that wrote the final text).
 
 **Sessions.** `--session NAME` stores pi's conversation in `~/.cache/redlite/delegate-sessions` (`REDLITE_STATE_DIR`
