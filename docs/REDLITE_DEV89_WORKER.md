@@ -55,6 +55,9 @@ Checked on the Apple M4 Max 48 GiB on 2026-12-27, CPU only:
 
 - On the unsolved fixtures of the ten xhard tasks, the checks printed 8 to 15 `FAIL` lines, and the pattern read
   every one. No case name has a space.
+- `agent_tasks_xhard.py --selftest` started with `env -i` and the check's variables alone (without `LC_ALL`), through
+  which the checks it starts inherit, ended as without `env -i`: all ten fixtures failed their check, all ten
+  reference solutions passed, and the two outputs differ in the times only.
 - On the 38 `xhard_*.json` files under `.deps/` of the main checkout, one at a time and all together, the report
   printed the same text as before apart from the new column.
 
