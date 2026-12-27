@@ -247,7 +247,9 @@ class WorkerTextTests(unittest.TestCase):
                 ("alone", ("--append-prompt", prompt), "do not reach the worker of --driver alone"),
                 ("pi", ("--append-prompt", prompt), "--append-prompt does not reach --driver pi"),
                 ("delegate", ("--append-prompt", str(self.tmp / "nowhere")), "--append-prompt: no such file")):
-            with self.subTest(driver=driver, option=extra[0]):
+            # a broken guard fails here, before a driver starts anything (the pi driver runs the real `pi`)
+            with self.subTest(driver=driver, option=extra[0]), \
+                    mock.patch.object(ae, "run_task", side_effect=AssertionError("a task was started")):
                 code, calls, record, err = self.run_eval(driver, *extra)
                 self.assertEqual((code, calls, record), (2, [], None))
                 self.assertIn(said, err)
