@@ -169,7 +169,7 @@ void rl_server_config_default(rl_server_config *cfg);
 int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap);
 
 /* dev88: takes cfg->host:cfg->port without answering on it yet (bind, no listen), for a server that loads its model
- * between this and rl_server_run. Returns the socket for cfg->listen_fd, or -1 with error set. */
+ * between this and rl_server_run. Returns the socket for cfg->listen_fd, or -1 with error set. An empty host is refused. */
 int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap);
 
 /* Serve until *stop becomes non-zero (e.g. set by a SIGINT handler). Returns 1 on clean shutdown. */

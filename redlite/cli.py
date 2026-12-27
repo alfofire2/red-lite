@@ -48,11 +48,12 @@ def _loopback(host: str) -> bool:
 
 def _open_host(host: str, key: str | None, extra: list[str], flags: tuple = ("--api-key-file",)) -> str | None:
     """dev88: the host the server takes (the last --host, also one inside --engine-args) when it would answer anyone
-    there: not loopback, and no key given by serve or by one of `flags` among the engine arguments. Else None."""
+    there: not loopback, and no key given by serve or by one of `flags` among the engine arguments. Else None. An empty
+    --host (an unset shell variable) is every interface to an engine, so it is named as that."""
     from .service import address
     host = address(["", "--host", host, *extra])[0]
     keyed = key or any(a.split("=")[0].replace("_", "-") in flags for a in extra)
-    return None if keyed or _loopback(host) else host
+    return None if keyed or _loopback(host) else host or "every interface (--host is empty)"
 
 
 def _warn_open_host(host: str | None) -> None:
@@ -822,8 +823,10 @@ def _qwen4_cmd(args) -> list[str]:
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
         mtp_on = big and not args.no_mtp
         kv = args.kv or ("f16" if os.environ.get("RL_QWEN4_KV_F16") == "1" else "f32")   # the server inherits the variable
+        mtp_text = ("as given in --engine-args" if any(a.startswith("--mtp") for a in args.extra) else
+                    "on (two drafts, first-draft gate 0.7)" if mtp_on else "off")
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
-              f"{'on (two drafts, first-draft gate 0.7)' if mtp_on else 'off'}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+              f"{mtp_text}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
         need = qwen4_native_gib(context, cache, kv)
         if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
             print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
@@ -1073,6 +1076,14 @@ def _serve_native(args) -> int:
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
     _warn_open_host(_open_host(args.host, key, []))
+    if not args.dry_run:   # dev88: as _serve_qwen4, a second server is refused before it reads the model
+        from . import service
+        try:
+            busy = service.port_busy(args.host, args.port)
+        except service.PortError as e:
+            busy = str(e)
+        if busy:
+            _die(busy)
     try:
         return run_native_server(
             str(model), args.host, args.port, context, cache_mib,

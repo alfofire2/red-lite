@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #ifndef REDLITE_VERSION
@@ -421,7 +422,7 @@ static void usage(FILE *out) {
         "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         KV cache positions per request (default 4096)\n"
         "  --cache-mib N|full  routed-expert cache in MiB (default 4096); full = every expert of the file (preloaded)\n"
-        "  --batch N           prompt tokens per batched prefill chunk (default 2048)\n"
+        "  --batch N           prompt tokens per batched prefill chunk (default 2048, at most 32768 / top-k: 3276 for Qwen3-Next)\n"
         "  --max-tokens N      default max_tokens when a request omits it (default 256)\n"
         "  --temperature T     default temperature (default 0.7)\n"
         "  --top-k K           default top-k (default 40)\n"
@@ -497,33 +498,35 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--no-reuse") == 0) { reuse = 0; continue; }
         if (strcmp(argv[i], "--lookup") == 0) { lookup = 1; continue; }
         if (strcmp(argv[i], "--idle-unload") == 0) { fprintf(stderr, "--idle-unload: redlite-server keeps its model loaded; redlite-qwen4-server has this option\n"); return 2; }
-        if (i + 1 >= argc) { usage(stderr); return 2; }
-        const char *v = argv[++i];
+        const char *o = argv[i], *v = i + 1 < argc ? argv[++i] : NULL;
         uint32_t u = 0;
-        if (strcmp(argv[i - 1], "--host") == 0) scfg.host = v;
-        else if (strcmp(argv[i - 1], "--port") == 0) { if (!parse_u32(v, &u) || u > 65535u) return 2; scfg.port = (uint16_t)u; }
-        else if (strcmp(argv[i - 1], "--context") == 0) { if (!parse_u32(v, &cfg.context)) return 2; }
-        else if (strcmp(argv[i - 1], "--cache-mib") == 0) { if (!rl_engine_parse_cache_mib(v, &cfg.cache_mib)) return 2; }
-        else if (strcmp(argv[i - 1], "--batch") == 0) { if (!parse_u32(v, &cfg.prefill_batch)) return 2; }
-        else if (strcmp(argv[i - 1], "--max-tokens") == 0) { if (!parse_u32(v, &scfg.default_max_tokens) || !scfg.default_max_tokens) return 2; }
-        else if (strcmp(argv[i - 1], "--temperature") == 0) { if (!parse_f32(v, &scfg.default_temperature) || scfg.default_temperature < 0.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--top-k") == 0) { if (!parse_u32(v, &scfg.default_top_k)) return 2; }
-        else if (strcmp(argv[i - 1], "--top-p") == 0) { if (!parse_f32(v, &scfg.default_top_p) || scfg.default_top_p <= 0.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--queue") == 0) { if (!parse_u32(v, &scfg.queue_max)) return 2; }
-        else if (strcmp(argv[i - 1], "--api-key-file") == 0) key_file = v;
-        else if (strcmp(argv[i - 1], "--state-dir") == 0) state_dir = v;
-        else if (strcmp(argv[i - 1], "--mtp") == 0) cfg.mtp_path = v;
-        else if (strcmp(argv[i - 1], "--mtp-max-context") == 0) { if (!parse_u32(v, &mtp_max_context)) return 2; }
-        else if (strcmp(argv[i - 1], "--parallel") == 0) { if (!parse_u32(v, &parallel) || parallel < 1u || parallel > 2u) return 2; }
-        else if (strcmp(argv[i - 1], "--steer") == 0) steer_path = v;
-        else if (strcmp(argv[i - 1], "--steer-strength") == 0) { if (!parse_f32(v, &steer_base)) return 2; }
-        else if (strcmp(argv[i - 1], "--steer-tokens") == 0) { if (!parse_u32(v, &steer_tokens)) return 2; }
-        else if (strcmp(argv[i - 1], "--steer-layers") == 0) { if (sscanf(v, "%u-%u", &steer_first, &steer_last) != 2) return 2; }
-        else if (strcmp(argv[i - 1], "--state-max-mib") == 0) { if (!parse_u32(v, &state_max_mib)) return 2; }
-        else if (strcmp(argv[i - 1], "--presence-penalty") == 0) { if (!parse_f32(v, &scfg.default_presence_penalty) || fabsf(scfg.default_presence_penalty) > 2.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--frequency-penalty") == 0) { if (!parse_f32(v, &scfg.default_frequency_penalty) || fabsf(scfg.default_frequency_penalty) > 2.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--min-p") == 0) { if (!parse_f32(v, &scfg.default_min_p) || scfg.default_min_p < 0.0f || scfg.default_min_p > 1.0f) return 2; }
-        else { fprintf(stderr, "unknown option %s\n", argv[i - 1]); usage(stderr); return 2; }
+        int good = v != NULL;
+        if (!good) v = "(missing)";
+        if (strcmp(o, "--host") == 0) scfg.host = v;
+        else if (strcmp(o, "--port") == 0) { if (!parse_u32(v, &u) || u > 65535u) good = 0; scfg.port = (uint16_t)u; }
+        else if (strcmp(o, "--context") == 0) { if (!parse_u32(v, &cfg.context)) good = 0; }
+        else if (strcmp(o, "--cache-mib") == 0) { if (!rl_engine_parse_cache_mib(v, &cfg.cache_mib)) good = 0; }
+        else if (strcmp(o, "--batch") == 0) { if (!parse_u32(v, &cfg.prefill_batch)) good = 0; }
+        else if (strcmp(o, "--max-tokens") == 0) { if (!parse_u32(v, &scfg.default_max_tokens) || !scfg.default_max_tokens) good = 0; }
+        else if (strcmp(o, "--temperature") == 0) { if (!parse_f32(v, &scfg.default_temperature) || scfg.default_temperature < 0.0f) good = 0; }
+        else if (strcmp(o, "--top-k") == 0) { if (!parse_u32(v, &scfg.default_top_k)) good = 0; }
+        else if (strcmp(o, "--top-p") == 0) { if (!parse_f32(v, &scfg.default_top_p) || scfg.default_top_p <= 0.0f) good = 0; }
+        else if (strcmp(o, "--queue") == 0) { if (!parse_u32(v, &scfg.queue_max)) good = 0; }
+        else if (strcmp(o, "--api-key-file") == 0) key_file = v;
+        else if (strcmp(o, "--state-dir") == 0) state_dir = v;
+        else if (strcmp(o, "--mtp") == 0) cfg.mtp_path = v;
+        else if (strcmp(o, "--mtp-max-context") == 0) { if (!parse_u32(v, &mtp_max_context)) good = 0; }
+        else if (strcmp(o, "--parallel") == 0) { if (!parse_u32(v, &parallel) || parallel < 1u || parallel > 2u) good = 0; }
+        else if (strcmp(o, "--steer") == 0) steer_path = v;
+        else if (strcmp(o, "--steer-strength") == 0) { if (!parse_f32(v, &steer_base)) good = 0; }
+        else if (strcmp(o, "--steer-tokens") == 0) { if (!parse_u32(v, &steer_tokens)) good = 0; }
+        else if (strcmp(o, "--steer-layers") == 0) { if (sscanf(v, "%u-%u", &steer_first, &steer_last) != 2) good = 0; }
+        else if (strcmp(o, "--state-max-mib") == 0) { if (!parse_u32(v, &state_max_mib)) good = 0; }
+        else if (strcmp(o, "--presence-penalty") == 0) { if (!parse_f32(v, &scfg.default_presence_penalty) || fabsf(scfg.default_presence_penalty) > 2.0f) good = 0; }
+        else if (strcmp(o, "--frequency-penalty") == 0) { if (!parse_f32(v, &scfg.default_frequency_penalty) || fabsf(scfg.default_frequency_penalty) > 2.0f) good = 0; }
+        else if (strcmp(o, "--min-p") == 0) { if (!parse_f32(v, &scfg.default_min_p) || scfg.default_min_p < 0.0f || scfg.default_min_p > 1.0f) good = 0; }
+        else { fprintf(stderr, "unknown option %s\n", o); usage(stderr); return 2; }
+        if (!good) { fprintf(stderr, "invalid value for %s: %s\n", o, v); return 2; }
     }
 #ifndef __APPLE__
     if (!use_cpu) { fprintf(stderr, "the Metal backend requires macOS; use --cpu\n"); return 2; }
@@ -540,6 +543,18 @@ int main(int argc, char **argv) {
         if (!rl_server_read_api_key(key_file, api_key, sizeof(api_key), error, sizeof(error))) { fprintf(stderr, "%s\n", error); return 2; }
         scfg.api_key = api_key;
     }
+    /* dev88: as redlite-qwen4-server, what can be refused without the model is refused before it loads */
+    if (state_dir && !*state_dir) state_dir = NULL;
+    if (state_dir) {
+        struct stat sb;
+        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); return 1; }
+        if (!rl_statecache_dir_ok(state_dir)) {
+            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
+            return 1;
+        }
+    }
+    scfg.listen_fd = rl_server_bind(&scfg, error, sizeof(error));
+    if (scfg.listen_fd < 0) { fprintf(stderr, "server failed: %s\n", error); return 1; }
     const double t_open = now_ms();
     cfg.enable_cpu = use_cpu;
     cfg.enable_gpu = !use_cpu;
@@ -575,7 +590,6 @@ int main(int argc, char **argv) {
     pthread_mutex_init(&ctx.mu, NULL);
     pthread_cond_init(&ctx.cv, NULL);
     ctx.states.dir = state_dir;
-    if (state_dir && !rl_statecache_dir_ok(state_dir)) fprintf(stderr, "warning: --state-dir %s is not a directory of yours that group and others cannot write: nothing is stored or restored\n", state_dir);
     {
         double pre_ms = 0.0;
         ctx.speculate = !use_cpu && rl_engine_mtp_enabled(e) && rl_engine_experts_preloaded(e, &pre_ms);
