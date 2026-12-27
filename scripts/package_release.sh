@@ -111,6 +111,8 @@ The model is not included. The reference file is Bartowski's
 https://huggingface.co/bartowski/Qwen_Qwen3-Next-80B-A3B-Instruct-GGUF (put it in \`models/\`).
 With the launcher, \`redlite download\` fetches the curated files into ~/.redlite/models (\`redlite models\` lists
 them); for Qwen4 on the native server: \`redlite download qwen4-ista-iq3s\` and \`redlite download qwen4-table\`.
+\`redlite download\` needs the Hugging Face CLI (\`hf\`: \`brew install hf\`, or \`python3 -m pip install -U
+huggingface_hub\`); \`redlite download NAME --dry-run\` prints the URLs and the folder for a download by hand.
 
 ## Run
 

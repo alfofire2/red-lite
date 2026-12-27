@@ -99,6 +99,8 @@ redlite doctor
 
 To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
 go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+`redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
+huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
 
 **From source:**
 

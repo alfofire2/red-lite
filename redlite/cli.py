@@ -20,8 +20,8 @@ from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, na
                       native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
                       select_native_model, select_qwen4_model, select_qwen4_native_model)
-from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, engine_status, qwen4_native_server_cmd,
-                     qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
+from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, call_native_foreground, engine_status,
+                     qwen4_native_server_cmd, qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -263,12 +263,8 @@ def cmd_bootstrap(args) -> int:
     return subprocess.call([str(script)], cwd=ROOT, env=env)
 
 
-def _hf_binary() -> list[str]:
-    if shutil.which("hf"):
-        return ["hf", "download"]
-    if shutil.which("huggingface-cli"):
-        return ["huggingface-cli", "download"]
-    _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub)")
+def _hf_binary() -> list[str] | None:
+    return next(([name, "download"] for name in ("hf", "huggingface-cli") if shutil.which(name)), None)
 
 
 SERVER_MODEL_ID = "qwen3-next-80b-a3b-redlite"   # the id redlite-server reports in /v1/models
@@ -373,26 +369,49 @@ def cmd_setup_pi(args) -> int:
     return 0
 
 
+def _partial_files(dest: Path) -> Path | None:
+    """dev89: the folder where hf keeps the partial files of a download into dest, when some are left there."""
+    folder = dest / ".cache" / "huggingface" / "download"
+    return folder if any(folder.rglob("*.incomplete")) else None
+
+
 def cmd_download(args) -> int:
     try:
         v = resolve_variant(args.variant)
     except ValueError as e:
         _die(str(e))
     dest = (Path(args.dir).expanduser() / v.subdir).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    cmd = [*_hf_binary(), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
+    hf = _hf_binary()
+    cmd = [*(hf or []), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
     print(f"variant : {v.key} ({v.nominal_gb:.1f} GB, quality={v.quality})")
-    print("command :", " ".join(cmd))
+    if hf:
+        print("command :", " ".join(cmd))
+    if args.dry_run or not hf:   # dev89: what a download by hand needs
+        for name in (v.filename, *v.extra_files):
+            print(f"url     : https://huggingface.co/{v.repo}/resolve/main/{name}")
+        print(f"folder  : {(dest / v.filename).parent}")
     if (v.filename.endswith("-00001-of-00002.gguf") and not v.extra_files
             and qwen4_table(dest / v.filename, Path(args.dir).expanduser()) is None):
         print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
     if args.dry_run:
         return 0
-    try:
-        return subprocess.call(cmd)
-    except KeyboardInterrupt:
-        print("\nDownload interrupted. Re-run the same command to resume from the Hugging Face cache.", file=sys.stderr)
-        return 130
+    if not hf:
+        _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub), or "
+             "download each url above into the folder by hand")
+    dest.mkdir(parents=True, exist_ok=True)
+    rc = call_native_foreground(cmd)   # dev89: Ctrl-C is hf's, which removes its partial file; subprocess.call kills it
+    if rc == 0:
+        return 0
+    if rc == 130 or rc < 0:
+        print("\nDownload interrupted. Run the same command again (hf may start this file from the beginning).",
+              file=sys.stderr)
+    else:
+        print(f"Download failed: hf ended with exit code {rc}.", file=sys.stderr)
+    partial = _partial_files(dest)
+    if partial:
+        print(f"Partial files (*.incomplete) are left in {partial}; delete them when no other download is running.",
+              file=sys.stderr)
+    return rc if rc > 0 else 128 - rc   # a signal's number as a shell gives it
 
 
 def cmd_models(args) -> int:

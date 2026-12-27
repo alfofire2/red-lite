@@ -1,0 +1,134 @@
+"""dev89: `redlite download` and the checks of a model file before an engine starts. A fake `hf` stands on PATH: no
+network, no model."""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from redlite.model_catalog import resolve_variant
+
+ROOT = Path(__file__).resolve().parents[1]
+HUB = "https://huggingface.co"
+INTERRUPTED = "Download interrupted. Run the same command again (hf may start this file from the beginning)."
+
+# as the real one: a partial file of a random name in the target's cache, removed on the way out of a Ctrl-C (exit 130)
+FAKE_HF = """
+import os, pathlib, sys, time
+args = sys.argv[1:]
+cache = pathlib.Path(args[args.index("--local-dir") + 1], ".cache/huggingface/download")
+cache.mkdir(parents=True)
+partial = cache / "x.1234.incomplete"
+partial.write_text("x")
+pathlib.Path(os.environ["READY"]).touch()
+try:
+    if "FAKE_EXIT" in os.environ:
+        sys.exit(int(os.environ["FAKE_EXIT"]))
+    time.sleep(120)
+except KeyboardInterrupt:
+    time.sleep(1)
+    partial.unlink()
+    sys.exit(130)
+"""
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name).resolve()
+        self.models, self.ready = self.d / "models", self.d / "ready"
+        for name in ("home", "bin"):
+            (self.d / name).mkdir()
+
+    def fake_hf(self):
+        (self.d / "fake_hf.py").write_text(FAKE_HF)
+        hf = self.d / "bin" / "hf"
+        hf.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.d / "fake_hf.py"}" "$@"\n')
+        hf.chmod(0o755)
+
+    def start(self, *argv, package=ROOT, **env):
+        """redlite download as a terminal starts it: a process group of its own; only the fakes are on PATH."""
+        p = subprocess.Popen(
+            [sys.executable, "-m", "redlite.cli", "download", *argv, "--dir", str(self.models)], cwd=self.d,
+            env={"HOME": str(self.d / "home"), "PATH": str(self.d / "bin"), "PYTHONPATH": str(package),
+                 "READY": str(self.ready), **env},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(self.stop, p)
+        return p
+
+    @staticmethod
+    def stop(p):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)   # also a fake hf that outlived the launcher
+        except (ProcessLookupError, PermissionError):
+            pass
+        p.communicate()
+
+    def download(self, *argv, **kw):
+        p = self.start(*argv, **kw)
+        out, err = p.communicate(timeout=60)
+        self.assertNotIn("Traceback", err)
+        return p.returncode, out, err
+
+    def interrupt(self, send):
+        p = self.start("mtp")
+        deadline = time.monotonic() + 60
+        while not self.ready.exists():
+            self.assertIsNone(p.poll())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        send(p)
+        out, err = p.communicate(timeout=60)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("resume", (out + err).lower())
+        return p.returncode, err, list(self.models.rglob("*.incomplete"))
+
+    def test_ctrl_c_waits_until_hf_has_removed_its_partial_file(self):
+        self.fake_hf()
+        rc, err, left = self.interrupt(lambda p: os.killpg(p.pid, signal.SIGINT))
+        self.assertEqual((rc, left), (130, []))
+        self.assertEqual(err.strip(), INTERRUPTED)
+
+    def test_a_killed_hf_leaves_a_partial_file_and_its_folder_is_named(self):
+        self.fake_hf()
+        rc, err, left = self.interrupt(lambda p: p.terminate())   # goes on to hf, which dies of it
+        self.assertEqual((rc, len(left)), (128 + signal.SIGTERM, 1))
+        self.assertEqual(err.strip().splitlines(), [
+            INTERRUPTED, f"Partial files (*.incomplete) are left in {self.models / '.cache/huggingface/download'}; "
+                         "delete them when no other download is running."])
+
+    def test_a_failed_download_is_not_called_interrupted(self):
+        self.fake_hf()
+        rc, _, err = self.download("mtp", FAKE_EXIT="7")
+        self.assertEqual(rc, 7)
+        self.assertEqual(err.splitlines()[0], "Download failed: hf ended with exit code 7.")
+
+    def test_without_hf_the_urls_and_the_folder_are_printed(self):
+        for name, folder in (("24gb", ""), ("qwen4", "qwen4/UD-Q4_K_XL"), ("qwen4-ista-iq3s", "qwen4/ISTA-IQ3_S")):
+            v = resolve_variant(name)
+            want = [f"{HUB}/{v.repo}/resolve/main/{f}" for f in (v.filename, *v.extra_files)]
+            for dry_run in (True, False):
+                with self.subTest(name=name, dry_run=dry_run):
+                    rc, out, err = self.download(name, *["--dry-run"] * dry_run)
+                    self.assertEqual(rc, 0 if dry_run else 2)
+                    self.assertIn(f"variant : {v.key} ", out)
+                    self.assertEqual([line.split()[-1] for line in out.splitlines() if line.startswith("url ")], want)
+                    self.assertIn(f"folder  : {self.models / folder}\n", out)
+                    self.assertEqual("brew install hf (or python3 -m pip install -U huggingface_hub)" in err, not dry_run)
+                    self.assertFalse(self.models.exists())
+
+    def test_the_tarball_text_says_that_download_needs_hf(self):
+        install = (ROOT / "scripts" / "package_release.sh").read_text().split("INSTALL.md\" <<EOF", 1)[1]
+        readme = (ROOT / "README.md").read_text().split("**Without Homebrew: the release tarball**", 1)[1].split("\n**", 1)[0]
+        for text in (install, readme):
+            text = " ".join(text.replace("\\`", "`").split())
+            self.assertIn("needs the Hugging Face CLI (`hf`", text)
+            self.assertIn("`redlite download NAME --dry-run` prints the URLs", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
