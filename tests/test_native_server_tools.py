@@ -16,6 +16,7 @@ import tempfile
 import unittest
 
 from test_native_server import FakeServer, NATIVE, _compiler, parse_sse
+from test_native_server_anthropic import parse_events
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -208,6 +209,108 @@ class ToolCallTests(unittest.TestCase):
         self.assertEqual(choice["finish_reason"], "stop")
         self.assertNotIn("tool_calls", choice["message"])
         self.assertEqual(choice["message"]["content"], 'Trying.<tool_call>\n{"name": "search", "arguments": {"query": ')
+
+    def answer(self, fmt, anthropic, stream, emitted, stop=None, **extra):
+        """dev89: (finish reason, content, [(name, arguments)]) of an answer the model writes as emitted, on either route."""
+        srv = self.json_srv if fmt == "json" else self.xml_srv
+        body = {"messages": [{"role": "user", "content": "__emit__:" + emitted}], "max_tokens": 4000, "stream": stream, **extra}
+        if stop:
+            body["stop_sequences" if anthropic else "stop"] = stop
+        if not anthropic:
+            resp, data = srv.request("POST", "/v1/chat/completions", {**body, "tools": [SEARCH]})
+            self.assertEqual(resp.status, 200, data)
+            if not stream:
+                choice = json.loads(data)["choices"][0]
+                content = choice["message"]["content"] or ""
+                calls = choice["message"].get("tool_calls", [])
+            else:
+                events, done = parse_sse(data)
+                self.assertTrue(done)
+                choice = events[-1]["choices"][0]
+                deltas = [e["choices"][0]["delta"] for e in events]
+                content = "".join(d.get("content", "") for d in deltas)
+                calls = [c for d in deltas for c in d.get("tool_calls", [])]
+            return (choice["finish_reason"], content,
+                    [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in calls])
+        tool = {"name": "search", "input_schema": SEARCH["function"]["parameters"]}
+        resp, data = srv.request("POST", "/v1/messages", {**body, "tools": [tool]})
+        self.assertEqual(resp.status, 200, data)
+        if not stream:
+            out = json.loads(data)
+            return (out["stop_reason"], "".join(b["text"] for b in out["content"] if b["type"] == "text"),
+                    [(b["name"], b["input"]) for b in out["content"] if b["type"] == "tool_use"])
+        events = [e for _, e in parse_events(data)]
+        deltas = [e["delta"] for e in events if e["type"] == "content_block_delta"]
+        names = [e["content_block"]["name"] for e in events
+                 if e["type"] == "content_block_start" and e["content_block"]["type"] == "tool_use"]
+        inputs = [json.loads(d["partial_json"]) for d in deltas if d["type"] == "input_json_delta"]
+        [stop] = [e["delta"]["stop_reason"] for e in events if e["type"] == "message_delta"]
+        return stop, "".join(d.get("text", "") for d in deltas), list(zip(names, inputs))
+
+    def every_answer(self, emitted, wanted_content, wanted_calls, **extra):
+        """dev89: the calls and the content of every format (emitted and wanted_content are by format), route and streaming."""
+        for fmt, text in emitted.items():
+            for anthropic in (False, True):
+                for stream in (False, True):
+                    with self.subTest(fmt=fmt, anthropic=anthropic, stream=stream, emitted=text[:200]):
+                        finish, content, calls = self.answer(fmt, anthropic, stream, text, **extra)
+                        self.assertEqual(finish, "tool_use" if anthropic else "tool_calls")
+                        self.assertEqual(calls, wanted_calls)
+                        self.assertEqual(content, wanted_content[fmt])
+
+    @staticmethod
+    def search_call(fmt, query):
+        if fmt == "json":
+            return '<tool_call>\n' + json.dumps({"name": "search", "arguments": {"query": query}}) + '\n</tool_call>'
+        return f'<tool_call>\n<function=search>\n<parameter=query>\n{query}\n</parameter>\n</function>\n</tool_call>'
+
+    def test_text_after_a_call_keeps_the_call(self):
+        emitted = {fmt: self.search_call(fmt, "a") + "\nDone." for fmt in ("json", "xml")}
+        self.every_answer(emitted, {"json": "\nDone.", "xml": "\nDone."}, [("search", {"query": "a"})])
+        self.json_srv.wait_for("6 bytes after 1 tool call(s) sent as text: \\nDone.")
+
+    def test_an_unfinished_second_call_keeps_the_first(self):
+        unfinished = {"json": '\n<tool_call>\n{"name": "search", "arguments": {"query": ',
+                      "xml": '\n<tool_call>\n<function=search>\n<parameter=query>\nb'}
+        emitted = {fmt: self.search_call(fmt, "a") + tail for fmt, tail in unfinished.items()}
+        self.every_answer(emitted, unfinished, [("search", {"query": "a"})])
+
+    def test_a_cut_after_a_call_runs_no_call(self):
+        """dev89: max_tokens inside a second call: an agent must not run the first of two. The fake's token is 3 bytes."""
+        for fmt in ("json", "xml"):
+            first = self.search_call(fmt, "a")
+            two = first + "\n" + self.search_call(fmt, "b")
+            n = len(first) // 3 + 10
+            with self.subTest(fmt=fmt):
+                self.assertEqual(self.answer(fmt, False, False, two, max_tokens=n), ("length", two[:3 * n], []))
+            with self.subTest(fmt=fmt, cut_in="white space"):   # whole calls only, at the limit
+                self.assertEqual(self.answer(fmt, False, False, first + "\n" * 12, max_tokens=len(first) // 3 + 2),
+                                 ("tool_calls", "", [("search", {"query": "a"})]))
+
+    def test_markers_inside_a_value(self):
+        values = {"json": ["a </tool_call> b"],
+                  "xml": ["a </tool_call> b", "one\n</parameter>\ntwo", "x</parameter>\n<div>y</div>"]}
+        for fmt, texts in values.items():
+            for value in texts:
+                self.every_answer({fmt: self.search_call(fmt, value)}, {fmt: ""}, [("search", {"query": value})])
+        # the short form of a declared parameter still ends the value before it
+        status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:<tool_call>\n<function=get_weather>\n"
+                                "<parameter=city>\nRome\n</parameter>\n<days>\n2\n</parameter>\n</function>\n</tool_call>"}], [WEATHER])
+        [call] = out["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(json.loads(call["function"]["arguments"]), {"city": "Rome", "days": 2})
+
+    def test_seventeen_calls_send_sixteen(self):
+        for fmt in ("json", "xml"):
+            emitted = "\n".join(self.search_call(fmt, str(i)) for i in range(17))
+            with self.subTest(fmt=fmt):
+                finish, content, calls = self.answer(fmt, False, False, emitted)
+                self.assertEqual(finish, "tool_calls")
+                self.assertEqual(calls, [("search", {"query": str(i)}) for i in range(16)])
+                self.assertEqual(content, "\n" + self.search_call(fmt, "16"))
+
+    def test_a_stop_sequence_in_the_text_after_a_call(self):
+        emitted = {fmt: self.search_call(fmt, "a") + "\nDone END more" for fmt in ("json", "xml")}
+        self.every_answer(emitted, {"json": "\nDone ", "xml": "\nDone "}, [("search", {"query": "a"})], stop=["END"])
 
     def test_without_tools_the_text_is_untouched(self):
         emitted = 'a <tool_call> b'

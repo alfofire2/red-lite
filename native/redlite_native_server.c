@@ -2211,27 +2211,51 @@ static int schema_text(const struct rl_json *s, const struct rl_json *root, uint
     return said;
 }
 
+/* The "parameters" of tool name in the request's tools; NULL when it declares none. */
+static const struct rl_json *tool_params(const struct rl_json *tools, const char *name) {
+    for (uint32_t i = 0; tools && i < tools->count; ++i) {
+        const struct rl_json *t = &tools->items[i];
+        if (jget(t, "function")) t = jget(t, "function");
+        const struct rl_json *n = jget(t, "name");
+        if (n && n->type == 's' && strcmp(n->str, name) == 0) return jget(t, "parameters");
+    }
+    return NULL;
+}
+
 /* May the value of parameter key of tool name be text? Also when nothing says so: a parameter or a tool the request does
  * not declare, an empty schema or one with only a description, a $ref that is circular, too long, missing or of another
  * form. A chosen difference from llama.cpp, which reads an empty schema as JSON: such a value stays the string the model
  * wrote, as before dev89. */
 static int param_may_be_text(const struct rl_json *tools, const char *name, const char *key) {
-    for (uint32_t i = 0; tools && i < tools->count; ++i) {
-        const struct rl_json *t = &tools->items[i];
-        if (jget(t, "function")) t = jget(t, "function");
-        const struct rl_json *n = jget(t, "name");
-        if (!n || n->type != 's' || strcmp(n->str, name) != 0) continue;
-        const struct rl_json *params = jget(t, "parameters");
-        uint32_t looks = SCHEMA_MAX_LOOKS;
-        return schema_text(jget(jget(params, "properties"), key), params, 0u, &looks) != SCHEMA_NOT_TEXT;
-    }
-    return 1;
+    const struct rl_json *params = tool_params(tools, name);
+    uint32_t looks = SCHEMA_MAX_LOOKS;
+    return schema_text(jget(jget(params, "properties"), key), params, 0u, &looks) != SCHEMA_NOT_TEXT;
 }
 
 static const char *find(const char *p, const char *end, const char *needle) {
     const size_t n = strlen(needle);
     for (; p + n <= end; ++p) if (memcmp(p, needle, n) == 0) return p;
     return NULL;
+}
+
+static int starts(const char *p, const char *end, const char *with) {
+    const size_t n = strlen(with);
+    return (size_t)(end - p) >= n && memcmp(p, with, n) == 0;
+}
+
+/* dev89: where a value ends: the first </parameter> that another parameter or </function> follows, so that a value can
+ * hold the tag. <KEY> counts only when the tool declares KEY: a value can hold HTML. When none is followed so, the first. */
+static const char *value_end(const char *v, const char *end, const struct rl_json *props) {
+    static const char tag[] = "</parameter>";
+    const char *first = find(v, end, tag);
+    for (const char *at = first; at; at = find(at + 1, end, tag)) {
+        const char *q = at + sizeof(tag) - 1u;
+        while (q < end && is_space(*q)) q++;
+        if (starts(q, end, "<parameter=") || starts(q, end, "</function>")) return at;
+        for (uint32_t i = 0; props && props->type == 'o' && i < props->count && starts(q, end, "<"); ++i)
+            if (starts(q + 1, end, props->keys[i]) && starts(q + 1 + strlen(props->keys[i]), end, ">")) return at;
+    }
+    return first;
 }
 
 /* <function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n...</function> -> name and a JSON object of the values.
@@ -2245,6 +2269,7 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
     c->name = strndup(p, (size_t)(gt - p));
     if (!c->name) return 0;
     p = gt + 1;
+    const struct rl_json *props = jget(tool_params(tools, c->name), "properties");
     sb a = {0};
     sb_puts(&a, "{");
     uint32_t count = 0;
@@ -2263,7 +2288,7 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
                 sb_free(&a); return 0;
             }
         char *key = strndup(p, (size_t)(kgt - p));
-        const char *v = kgt + 1, *vend = find(v, end, "</parameter>"), *close_end = vend ? vend + 12 : NULL;
+        const char *v = kgt + 1, *vend = value_end(v, end, props), *close_end = vend ? vend + 12 : NULL;
         if (key && short_form) {
             char tag[80];
             snprintf(tag, sizeof(tag), "</%.70s>", key);
@@ -2339,32 +2364,56 @@ static int parse_json_call(const char *p, const char *end, out_call *c) {
     return 1;
 }
 
-/* The captured output: one or more <tool_call>...</tool_call> blocks and nothing else. 0 when it is not that. */
-static int parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, uint32_t *count) {
+/* dev89: where the call that begins at p (after <tool_call>) ends, or NULL. A </tool_call> inside a value does not end
+ * it: XML ends at the one </function> stands before, JSON at the one after its value. Else the first one. */
+static const char *call_end(const char *p, const char *end, int xml) {
+    if (xml) {
+        for (const char *at = find(p, end, RL_TOOL_CLOSE); at; at = find(at + 1, end, RL_TOOL_CLOSE)) {
+            const char *q = at;
+            while (q > p && is_space(q[-1])) q--;
+            if (q - p >= 11 && memcmp(q - 11, "</function>", 11) == 0) return at;
+        }
+    } else {
+        char err[8] = {0};
+        jp j = {p, end, 0, err, sizeof(err), 1};
+        if (jskip(&j)) {
+            const char *q = j.p;
+            while (q < end && is_space(*q)) q++;
+            if (starts(q, end, RL_TOOL_CLOSE)) return q;
+        }
+    }
+    return find(p, end, RL_TOOL_CLOSE);
+}
+
+/* The whole <tool_call>...</tool_call> blocks the captured output begins with: how many (dev89: the first ones, up to the
+ * limit), and in *used where the last of them ends. */
+static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, size_t *used) {
     const char *p = text, *end = text + len;
-    *count = 0;
-    for (;;) {
+    const int xml = format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4;
+    uint32_t count = 0;
+    *used = 0;
+    while (count < RL_SERVER_MAX_TOOL_CALLS) {
         while (p < end && is_space(*p)) p++;
-        if (p == end) return *count > 0;
-        const size_t ol = sizeof(RL_TOOL_OPEN) - 1u;
-        if ((size_t)(end - p) < ol || memcmp(p, RL_TOOL_OPEN, ol) != 0 || *count >= RL_SERVER_MAX_TOOL_CALLS) return 0;
-        p += ol;
-        const char *close = find(p, end, RL_TOOL_CLOSE);
-        if (!close) return 0;
-        out_call *c = &calls[(*count)++];
-        if (format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4) {
-            if (!parse_xml_call(p, close, tools, c)) return 0;
-        } else if (!parse_json_call(p, close, c)) {
+        if (!starts(p, end, RL_TOOL_OPEN)) break;
+        p += sizeof(RL_TOOL_OPEN) - 1u;
+        const char *close = call_end(p, end, xml);
+        if (!close) break;
+        out_call *c = &calls[count];
+        int ok = xml ? parse_xml_call(p, close, tools, c) : parse_json_call(p, close, c);
+        if (!ok && !xml) {
             free(c->name); free(c->arguments); c->name = c->arguments = NULL;
             const char *s = p;
             while (s < close && is_space(*s)) s++;
             char *fixed = repair_closers(s, close);
-            const int ok = fixed && parse_json_call(fixed, fixed + strlen(fixed), c);
+            ok = fixed && parse_json_call(fixed, fixed + strlen(fixed), c);
             free(fixed);
-            if (!ok) return 0;
         }
+        if (!ok) { free(c->name); free(c->arguments); c->name = c->arguments = NULL; break; }
+        count++;
         p = close + sizeof(RL_TOOL_CLOSE) - 1u;
+        *used = (size_t)(p - text);
     }
+    return count;
 }
 
 static void put_tool_calls(sb *b, const out_call *calls, uint32_t count, const char *id, int with_index) {
@@ -2518,22 +2567,37 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         }
         s.pending.len = 0;
     }
-    /* dev59: the captured calls; output that is not a well-formed call goes out as text, nothing is lost */
+    /* dev59: the captured calls; what is not a well-formed call goes out as text, nothing is lost */
     out_call calls[RL_SERVER_MAX_TOOL_CALLS];
     memset(calls, 0, sizeof(calls));
     uint32_t call_count = 0;
     if (ok && s.capturing && !s.client_gone) {
-        if (!parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &call_count)) {
-            /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
-            sb line = {0};
-            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
-                    s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
-            sb_free(&line);
-            for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
+        size_t used = 0, cut_at = 0, white = 0;
+        call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &used);
+        /* dev89: what follows the last whole call is content. Stop sequences, not looked at while a call is captured,
+         * cut it */
+        const char *rest = s.calls.data + used;
+        size_t n = s.calls.len - used;
+        if (call_count && rl_stop_scan(rest, n, s.stops, s.stop_count, &cut_at)) n = cut_at;
+        while (white < n && is_space(rest[white])) white++;
+        /* an agent must not run the first of two calls when max_tokens cut the second: all of it is text then */
+        if (call_count && white < n && result.finish_length) {
+            for (uint32_t i = 0; i < call_count; ++i) { free(calls[i].name); free(calls[i].arguments); }
             memset(calls, 0, sizeof(calls));
             call_count = 0;
-            sink_out(&s, s.calls.data, s.calls.len);
         }
+        sb line = {0};
+        if (!call_count) {
+            /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
+            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
+                    s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
+            sink_out(&s, s.calls.data, s.calls.len);
+        } else if (white < n) {
+            fprintf(stderr, "[redlite-server] request %lu: %zu bytes after %u tool call(s) sent as text: %s\n", request_no,
+                    n, call_count, log_text(&line, rest, n < 2000u ? n : 2000u));
+            sink_out(&s, rest, n);
+        }
+        sb_free(&line);
     }
     if (s.anthropic) { for (uint32_t i = 0; i < call_count; ++i) a_normalize_input(&calls[i]); if (call_count) s.stop_hit[0] = '\0'; }
     rl_chat_request_free(&req);

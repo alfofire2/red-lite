@@ -1332,6 +1332,13 @@ static const fz_output fz_outputs[] = {
     {W("<tool_call>\n<function=get_weather>\n<parameter=days>\nnot a number\n</parameter>\n</function>\n</tool_call> and more"), 0},
     {W("<tool_call>\n<function=place>\n<parameter=at>\n{\"x\": 1}\n</parameter>\n<parameter=tree>\nnull\n</parameter>\n</function>\n</tool_call>\n"
        "<tool_call>\n<function=tag>\n<parameter=tags>\n[\"a\"]\n</parameter>\n<parameter=id>\n5\n</parameter>\n</function>\n</tool_call>"), 0},
+    /* dev89: text or an unfinished call after a whole one, and the closing tags inside a value */
+    {W(CALL_JSON "\nDone END more"), 0}, {W(CALL_XML "\nDone END more"), 0},
+    {W(CALL_JSON "\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": "), 0},
+    {W(CALL_XML "\n<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo"), 0},
+    {W("<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"a </tool_call> b\"}}\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na </tool_call> b\n</parameter>\n</function>\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</parameter>\n<div>b</div>\n</parameter>\n<days>\n2\n</parameter>\n</function>\n</tool_call>"), 0},
 };
 #define FZ_OUTPUTS (sizeof(fz_outputs) / sizeof(fz_outputs[0]))
 
