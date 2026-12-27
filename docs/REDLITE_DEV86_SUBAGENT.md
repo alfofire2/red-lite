@@ -406,8 +406,7 @@ limit after a single tool call whose command never returned. The worker follows 
 `tool_execution_end` events: a call still open after `--tool-timeout` seconds (default 600) has every process below
 pi killed with its process group (pi starts each command in a group of its own), so the call returns an error and
 the model goes on; the report counts it. If the call has not ended 30 s after the kill, the run stops with exit 126.
-Known limit: the kill takes every process below pi, not only the timed-out call's. Tested with fake pi scripts
-only.
+Known limit: the kill takes every process below pi, not only the timed-out call's.
 
 **A stop that pi does not obey (dev88).** Every stop (time limit, hung tool call, loop guard, a signal to `delegate`)
 is a SIGTERM to pi; when pi is still there 5 s later, the processes below it and pi itself are killed. pi 1.3.0 cannot
@@ -843,8 +842,10 @@ behind it); the native server is the choice when the run should not depend on a 
   retries and self review (section 9) ran once per setting on one build and rank no setting either, and the seven
   `low` runs on four builds (section 10) do not rank `low` against `high`: two runs of one setting on one build
   differed by four tasks.
-- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The retries have not
-  acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
+- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts, and the first two also once
+  with pi 1.3.0 against a scripted stand-in for the server (2026-12-27: a FIFO read ended by the time limit and by the
+  tool timeout, a written loop in English and in Chinese stopped, a drafted 16 by 16 grid let through). The retries have
+  not acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
   a real loop: in the second xhard run and in sections 9 and 10 it stopped nothing in 150 tasks.
 - The `claude` driver was smoke-tested on one task; its full xhard run is invalid (the supervisor's account had
   reached its usage limit), and a later run of three xhard tasks passed 3 of 3 (section 9). That is one run of three

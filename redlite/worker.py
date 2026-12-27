@@ -58,9 +58,9 @@ def repeats(text: str, words: int = LOOP_WORDS) -> int:
 
 
 def looping(text: str, words: int = LOOP_WORDS, copies: int = LOOP_REPEATS) -> bool:
-    """True when the text ends in `copies` copies of one passage or more, back to back over LOOP_CHARS characters. A run of words that only comes back
-    here and there (an idiom of the code the model drafts in its reasoning) is not a loop: counting those stopped a
-    run that was working (docs/WHAT_DID_NOT_WORK.md)."""
+    """True when the text ends in `copies` copies of one passage or more, back to back over LOOP_CHARS characters. A
+    run of words that only comes back here and there (an idiom of the code the model drafts in its reasoning) is not a
+    loop: counting those stopped a run that was working (docs/WHAT_DID_NOT_WORK.md)."""
     if len(text) < LOOP_CHARS:
         return False
     units = list(UNIT.finditer(text))[:-1]            # without the last word: the stream may stop inside it
