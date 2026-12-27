@@ -163,7 +163,7 @@
    "id": "decode_m4pro",
    "title": "Decode speed, M4 Pro 24 GiB, IQ2_XXS",
    "unit": "tok/s",
-   "note": "4 GiB cache: about 5 GiB in use. All resident: GPU limit raised with sudo sysctl iogpu.wired_limit_mb (18-20 GiB in use). llama.cpp launcher: whole model resident, range of its sweep. Six-prompt medians except dev18 and llama.cpp.",
+   "note": "4 GiB cache: about 5 GiB in use. All resident: GPU limit raised with sudo sysctl iogpu.wired_limit_mb (18-20 GiB in use). llama.cpp launcher: whole model resident, range of its sweep, GPU limit very likely raised to 20 GiB (derived from the record). Six-prompt medians except dev18 and llama.cpp.",
    "series": [
     "decode"
    ],

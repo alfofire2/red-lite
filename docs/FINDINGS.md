@@ -152,7 +152,7 @@ until reboot), the whole token runs on the GPU in one command buffer:
 | M4 Pro 24 GiB, IQ2_XXS | decode | memory in use |
 |---|---:|---:|
 | 4 GiB expert cache | 32.5 tok/s | ~5 GiB |
-| llama.cpp launcher (whole model resident) | 36–38 tok/s | ~18 GiB |
+| llama.cpp launcher (whole model resident; GPU limit very likely raised to 20 GiB, derived from the record) | 36–38 tok/s | ~18 GiB |
 | every expert resident | **46.0 tok/s** | ~18 GiB |
 | every expert resident + MTP | **52.7 tok/s** | ~20 GiB |
 
