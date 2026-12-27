@@ -337,6 +337,59 @@ class GpuJobTests(unittest.TestCase):
     def test_storm(self):
         self.storm((6, 5, 5), 4)
 
+    def queued(self, script):
+        """Wait until the script stands in the queue and the clock's second has changed (its file is SECONDS.PID)."""
+        found = []
+        self.until(lambda: found or found.extend((self.dir / "gpu.lock.queue").glob(f"*.{script.pid}")) or found,
+                   f"the queue file of {script.pid}")
+        self.until(lambda: time.time() >= int(found[0].name.split(".")[0]) + 1, "the next second")
+        return found[0]
+
+    def test_waiters_run_in_the_order_they_came_and_who_asks_again_goes_to_the_back(self):
+        # one shell asks three times in a row: without the queue it has the lock back before a waiter looks again
+        ask = '"$S" bash -c \'echo $$ >> "$JOBPIDS"; {}echo {} >> "$RESULTS"\''
+        env = dict(os.environ, REDLITE_GPU_LOCK=str(self.lock), REDLITE_GPU_POLL=self.poll, REDLITE_GPU_BATT_LOW="0",
+                   MARKER=str(self.marker), RESULTS=str(self.results), JOBPIDS=str(self.groups), S=str(SCRIPT))
+        again = subprocess.Popen(
+            ["bash", "-c", "; ".join([ask.format('until [ -e "$MARKER" ]; do sleep 0.02; done; ', "again1"),
+                                      ask.format("", "again2"), ask.format("", "again3")])],
+            env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        self.procs.append(again)
+        self.until(lambda: self.log_lines("take "), "the first job")
+        first = self.job('echo first >> "$RESULTS"')
+        self.queued(first)
+        second = self.job('echo second >> "$RESULTS"')
+        self.queued(second)
+        self.marker.touch()
+        self.assertEqual([p.wait(LONG) for p in (again, first, second)], [0, 0, 0])
+        self.assertEqual(self.text(self.results).split(), ["again1", "first", "second", "again2", "again3"],
+                         self.text(self.log))
+        self.assertEqual(list((self.dir / "gpu.lock.queue").iterdir()), [])
+
+    def test_a_waiter_that_is_gone_or_stopped_does_not_hold_the_queue(self):
+        self.job('until [ -e "$MARKER" ]; do sleep 0.02; done')
+        self.until(lambda: self.log_lines("take "), "the holder")
+        gone = self.job('echo gone >> "$RESULTS"')
+        self.queued(gone)
+        gone.kill()
+        gone.wait()
+        stopped = self.job('echo stopped >> "$RESULTS"')
+        ticket = self.queued(stopped)
+        os.killpg(stopped.pid, signal.SIGSTOP)
+        self.until(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(stopped.pid)], capture_output=True,
+                                          text=True).stdout.strip().startswith("T"), "the stop")
+        os.utime(ticket, (time.time() - 600,) * 2)      # as if it had not looked for ten minutes
+        last = self.job('echo last >> "$RESULTS"')
+        self.queued(last)
+        self.marker.touch()
+        self.assertEqual(last.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["last"], self.text(self.log))
+        os.killpg(stopped.pid, signal.SIGCONT)
+        self.assertEqual(stopped.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["last", "stopped"], self.text(self.log))
+        self.assertEqual(list((self.dir / "gpu.lock.queue").iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

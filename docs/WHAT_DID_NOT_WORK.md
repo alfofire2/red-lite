@@ -694,6 +694,17 @@ them.
   directory, which then never went away, and a stopped job now gets a CONT with its TERM. The new script also respects
   a lock made by the old one while that script lives, because both versions ran side by side on the day of the change.
   Still open: a process that a job moves to a session of its own is not seen.
+- **The GPU job lock was not first come, first served (dev88).** A script that found the lock held looked again
+  every 15 seconds, and whoever looked first after a release had it. A sequence of short jobs that asked again within
+  milliseconds of its own release therefore always won. On the Apple M4 Max 48 GiB (macOS 27.3.1), from 23:54 on
+  2026-12-26 to 01:25 the next morning, one agent's sequence of builds and checks took the lock 20 times in a row
+  over 91 minutes while three, then five, other jobs waited: one of them since 22:34, and an agent run of ten tasks
+  that was meant to use the night. When the sequence ended the lock went to a job that had waited since 23:40, not
+  to the oldest, which was still waiting after 3 hours 16 minutes. Now every waiting script has a file in
+  `gpu.lock.queue` and only the oldest may try; a script that asks again goes to the back. A sequence that must not
+  be interrupted (two timings to compare) is one job: `gpu_job.sh bash sequence.sh`. Tested without a GPU
+  (`tests/test_gpu_job.py`): the order of arrival, a script that asks three times in a row, a waiting script that was
+  killed and one that is stopped. The scripts that already waited that night kept the old rule until they ended.
 
 ## Not reached, blocked or not attempted
 
