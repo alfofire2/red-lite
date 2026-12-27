@@ -7,11 +7,13 @@ Track W of [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (plan page:
 
 - Implemented: W1 (the agent evaluation records the failed hidden cases and keeps the work; `xhard_report.py` shows
   them), W2 (the tool limit of `redlite delegate` follows the time that is left), W3 (the report of a run stopped by
-  the time limit says when a file last changed).
+  the time limit says when a file last changed), W4 (the agent evaluation can give the worker a trial text).
 - Tested without a model: W1, with made-up suites and a fake driver (`tests/test_agent_eval.py`) and made-up result
-  files (`tests/test_xhard_report.py`); W2 and W3, with fake `pi` scripts (`tests/test_worker.py`).
+  files (`tests/test_xhard_report.py`); W2 and W3, with fake `pi` scripts (`tests/test_worker.py`); W4, with a
+  patched `run_pi` (`tests/test_worker.py`), a patched `delegate` (`tests/test_agent_eval.py`) and a fake launcher
+  and evaluator (`tests/test_xhard_run.py`).
 - Not run: no model, server, `pi` or `claude`. No agent run has written W1's new fields yet, none has run with
-  W2's limit, and no real run has printed W3's line.
+  W2's limit, no real run has printed W3's line, and no trial text has reached a model.
 
 ## W1. Failed cases and the kept work
 
@@ -101,6 +103,40 @@ Once, with a stand-in for `run_pi` and not in the suite: a write of a first atte
 report of a second one stopped by the limit, and `delegate_reviewed` took the fix's `last_write`. The names `write`
 and `edit` and their argument `path` were read in the source of the installed pi 1.3.0; pi was not run.
 
+## W4. A trial text for the worker
+
+`redlite/worker.py`:
+
+- `delegate` has one more parameter, `note`: a text put after an empty line at the end of the user prompt of every
+  attempt, a retry's too. `{minutes}` in it becomes the whole minutes the attempt has left, at least 1; other braces
+  stay as they are.
+- `delegate_reviewed` gives `note` and `append_system` to the task's run and to the fixes, not to the review.
+- `redlite delegate` has no option for either: this is a tool of the evaluation. Without a text the command line of pi
+  is what it was.
+
+`scripts/dev/agent_eval.py`:
+
+- `--append-system TEXT|FILE` now also reaches the worker of the drivers `delegate` and `review` (before, only `pi`);
+  a value that names a file is read. `pi` still gets the value as it is given.
+- New `--append-prompt FILE`, for `delegate` and `review`: the file's text is the `note`.
+- Exit 2, before any task: either option with `claude` or `alone`; `--append-prompt` with `pi`; an `--append-prompt`
+  file that is not there.
+- A record of a run with a text has `worker_text`: the first 12 hexadecimal digits of the SHA-256 of the system text
+  and the prompt text joined by a NUL. Without a text the key is missing.
+
+`scripts/dev/xhard_run.sh` reads `REDLITE_EVAL_APPEND_SYSTEM` and `REDLITE_EVAL_APPEND_PROMPT`, each a file. A file
+that is not there, or one of them without `REDLITE_EVAL_NAME`: exit 2 before anything starts.
+
+What this does not do: `xhard_report.py` does not read `worker_text`, and `--resume` does not compare it. Runs stay
+apart in a table by their `REDLITE_EVAL_NAME` only, so each text needs a name that was not used for another one; the
+runner asks for a name and cannot know whether it is new.
+
+Checked on the Apple M4 Max 48 GiB on 2026-12-27, CPU only and with fakes: `test_worker.py` 82 tests,
+`test_agent_eval.py` 28, `test_xhard_run.py` 13, `test_xhard_report.py` 5 and `test_cli.py` 30 passed, and
+`ruff check redlite tests --select E9,F63,F7,F82` passed. Before the change the new tests failed, the worker's with
+`TypeError: delegate() got an unexpected keyword argument 'note'`. `make test` and `scripts/dev/local_ci.sh` were not
+run for this package.
+
 ## Entries for shared files
 
 `CHANGELOG.md`:
@@ -114,4 +150,15 @@ and `edit` and their argument `path` were read in the source of the installed pi
 - The report of a `redlite delegate` run stopped by the time limit says which file the worker's `write` or `edit` tool
   changed last and when (or that they changed none); `--json` has `last_write`.
 
-`CLAUDE.md`, `docs/ROADMAP.md`, `docs/WHAT_DID_NOT_WORK.md`: nothing.
+- The agent evaluation can give the worker of the drivers `delegate` and `review` a trial text:
+  `agent_eval.py --append-system TEXT|FILE` (now for them too) and `--append-prompt FILE` (at the end of the worker's
+  prompt; `{minutes}` is the time left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with
+  `xhard_run.sh`. The reviewer does not get it; each record has `worker_text`, a hash of the two texts.
+
+`CLAUDE.md`, after the line of `scripts/dev/xhard_run.sh` in "Commands":
+
+```
+REDLITE_EVAL_APPEND_SYSTEM=FILE / REDLITE_EVAL_APPEND_PROMPT=FILE scripts/dev/xhard_run.sh ...   # dev89: a trial text for the worker, not the reviewer (needs REDLITE_EVAL_NAME; records have worker_text)
+```
+
+`docs/ROADMAP.md`, `docs/WHAT_DID_NOT_WORK.md`: nothing.
