@@ -189,7 +189,8 @@ def sparse(path, size):
 
 
 class DiskSpaceTests(unittest.TestCase):
-    """The free space is what cli.detect says of the target; hf is a mock."""
+    """The free space is what cli.detect says of the target; hf is a mock, and a command that cannot exist: should
+    cmd_download start it another way, the test fails and nothing is downloaded."""
     GIB = 1 << 30
     NEED = 19_320_000_000   # 24gb
 
@@ -201,7 +202,7 @@ class DiskSpaceTests(unittest.TestCase):
     def download(self, free, *argv):
         """(exit code, stdout, stderr, whether hf ran)"""
         with mock.patch.object(cli, "detect", return_value=mock.Mock(free_disk_bytes=free)) as detect, \
-                mock.patch.object(cli, "_hf_binary", return_value=["hf", "download"]), \
+                mock.patch.object(cli, "_hf_binary", return_value=["/nonexistent/hf", "download"]), \
                 mock.patch.object(cli, "call_native_foreground", return_value=0) as hf:
             r = run_main("download", *argv, "--dir", str(self.models))
         self.assertTrue(detect.called, "the free space was not asked for")
