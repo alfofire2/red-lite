@@ -22,6 +22,7 @@ LOG_LIMIT = 10 * 1024 * 1024
 HEALTH_WAIT = 600
 AGENT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"   # launchd's own PATH has no Homebrew
 PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")     # under HOME, and /Volumes
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # for our own server: never through a proxy
 
 
 def plist_path() -> Path:
@@ -109,7 +110,7 @@ def health(host: str, port: int) -> str | None:
     if ":" in h:
         h = f"[{h}]"
     try:
-        with urllib.request.urlopen(f"http://{h}:{port}/health", timeout=3) as r:
+        with LOCAL.open(f"http://{h}:{port}/health", timeout=3) as r:
             body = r.read().decode(errors="replace")
     except (OSError, http.client.HTTPException):
         return None
@@ -270,8 +271,9 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
     if host == "::1":
         return _fail("--host ::1: use 127.0.0.1, where redlite delegate looks for the service", 2)
     protected = [Path.home() / d for d in PROTECTED] + [Path("/Volumes")]
-    for path in cmd:
-        if path.startswith("/") and any(Path(path).is_relative_to(d) for d in protected):
+    protected += [Path(os.path.realpath(d)) for d in protected]
+    for path in cmd:   # as given and behind its links: macOS looks at the real place, the plist keeps the link
+        if path.startswith("/") and any(Path(p).is_relative_to(d) for p in (path, os.path.realpath(path)) for d in protected):
             print(f"[redlite] note: {path} is in a folder macOS protects: the service may wait for a permission prompt, "
                   "or fail, when it starts", file=sys.stderr)
     if host not in ("127.0.0.1", "0.0.0.0", "::"):
@@ -378,6 +380,11 @@ def status() -> int:
     print(f"health: {body.strip() if body else 'not asked' if lost else 'no answer'}")
     print(f"log: {log_path()}")
     if body:
+        state = job_field("state") if running else "not loaded"
+        if state not in (None, "running"):   # before the key check: uninstall would not stop the other server
+            return _fail(f"something else answers on {where[0]}:{where[1]}: the service is not running (launchctl state: "
+                         f"{state}); " + ("redlite service logs shows why" if running else
+                                          "stop the other server, then redlite service restart"), 1)
         if key_configured(installed_command() or []) and (line := open_without_key(*where)):
             return _fail(line, 1)
         return 0
