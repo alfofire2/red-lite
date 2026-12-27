@@ -92,6 +92,58 @@ Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: al
 `scripts/build_qwen4_server.sh`, `redlite-server-fuzz --stage live`, and an ASan and UBSan build of the echo server and
 the fuzz (the tool tests, the fuzz, and its live stage with three more seeds).
 
+## K3: a literal `<tool_call>` in prose does not stop the stream
+
+With tools in the request, the server core captured everything from the first `<tool_call>` on. A model that only
+named the marker was silent from there to the end of its answer, and one newline before the marker was lost.
+
+A probe on the echo backend (XML format, 10 ms per 3-byte token, `The tag`, a newline, `<tool_call> opens a call. `
+and 900 more bytes, with a stream; the script and its output are kept outside git, in `.deps/dev89/K3/`), on 2026-12-27
+on the Apple M4 Max 48 GiB:
+
+| Server core | Chunks with a `content` field | Longest silence | Whole stream |
+| --- | --- | --- | --- |
+| before this step (`e7766ff`) | 5 | 4.340 s | 4.37 s |
+| with it | 310 | 0.056 s | 4.39 s |
+
+The rules, for both routes:
+
+- A `<tool_call>` starts a call only when `{` (the JSON format) or `<function=` (both XML formats) follows it, white
+  space aside. Otherwise the marker is text, and the next one is looked for.
+- While the bytes do not say which, the marker and what follows it wait. The text before it goes out, by the old rule
+  for white space, and a ping goes out where pings are on.
+- A text marker and what follows it pass the request's stop sequences like any text. Stop sequences are not looked for
+  behind an undecided marker.
+- A stop sequence that ends with the marker does not count before the marker is known to be text. The plan says the
+  stop scan looks at the bytes up to the end of the marker; it leaves out the marker's last byte. With that byte in,
+  `test_stop_that_ends_where_the_opening_of_a_tool_call_ends` fails (two subtests: the answer ended at the stop
+  sequence and the call was lost).
+- An answer that ends undecided is sent as text, its newline included, with no log line. A stop sequence inside those
+  last bytes is not applied: `a <tool_call>` with the stop sequence `<tool_call>` arrives whole, as the unparsed text
+  did before.
+- Requests without tools are not looked at.
+
+Every answer that gave calls before gives the same calls now. What changes beyond prose:
+
+- **A quoted call after a mention of the marker is now run.** Seen on the echo backend (XML): ``The `<tool_call>` tag
+  wraps a call. Example:`` and then a whole `bash` call with `ls` was all text before, and is now that call. A quoted
+  call with no mention before it was already run before. This follows the plan's decisions 1 and 4; the correction of
+  the open point under K2 looks at the text after the calls and does not reach it.
+- A doubled `<tool_call>` before a call: the first is content and the call is sent. Before, all of it was text.
+- A marker that `{` or `<function=` does follow is captured as before, also in prose: the stream is silent from there.
+
+Tests in `tests/test_native_server_tools.py`: a marker in prose is streamed; a call after it is a call; a call cut at
+every byte still parses; an answer that ends after a marker is text; stop sequences around an undecided marker.
+`test_client_and_model_text_is_escaped_in_the_log` wrote a marker followed by an escape byte, which is text now: its
+output has `<function=` after the marker, so that the log line it checks is still written. The fuzz has one more
+scripted output, a marker in prose.
+
+Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
+(`test_native_server*.py`, 196 tests, 15 skipped), `scripts/build_server.sh` with its selftest and fuzz,
+`scripts/build_qwen4_server.sh`, `redlite-server-fuzz` at its default iterations and `--stage live`, `ruff check redlite
+tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server and the fuzz (all server tests, the fuzz,
+and its live stage with seeds 1, 2 and 3).
+
 ## Scope boundary
 
 - **Implemented:** the rules above, in the server core that both native servers share.
@@ -99,7 +151,8 @@ the fuzz (the tool tests, the fuzz, and its live stage with three more seeds).
 - **Not run:** no model and nothing on the GPU; `scripts/dev/local_ci.sh`, `make test`, `make native` and
   `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite (its environment downloads from
   PyPI; the hosted CI runs it).
-- **Not known:** how often a model writes any of these; whether llama.cpp's parser ends a value at the same places.
+- **Not known:** how often a model writes any of these, or the marker in prose; whether llama.cpp's parser ends a value
+  at the same places.
 
 ## Entries for shared files
 
@@ -112,6 +165,10 @@ the fuzz (the tool tests, the fuzz, and its live stage with three more seeds).
 > (`docs/REDLITE_DEV89_CLIENTS.md`). Tested without a model. A value that quotes a whole call still ends the call
 > there, and the cut call and the quoted ones are now sent: to be corrected before this is released.
 
+> **A `<tool_call>` named in prose no longer stops the stream (dev89).** In both native servers a marker starts a tool
+> call only when `{` or `<function=` follows it; otherwise it is streamed as text. A whole call quoted after such a
+> mention is now run; it was text before. Tested without a model.
+
 `CLAUDE.md`, item 5 of *Architecture*, after the tool arguments of the two XML formats:
 
 > Tool calls in the output (dev89): `parse_tool_calls` returns the whole calls the captured answer begins with and where
@@ -119,9 +176,11 @@ the fuzz (the tool tests, the fuzz, and its live stage with three more seeds).
 > call and an XML value end: a lone closing tag inside a value does not, and an XML call never runs past a `<function=`
 > that follows its first `</tool_call>`.
 > `value_end` has a budget per call (`VALUE_MAX_LOOKS`).
+> `sink_emit` captures from a marker only when `call_follows` sees `{` or `<function=` after it; an undecided marker
+> waits in `pending`, and `scan_from` skips the markers that were text.
 
 `docs/README.md`, in the table:
 
-> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value |
+> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose |
 
 `docs/ROADMAP.md` and `docs/WHAT_DID_NOT_WORK.md`: nothing.
