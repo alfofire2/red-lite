@@ -1059,6 +1059,18 @@ answer("Done: it breaks at {c} too.")""")
                 self.assertEqual((r["exit"], r["final"], r["closed"]), (0, f"Done: it breaks at {c} too.", True))
                 self.assertEqual((r["tool_calls"], r["commands"]), (1, [{"command": "printf x", "status": "ok"}]))
 
+    def test_bytes_that_are_not_utf8_do_not_lose_the_report(self):
+        dies = "raw('{\"type\": \"message_update\", \"x\": \"perch\\u00e9'.encode()[:-1]); os.kill(os.getpid(), signal.SIGKILL)"
+        for last, code in ((dies, -9), ("raw(b'{\"type\": \"odd \\xff\"}\\n')", 0)):
+            with self.subTest(code=code):
+                shutil.rmtree(self.top / "logs", ignore_errors=True)
+                r = self.run_fake("open('made.py', 'a').write('1')\nanswer('Perch\\u00e9 no')\n" + last)
+                self.assertEqual((r["exit"], r["final"]), (code, "Perch\u00e9 no"))
+                self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
+                log = Path(r["logs"][0]).read_bytes().decode("utf-8")
+                self.assertIn("Perch\u00e9 no", log)
+                self.assertIn("\ufffd", log)
+
 
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3

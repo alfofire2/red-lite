@@ -143,7 +143,7 @@ def save_log(text: str, log_dir: str | Path | None = None) -> str:
     d = Path(log_dir) if log_dir else private_state_dir() / "delegate-logs"
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{time.monotonic_ns() % 1000000:06d}.jsonl"
-    with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+    with open(path, "w", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
         f.write(text)
     if not log_dir:
         for old in sorted(d.glob("*.jsonl"))[:-LOG_KEEP]:
@@ -459,7 +459,8 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            encoding="utf-8", errors="replace")   # a killed pi can end inside a character
     lines: list[str] = []
     reason = ""
     t0 = time.monotonic()
