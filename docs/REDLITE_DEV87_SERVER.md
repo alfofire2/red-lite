@@ -89,6 +89,18 @@ Mapped:
   `created_at`) with `context_length`; with an `anthropic-version` header their errors have Anthropic's shape.
 - Auth: with a key file, `x-api-key: KEY` is accepted on every route as well as `Authorization: Bearer KEY`.
 
+Types of a call's arguments (2026-12-27, dev89; both routes, the Qwen4 and the Qwen3-Coder format, where the model
+writes every value as text). The value is parsed as JSON when the parameter's schema leaves no room for text: a `type`
+without `string` (a list of types too), `enum` or `const` without a string, `anyOf` or `oneOf` with no branch that may
+be text, `allOf` with a branch that is not, or no `type` but `properties`, `items`, `required` or
+`additionalProperties`; a `$ref` to `#/$defs/NAME` or `#/definitions/NAME` is followed, up to 16 in a row. It stays a
+string when text is allowed (an integer or a string: `5` is `"5"`), when it is not JSON, and when the schema says
+nothing: empty, only a description, or a `$ref` that is circular, missing or of another form. llama.cpp reads an empty
+schema as JSON. `True`, `False` or `None` alone, where text has no room, is read as `true`, `false` or `null`. Until
+dev89 only a plain `"type": "..."` gave a typed value. A list or an object the model wrote with other spacing than
+`["a", "b"]` is written back with that spacing in the next prompt, so the server then reads that turn again instead of
+reusing its state.
+
 Not mapped: `signature` (empty on the way out, ignored on the way in), `cache_control`, `metadata`, `betas`,
 `context_management`, `tool_choice` other than none, `is_error` of a tool result, prefill (a last assistant message is
 refused, as on the OpenAI route).
