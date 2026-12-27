@@ -421,8 +421,8 @@ results of the agent suites is claimed.
 - **A hung command is stopped earlier.** `redlite delegate` without `--tool-timeout` kills a command after a
   quarter of the time the run has left, at most 600 s (135 s with `--timeout 540`, where the old 600 s were never
   reached); a command that asks for more time itself gets up to half of it. `--tool-timeout S` works as before.
-- **The model is told the limit**, at the end of its prompt: the seconds, and that a command it kills shows exit code
-  137, which is the time limit and not memory. With `--tool-timeout 0` nothing is added.
+- **The model is told the limit**, at the end of its prompt: the seconds, and that a command the limit kills shows exit
+  code 137, which is the time limit and not memory. With `--tool-timeout 0` nothing is added.
 - **The report of a run stopped by the time limit** says which file the worker's `write` or `edit` tool changed last
   and when, or that they changed none; `--json` has `last_write`. With `--review`, when the fix that was stopped wrote
   nothing, it names the last write before that review.
