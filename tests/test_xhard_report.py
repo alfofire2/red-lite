@@ -41,6 +41,27 @@ class XhardReportTests(unittest.TestCase):
             self.assertEqual(xr.main([str(p) for p in paths]), 0)
         return out.getvalue(), err.getvalue()
 
+    def test_full_scores_at_the_time_limit_have_a_column(self):
+        task = lambda i, problems: {"id": i, "pass": not problems, "problems": problems, "wall_s": 1, "score": [3, 3]}
+        output, _ = self.report(self.write("xhard_n_high_delegate_r1", [
+            task("a", ["timed out"]), task("b", ["timed out", "x.py was modified"]), task("c", [])]))
+        self.assertIn("| passed per run | full score, over time | hidden tests |", output)
+        self.assertIn("| n | high | delegate | 1/3 | 1 | 100.0 % |", output)
+
+    def test_the_failed_cases_of_two_runs_have_a_table(self):
+        def task(names):
+            return {"id": "a", "pass": False, "wall_s": 1, "score": [0, 50], "failed_count": len(names),
+                    "failed_cases": [[n, "why"] for n in names]}
+
+        first = self.write("xhard_n_high_delegate_r1", [task(["two", "one"])])
+        output, _ = self.report(first)
+        self.assertNotIn("| task | case |", output)
+        output, _ = self.report(first, self.write("xhard_n_high_delegate_r2", [task(["one"])]))
+        self.assertIn("| task | case | n high delegate |\n|---|---|---|\n| a | one | 2/2 |\n| a | two | 1/2 |", output)
+        many = [f"c{i:02d}" for i in range(41)]
+        output, _ = self.report(first, self.write("xhard_n_high_delegate_r2", [task(["one", "two", *many])]))
+        self.assertIn("| a | c37 | 1/2 |\n... and 3 more", output)
+
     def test_planner_columns(self):
         output, _ = self.report(self.write("xhard_e4-abc_high_claude_r1", RECORDS))
         self.assertIn("| e4-abc | high | claude | claude-test-1, high, 1.0 | 1/2 | 2.0 | 20.0 | 100.0 | 5.0 | >= 0.12 "

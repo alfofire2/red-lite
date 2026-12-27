@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -322,6 +323,8 @@ QN4_MTP2 = re.compile(r"\[redlite-qwen4-server\] MTP depth 2: (\d+) passes \((\d
 
 
 SCORE = re.compile(r"^SCORE (\d+)/(\d+)\s*$", re.M)
+FAIL = re.compile(r"^FAIL (\S+): (.*)$", re.M)   # dev89: the failed cases a check names, at most 15 of them
+TREE_SKIP = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pi-sessions"}
 METRICS = {"llamacpp:prompt_tokens_total": "prompt_tokens", "llamacpp:tokens_predicted_total": "completion_tokens",
            "llamacpp:prompt_seconds_total": "prompt_s", "llamacpp:tokens_predicted_seconds_total": "completion_s",
            "llamacpp:prompt_tokens_cached_total": "cached_tokens", "llamacpp:spec_decode_num_draft_tokens_total": "draft_tokens",
@@ -692,6 +695,31 @@ def server_answers(port: int, timeout: float = 600) -> bool:
         return False
 
 
+def keep_tree(work: Path, target: Path) -> str:
+    """dev89: a task's work directory copied to `target`, without caches, repositories, files over 1 MB, anything
+    that is not a file, a directory or a link, and every file that holds the planner's token. Returns the name."""
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").encode()
+
+    def ignore(folder: str, names: list) -> list:
+        left_out = []
+        for name in names:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode):
+                skip = name in TREE_SKIP
+            elif stat.S_ISREG(info.st_mode):
+                skip = (name.endswith(".pyc") or info.st_size > 1_000_000
+                        or bool(token) and token in Path(path).read_bytes())
+            else:
+                skip = not stat.S_ISLNK(info.st_mode)
+            if skip:
+                left_out.append(name)
+        return left_out
+
+    shutil.copytree(work, target, symlinks=True, ignore=ignore)
+    return target.name
+
+
 def run_task(task: dict, args, run: int = 0) -> dict:
     local = args.driver in ("delegate", "review", "claude")   # dev88: the drivers whose model is behind args.port
     with tempfile.TemporaryDirectory() as d:
@@ -780,8 +808,13 @@ def run_task(task: dict, args, run: int = 0) -> dict:
             changed = [str(p.relative_to(work)) for p, b in snapshot.items() if not p.exists() or p.read_bytes() != b]
             if changed:
                 problems.append(f"modified {changed[:3]}")
-        score = None
+        score, failed, tree = None, [], None
         if "check" in task:
+            if args.keep:   # before the check is written into it
+                try:
+                    tree = keep_tree(work, Path(args.keep) / "trees" / f"{task['id']}.r{run}.{int(time.time())}")
+                except (OSError, shutil.Error) as e:
+                    print(f"tree of {task['id']} not kept: {str(e)[:200]}", file=sys.stderr, flush=True)
             (work / "check_task.py").write_text(task["check"])
             # no bytecode cache: a fix of the same length written within a second of a test run kept the stale .pyc
             try:
@@ -790,6 +823,7 @@ def run_task(task: dict, args, run: int = 0) -> dict:
                 found = SCORE.findall(r.stdout)   # dev86: the xhard checks print "SCORE passed/total" for partial credit
                 if found:
                     score = [int(found[-1][0]), int(found[-1][1])]
+                    failed = [[name, redact(why)[:200]] for name, why in FAIL.findall(r.stdout)]
                 if r.returncode != 0:
                     problems.append("check: " + ((r.stderr.strip().splitlines() or ["failed"])[-1][:200]
                                                  if not found else f"score {score[0]}/{score[1]}"))
@@ -804,6 +838,10 @@ def run_task(task: dict, args, run: int = 0) -> dict:
         result["gpu_j"] = round(energy.joules.get("gpu_j", 0.0), 1)
     if score:
         result["score"] = score
+        if score[0] < score[1]:
+            result.update(failed_cases=failed, failed_count=score[1] - score[0])
+    if tree:
+        result["tree"] = tree
     if events:
         result.update(events)
     native = QN4.findall(log)
@@ -837,7 +875,8 @@ def main(argv: list | None = None) -> int:
                     "with reasoning, model id and, when the server runs with --metrics, token counts from /metrics")
     ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
     ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory (--driver "
-                    "claude and alone: required; the planner's stream and the worker's state of every task)")
+                    "claude and alone: required; the planner's stream and the worker's state of every task). "
+                    "dev89: the final tree of every task with a check goes to KEEP/trees")
     ap.add_argument("--retries", type=int, default=0,
                     help="dev86: drivers delegate and review: start a task again after a loop or hung-tool stop (default 0)")
     ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")

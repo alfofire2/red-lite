@@ -97,6 +97,79 @@ class LostServerTests(unittest.TestCase):
         self.assertFalse(ae.server_answers(port))
 
 
+class FailedCasesTests(unittest.TestCase):
+    CHECK = ("print('FAIL one: a'); print('second line of one'); print('FAIL two: ' + 'b' * 300)\n"
+             "print('SCORE 3/5'); raise SystemExit(1)\n")
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        self.suite(self.CHECK)
+        self.addCleanup(ae.SUITES.pop, "f")
+
+    def suite(self, check):
+        ae.SUITES["f"] = [{"id": "a", "prompt": "do a", "files": {"a.txt": "x\n"}, "check": check}]
+
+    def run_suite(self, *extra, work_does=lambda work: None):
+        out, err = self.tmp / "out.json", io.StringIO()
+        out.unlink(missing_ok=True)
+
+        def drive(prompts, work, args):
+            work_does(work)
+            return "", 0, "", {}
+
+        argv = ["--driver", "delegate", "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "f",
+                "--json", str(out), *extra]
+        with mock.patch.object(ae, "drive_delegate", side_effect=drive), \
+                mock.patch.object(ae, "server_ok", return_value=True), \
+                mock.patch.object(ae, "server_answers", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            ae.main(argv)
+        return json.loads(out.read_text())[0], err.getvalue()
+
+    def test_the_record_names_the_cases_that_failed(self):
+        r, _ = self.run_suite()
+        self.assertEqual((r["failed_cases"], r["failed_count"], r["score"], r["problems"]),
+                         ([["one", "a"], ["two", "b" * 200]], 2, [3, 5], ["check: score 3/5"]))
+        self.suite("print('SCORE 5/5')\n")
+        r, _ = self.run_suite()
+        self.assertEqual((r["pass"], "failed_cases" in r, "failed_count" in r, "tree" in r), (True, False, False, False))
+
+    def test_keep_keeps_the_work_of_the_task(self):
+        def work_does(work):
+            (work / "made.py").write_text("y = 1\n")
+            (work / "__pycache__").mkdir()
+            (work / "__pycache__" / "x.pyc").write_bytes(b"c")
+            (work / "big.bin").write_bytes(b"0" * 2_000_000)
+
+        keep = self.tmp / "keep"
+        r, _ = self.run_suite("--keep", str(keep), work_does=work_does)
+        self.assertRegex(r["tree"], r"^a\.r0\.\d+$")
+        self.assertEqual(sorted(p.name for p in (keep / "trees" / r["tree"]).rglob("*")), ["a.txt", "made.py"])
+
+        blocked = self.tmp / "blocked"
+        blocked.mkdir()
+        (blocked / "trees").write_text("a file where the folder should be\n")
+        r, err = self.run_suite("--keep", str(blocked), work_does=work_does)
+        self.assertEqual(("tree" in r, r["failed_count"]), (False, 2))
+        self.assertIn("tree of a not kept: ", err)
+
+    def test_a_kept_tree_has_links_as_links_and_neither_caches_nor_the_token(self):
+        work, target = self.tmp / "work", self.tmp / "keep" / "trees" / "t"
+        for name in (".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pi-sessions", "sub"):
+            (work / name).mkdir(parents=True)
+            (work / name / "f").write_text("x")
+        (work / "old.pyc").write_bytes(b"c")
+        (work / "sub" / "leak.txt").write_text("before test-token-123 after")
+        (work / "link").symlink_to("/nowhere/at/all")
+        os.mkfifo(work / "pipe")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}):
+            self.assertEqual(ae.keep_tree(work, target), "t")
+        self.assertEqual(sorted(str(p.relative_to(target)) for p in target.rglob("*")), ["link", "sub", "sub/f"])
+        self.assertEqual(os.readlink(target / "link"), "/nowhere/at/all")
+
+
 class PlannerTests(unittest.TestCase):
     def test_the_supervisor_prompt_follows_the_skill(self):
         self.assertIn("fix yourself", ae.SUPERVISOR_PROMPT)
