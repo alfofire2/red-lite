@@ -357,6 +357,17 @@ class WorkerTests(unittest.TestCase):
         from redlite.cli import DELEGATE_EPILOG
         self.assertIn("129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM)", DELEGATE_EPILOG)
 
+    def test_a_wrong_option_exits_2_and_the_help_says_so(self):
+        from redlite import cli
+        self.assertIn("\n  2    a wrong option or argument: nothing started, the reason on stderr, no report\n", cli.DELEGATE_EPILOG)
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch.object(worker, "delegate", side_effect=AssertionError("started")), \
+                self.assertRaises(SystemExit) as stop:
+            cli.main(["delegate", "--no-start", "--port", "1", "--api-key-file", "/no/such/key", "x"])
+        self.assertEqual((stop.exception.code, out.getvalue()), (2, ""))
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
         self.assertEqual((args.task, args.thinking, args.port, args.session), (["fix", "the", "bug"], "high", 8080, "s"))

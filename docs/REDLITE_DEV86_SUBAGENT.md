@@ -121,11 +121,13 @@ files from the folder it is started in.
 
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
-reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
-exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
-leaves the files the model changed in place. 130 after Ctrl-C, 143 after SIGTERM and 129 after SIGHUP (a closed
-terminal, a dropped ssh session): no report; pi, the commands it runs and a server that was still loading for this
-call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
+reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). 2: a wrong option or argument (a
+key file that is not there, an unknown build): nothing started, the reason is on stderr and there is no report. Any
+other code is pi's own exit code (pi itself can exit 2 too), or 1 when no run could start (pi missing, no server); the
+report then begins `DELEGATE FAILED`. A stop leaves the files the model changed in place. 130 after Ctrl-C, 143 after
+SIGTERM and 129 after SIGHUP (a closed terminal, a dropped ssh session): no report; pi, the commands it runs and a
+server that was still loading for this call were stopped (dev88). Started with `nohup`, the run goes on after a
+hangup.
 
 **The report** is short and written for the planner that reads it:
 
@@ -152,14 +154,15 @@ conversation of the same model with no memory of the first, reasoning `high`, no
 defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
 changed anyway are listed in its section, after its verdict (dev88; before, only with `--json`). A review that was
 stopped (time limit, loop guard, output limit) or whose request failed reviewed nothing: its section then begins
-`(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`. The exit code stays 0, since the task itself ended normally; with `--json`, `reviews[].ok` is false
-(dev88).
+`(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`. The exit code stays 0, since
+the task itself ended normally; with `--json`, `reviews[].ok` is false (dev88).
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
 50 are kept) and the report lists the files. Of the updates pi sends while a command prints, up to ten a second with
-the last 50 KB of its output, only the newest of each tool call is kept (dev88). The reason for the logs: in an xhard run the loop guard stopped a task and nothing
-was left to say why. Logs, sessions and the server log quote tasks, source files and command output, so `delegate`
-sets `~/.cache/redlite` to mode 0700, also when it is there already: no other user of the Mac reads them (dev88).
+the last 50 KB of its output, only the newest of each tool call is kept (dev88). The reason for the logs: in an xhard
+run the loop guard stopped a task and nothing was left to say why. Logs, sessions and the server log quote tasks,
+source files and command output, so `delegate` sets `~/.cache/redlite` to mode 0700, also when it is there already: no
+other user of the Mac reads them (dev88).
 
 ### dev87 (2026-12-23): the native server and an API key
 
@@ -376,11 +379,11 @@ per setting is not enough to rank anything on pass rate.
 characters it looks at the last 20,000: when they end in 6 copies of one passage back to back, it stops the run
 (exit 125) and the files stay as they are. The passage is found by its last 12 words, and two copies are the same
 when 90 % of their words are equal, so a counter may change between them. `--no-loop-guard` turns it off.
-Since dev88 the copies must also fill the last 2000 characters: a grid of zeros the model drafts is one row many times,
-and one of 16 by 16 (about 780 characters) used to stop the run when a check fell inside it. A real loop is still found
-at the first or second check after it begins; a grid from about 24 by 24 on is still taken for one. Chinese,
-Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never found
-before). A loop in one long run of Latin characters or digits without any space is not found.
+Since dev88 the copies must also fill the last 2000 characters: a grid of zeros the model drafts is one row many
+times, and one of 16 by 16 (about 780 characters) used to stop the run when a check fell inside it. A real loop is
+still found at the first or second check after it begins; a grid from about 24 by 24 on is still taken for one.
+Chinese, Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never
+found before). A loop in one long run of Latin characters or digits without any space is not found.
 
 The first rule counted any run of 12 words that occurred 6 times in those 20,000 characters. Measured on the event
 logs kept from the evaluation runs (47 reasoning blocks of 4000 characters or more: xhard r1 of three files and the
