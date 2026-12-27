@@ -161,5 +161,22 @@ class BeforeTheModelTests(unittest.TestCase):
             self.assertIn("not a valid host name", err)
 
 
+class MtpBannerTests(unittest.TestCase):
+    def test_mtp_options_in_engine_args_are_not_announced_as_the_default(self):
+        def banner(*extra):
+            code, out, _ = launch("serve", "--qwen4", "MODEL", "--native", "--dry-run", *extra)
+            self.assertEqual(code, 0)
+            return out.splitlines()[0]
+
+        self.assertIn("MTP on (two drafts, first-draft gate 0.7), K/V", banner())
+        self.assertIn("MTP on (two drafts, first-draft gate 0.7), K/V", banner("--engine-args", "--queue", "4"))
+        self.assertIn("MTP off, K/V", banner("--no-mtp"))
+        for extra in (["--engine-args", "--mtp-depth", "1", "--mtp-pmin1", "0"], ["--no-mtp", "--engine-args", "--mtp"]):
+            with self.subTest(extra=extra):
+                line = banner(*extra)
+                self.assertIn("MTP as given in --engine-args, K/V", line)
+                self.assertNotIn("two drafts", line)
+
+
 if __name__ == "__main__":
     unittest.main()
