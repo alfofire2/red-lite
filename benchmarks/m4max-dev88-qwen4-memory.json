@@ -111,6 +111,17 @@
     "maximum_gib": 26.469,
     "after_second_turn_gib": 26.205,
     "by": "the reviewer of C2b"
+   },
+   {
+    "what": "the step of 16384 as the default, after C3: the room for the prompt made in one grow (under the first budget rule, which did not refuse it)",
+    "date": "2026-12-26",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "grows": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.21,
+    "after_second_turn_gib": 26.208
    }
   ]
  },

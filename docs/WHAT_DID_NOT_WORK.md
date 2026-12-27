@@ -759,7 +759,9 @@ them.
   buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`). The integrator made it
   the default on 2026-12-26 with that cost accepted. That day two more runs with `--mtp` peaked at 26.395 and
   26.469 GiB, where the whole context took 26.208 (two runs): 0.19 to 0.26 GiB more over the three runs, and over the
-  limit in two of them.
+  limit in two of them. The growing runs grew seven times while the prompt was read. Since C3 (2026-12-26) one large
+  prompt grows the state once: one run with `--mtp` peaked at 26.210 GiB. A conversation that grows by steps still
+  holds old and new buffers together for a moment.
 
 - **A memory budget that sees the prefill scratch (dev88): not attempted, accepted as documented.** The budget of a
   growing Qwen4 state does not count the scratch of a prompt chunk, which the first long prompt allocates after the

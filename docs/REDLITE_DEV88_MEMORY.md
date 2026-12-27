@@ -20,9 +20,10 @@ Work of [REDLITE_DEV88_PLAN_C_MEMORY.md](REDLITE_DEV88_PLAN_C_MEMORY.md). Everyt
   "Memory" and "Speed" below. These are field observations, with K and V in float32.
 - **Checked on the real model** at the end of C2, for both packages: the parity checks against the CPU reference and the two
   server checks. Again on 2026-12-26 with the step as the default, plus a state that has grown and is unloaded and loaded
-  again, and one prompt with K and V in half, Metal against Metal ("Checks"). The refusals of C3 were made with a limit set
-  for the test (512 positions, or a budget of 1 MiB). The real budget refused only in a walk of grows without a conversation
-  ("The budget"); no request of a server has reached it.
+  again, and one prompt with K and V in half, Metal against Metal ("Checks"). The refusals of C3 were made with a
+  limit set for the test (512 positions, or a budget of 1 MiB). The budget as it is now refused only in a walk of
+  grows without a conversation. Under the first rule it also refused one request of a server (`--kv f16 --context
+  262144`, past 229,376 positions; "The budget").
 - **Accepted as it is, and open** (2026-12-27): the budget does not count the scratch of a prompt chunk, so a prompt
   that fills a float32 context of 262144 as a server's first request can pass it (about 34 GiB computed, not run;
   "What it does not see").
@@ -320,8 +321,13 @@ texts in all four runs and in C2's three):
 | Step 16384, the default (the reviewer's run) | 2026-12-26 | 26.469 GiB | 26.205 GiB |
 | Step 16384 | 2026-12-25 | 26.468 GiB | 26.207 GiB |
 
-So the default costs 0.19 to 0.26 GiB above the whole context with `--mtp`, and it is over the limit of 26.4 in two
-runs of three: the limit stays missed. The spread fits the late release of the old buffers. A run of the 21,579-token
+So the default cost 0.19 to 0.26 GiB above the whole context with `--mtp`, and it was over the limit of 26.4 in two
+runs of three: the limit was missed. The spread fits the late release of the old buffers. These runs, and the ones
+without `--mtp` above, are from the server before C3, which grew seven times while it read the prompt. Since C3
+(2026-12-26) one large prompt makes its room in one grow ("Room before the first token"), and one run of the same
+prompt with `--mtp` had a maximum of 26.210 GiB, against 26.208 with the whole context. Without `--mtp` it was not run
+again. A conversation that grows by steps still holds old and new buffers together for a moment; its lifetime maximum
+was not measured, only samples ("The budget"). A run of the 21,579-token
 prompt at the default, nothing set but `RL_QWEN4_GROW_LOG=1`, had a maximum of 21.245 GiB and the texts of the pairs.
 
 ## The pause of a grow

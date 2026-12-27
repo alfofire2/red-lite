@@ -9,8 +9,9 @@ M4 Max 48 GiB on 2026-12-25 and 2026-12-26 with ISTA-DASLab IQ3_S at context 131
   --metal` take memory in steps of 16384 positions (`RL_QWEN4_GROW=N`; `RL_QWEN4_GROW=0` is the whole context at open,
   as before). A 21,579-token prompt peaks at 21.25 GiB instead of 26.02, outputs bit-identical. In two series of three
   alternated pairs (2026-12-26) no median speed was more than the allowed 2 % below the whole context's. A full
-  context peaks 0.2 to 0.3 GiB higher for a moment, while the state grows for the last time: two of the plan's limits
-  were missed, and the step is the default anyway.
+  context reached in steps peaked 0.2 to 0.3 GiB higher for a moment, and missed two of the plan's limits; the step is
+  the default anyway. A single large prompt now grows the state once ("Room before the first token"): one run of
+  128,421 tokens with one draft peaked at 26.210 GiB, against 26.208 with the whole context.
 - **Room before the first token:** `redlite-qwen4-server` makes room for a request before it starts and answers 400
   `context_length_exceeded` when the prompt has no room; an answer that finds no more memory ends with `length` and
   the conversation stays; a grow is refused above a budget, 70 % of the Mac's memory or Metal's own limit if that is
@@ -219,7 +220,7 @@ model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48
   `scripts/package_release.sh` copies only tracked files of the launcher and the skill, so an ignored file cannot
   enter the tarball (the packaged Python files are the same as before).
 - **Not fixed here:** without `--ple`, an n-gram table replaced on disk is not noticed by the reload after an idle
-  unload nor by a checkpoint's tag. It goes with the growing state's pull request.
+  unload nor by a checkpoint's tag. It is still open.
 
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 

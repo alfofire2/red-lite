@@ -629,10 +629,14 @@ mapped dense weights, about 3 GiB by estimate, come on top ([REDLITE_DEV88_MEMOR
   grows.
 - **A state that grows with the conversation**, the default since 2026-12-26, brings it to 21.2 GiB, median of three,
   with the same texts. `RL_QWEN4_GROW=0` in the server's environment gives the whole context at open.
-- **It saves nothing on a full context.** With 128,421 tokens it peaks higher for a moment, because old and new
-  buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, one run each. With one draft
-  three runs gave 26.395, 26.468 and 26.469 GiB against 26.208 with the whole context (two runs): 0.19 to 0.26 GiB
-  more, over the limit of 26.4 set before the work in two runs of three. It is the default anyway.
+- **It saves nothing on a full context, and could cost more for a moment.** Old and new buffers exist together while
+  the state grows. The first version of the server grew it seven times while it read a prompt of 128,421 tokens, and
+  peaked at 25.64 GiB against 25.32 without drafts, one run each. With one draft three runs gave 26.395, 26.468 and
+  26.469 GiB against 26.208 with the whole context (two runs): 0.19 to 0.26 GiB more, over the limit of 26.4 set
+  before the work in two runs of three.
+- **One large prompt now makes its room in one step.** The same prompt with one draft peaked at 26.210 GiB, level with
+  the whole context (one run, 2026-12-26; not repeated without drafts). A conversation that fills the context turn by
+  turn still grows in steps and holds old and new buffers together for a moment; its exact peak was not measured.
 - **Speed:** in two series of three alternated pairs (2026-12-26, 21,579 tokens) the decode medians were 0.3 and 0.8 %
   lower. The prefill medians were 4.5 and 2.9 % higher, which may only be the order of the runs (the growing one
   always came second), so no gain is claimed.

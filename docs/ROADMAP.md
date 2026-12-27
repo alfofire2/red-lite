@@ -84,8 +84,9 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
    were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
 2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check. A state that
-   grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less at 21,579 tokens, 0.2 to 0.3 GiB
-   more for a moment at the peak of a full context ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
+   grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less at 21,579 tokens. A full
+   context reached in steps peaked 0.2 to 0.3 GiB higher for a moment; one large prompt, which now grows the state
+   once, peaked level (one run; [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
    The default context stays 131072: a larger one for the native Qwen4 server is the owner's question. One run of one
    long prompt at 196608 (M4 Max 48 GiB, 2026-12-26, float32, `--mtp`, 193,864 tokens): 29.52 GiB of footprint,
    33.8 GiB wired, no swap growth, 305 s to read the prompt, 79 tok/s in the second turn. One conversation that grew
