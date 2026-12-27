@@ -163,14 +163,15 @@ Corrected in this pull request, because they are about the fixes above or about 
   changelog on "no real model", the release page on the bottle's dry run and on the CI limit, the README's exit codes
   of `delegate`, the sub-agent page on the skill's advice.
 
-Fixed on 2026-12-27 (pull request 127), each with a test that failed first:
+Fixed in pull request 127 (commits from the evening of 2026-12-26 on), each with a test that failed first, for the
+gaps in the tests on a defect planted for it:
 
 | What was wrong | What happens now |
 | --- | --- |
 | Started with `python3 -m` (the checkout's `bin/redlite`, the tarball's alias, the Homebrew wrapper, the server `delegate` starts), the launcher imported Python files from the current folder: a project's own `random.py` broke it or ran inside it. Important; release 0.11.0 does | It starts with `python3 -I -c '...' ROOT ARGS` and imports nothing from that folder. The Homebrew wrapper that 0.11.0 installed keeps the old form until the next formula |
 | `serve --native --coder` and `chat --coder` without a Coder file named the download of the Instruct model. Important | They name `redlite download coder` and `coder-48gb` |
 | Launcher commands that need the llama.cpp engines ended in a traceback when they were missing, and the advice `redlite bootstrap` cannot work in an installed copy. Important | One line that fits the installation, exit 2; `redlite bootstrap` outside a checkout says that it needs one |
-| A mistyped model or brief path gave a bare path or a traceback; `redlite doctor` did not report `redlite-server`; a bad `REDLITE_PORT` made every command a traceback | One sentence with the full path, exit 2; `native_redlite_server` in `doctor`; the variable and its value in one line, exit 2 |
+| A mistyped model or brief path gave a bare path or a traceback; `redlite doctor` did not report `redlite-server`; a bad `REDLITE_PORT` made every command a traceback | One sentence with the full path, exit 2 (`serve --qwen4` lists the builds it finds instead); `native_redlite_server` in `doctor`; the variable and its value in one line, exit 2 |
 | No test noticed a sanitizer report, a crash or a hang of the echo server while it shut down | `FakeServer.stop()`: any status but 0, a report on stderr or a kill after 10 s fails the test or its class |
 | No test noticed a `redlite serve` path that does not hand `--api-key-file` to its engine, nor a real server that reads the key file and does not hand the key to the core | One test over all four paths; `server_check.py` and `qwen4_server_check.py` check 401 without the key, 200 with it and an open `/health` (they need a model) |
 | No test noticed the one-server-per-port lock released before the server had loaded, nor a `count_tokens` limit that no longer grows with the context | `test_the_lock_is_held_while_the_server_loads`; `test_the_count_limit_grows_with_the_context`, at a context of 262144 |
@@ -199,30 +200,31 @@ corrections of its text). The last column says whether release 0.11.0 has the de
 | | What was wrong | What happens now | In 0.11.0 |
 | --- | --- | --- | --- |
 | S0, important | `redlite service status` printed another program's `/health` as the service's own and exited 0 while the job was not loaded or kept failing; with a key file it advised `uninstall`, which does not stop the other program | It says that something else answers on HOST:PORT, gives launchd's state and the next step, and exits 1 | no: the service is new |
-| S1 | The launcher's probes of its own server used the proxy of the environment or of macOS: `service install` waited 600 s, `service status` and `delegate` saw no server | One opener without proxies for every probe of a local server | `delegate`'s probe: yes |
+| S1 | The launcher's probes of its own server used the proxy of the environment or of macOS: `service install` would wait its 600 s for a server that is up (seen with a fake `launchctl` and the wait cut to 5 s), `service status` and `delegate` saw no server | One opener without proxies for every probe of a local server | `delegate`'s probe: yes |
 | S2 | `service install` printed no note about a folder macOS protects when a link leads there | The path is compared as given and resolved; the plist keeps the link | no |
 | O0, important | An empty `--host` (`--host "$HOST"` with `HOST` unset) is every interface, and `redlite serve --qwen4 --native` started it without a key | The launcher treats it as 0.0.0.0: refused without a key, or a warning. Both native servers refuse an empty host | the start without a key: no |
-| O1, important | Qwen3-Next: a `--batch` above 3276 was accepted, then every prompt chunk above 3276 tokens failed with `invalid batched top-k pair layout` | Refused at the start with the Metal backend: `--batch N: at most 3276 (32768 / top-k)` | yes |
-| O2 | `redlite-server` and `redlite-generate` ended with exit code 2 and no line for a bad option value | `invalid value for OPTION: VALUE`, exit code 2 | not read |
+| O1, important | Qwen3-Next: a `--batch` above 3276 was accepted, then a prompt chunk above 3276 tokens failed with `invalid batched top-k pair layout` whenever the expert cache had 1024 slots or more, which the 4096 MiB default has (read in the code, not run) | Refused at the start with the Metal backend: `--batch N: at most 3276 (32768 / top-k)` | yes |
+| O2 | `redlite-server` and `redlite-generate` ended with exit code 2 and no line for a bad option value | `invalid value for OPTION: VALUE`, exit code 2 | yes |
 | O3 | `redlite-server` loaded the model before it found its port busy, its host wrong or its `--state-dir` unusable | Port and `--state-dir` come before the model; an unusable `--state-dir` is exit code 1 (it was a warning); `serve --native` checks the port first | yes |
 | W0, important | `redlite delegate` split pi's event stream with `splitlines()`: an event that held U+2028, U+2029 or U+0085 was dropped, and a cut answer became `DELEGATE DONE` | The stream is split at line feeds only | yes |
-| W1, important | A pi that does not end on SIGTERM, or a process it left on its output, kept `delegate` waiting for ever | SIGKILL 5 s after the SIGTERM; a few seconds for the rest of the output once pi has exited | yes |
-| W2 | More than a pipe's worth on pi's stderr blocked the run until the time limit | stderr goes to a temporary file, its end is read afterwards | not read |
+| W1, important | A pi that does not end on SIGTERM, or a process it left on its output, kept `delegate` waiting for ever | SIGKILL 5 s after the SIGTERM; a few seconds for the rest of the output once pi has exited; a signal to `delegate` during those waits leaves nothing of pi's process group behind | yes |
+| W2 | More than a pipe's worth on pi's stderr blocked the run until the time limit | stderr goes to a temporary file, its end is read afterwards | yes |
 | W3 | One byte that is not UTF-8 in pi's stream gave a traceback, no report and no event log | Such bytes are replaced | yes |
-| W4 | Every update of a printing command was kept in the event log, about 1 MB/s | Only the newest update of each tool call | not read |
-| W5 | With `--review`, the files the reviewer changed were only in `--json`, its event logs nowhere | Both are in the report | not read |
-| W6 | After a fix round the report's commit range left out the task's commits | From the HEAD before the task to the HEAD after the last fix | not read |
-| W7 | The loop guard stopped a drafted grid of equal values and missed a loop in text without spaces | The copies must fill 2000 characters; text without spaces is compared by character | not read |
-| C0 | `delegate`'s exit code 2 (a wrong option or argument, nothing started) was in no list | In `--help`, the guide, the README and the skill | not read |
+| W4 | Every update of a printing command was kept in the event log, about 1 MB/s | Only the newest update of each tool call | yes |
+| W5 | With `--review`, the files the reviewer changed were only in `--json`, its event logs nowhere | Both are in the report | yes |
+| W6 | After a fix round the report's commit range left out the task's commits | From the HEAD before the task to the HEAD after the last fix | no: its report has no commit range |
+| W7 | The loop guard stopped a drafted grid of equal values and missed a loop in text without spaces | The copies must fill 2000 characters; text without spaces is compared by character | yes |
+| C0 | `delegate`'s exit code 2 (a wrong option, a key or task file that is not there, an unknown build to start: nothing started) was in no list | In `--help`, the guide, the README and the skill | yes |
 | C1 | The banner of `serve --qwen4 --native` said "two drafts, first-draft gate 0.7" whatever `--engine-args` set | `MTP as given in --engine-args` | yes |
 | C2 | `CLAUDE.md` gave 512 as `redlite-generate`'s default `--batch`; it is 2048 since dev34 | Corrected | |
 | C3 | `CLAUDE.md` said the Qwen4 Metal test runs twice; it runs three times | Corrected | |
 
 Limits that stay, and are named in the pages: the loop guard can still take a grid from about 24 by 24 on, or a long
-table or log whose lines differ in one word, for a loop, and does not find a loop in one long run of Latin characters
-without a space; a process that a command of pi moved to a session of its own goes on after the run; `--batch` is
-refused only with the Metal backend, so not on Linux; with a bounded expert cache a chunk above 3276 tokens could work
-while its tokens kept to few experts, and is refused now as well.
+table or log whose lines differ in one word, for a loop; it does not find a loop in one long run of Latin characters
+without a space, nor one whose passage of 12 words or fewer carries a counter; a process that a command of pi moved to
+a session of its own goes on after the run; `--batch` is refused only with the Metal backend, so not on Linux; with an
+expert cache under 1024 slots a chunk above 3276 tokens could work, because the prefill split it whenever its tokens
+used more experts than half the cache holds, and it is refused now as well.
 
 ## Scope boundary
 

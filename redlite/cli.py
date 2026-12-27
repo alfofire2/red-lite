@@ -949,8 +949,10 @@ exit codes:
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
   123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
-  1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port), or the server refused the request
-  2    a wrong option or argument: nothing started, the reason on stderr, no report
+  1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port, a --cwd that
+       is not a directory), or the server refused the request
+  2    a wrong option, a key or task file that is not there, an unknown build to start: nothing started, the
+       reason on stderr, no report
   129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM): pi, the commands it runs and a server still loading
                  for this call were stopped (SIGHUP: a closed terminal or a dropped ssh; under nohup the run goes on)
   other  pi's own exit code (DELEGATE FAILED: pi exit N; pi itself can exit 2 too, and then there is a report)

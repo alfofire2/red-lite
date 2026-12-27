@@ -98,7 +98,7 @@ redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on
 redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME [--native] --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs (never installed on a Mac yet: only dry runs and fakes)
 redlite serve --qwen4 [NAME] [--native] [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S, dev88: with --native the server's own; no NAME with --native: the first build on disk, ISTA IQ3_S before the others; a busy port is exit 2 before the engine starts
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
-redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87), dev88: 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM, 2 a wrong option or argument (nothing started, no report); 0 also when a --review did not finish (the report says so) (docs/REDLITE_DEV86_SUBAGENT.md)
+redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87), dev88: 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM, 2 a wrong option, a key or task file that is not there or an unknown build to start (nothing started, no report); 0 also when a --review did not finish (the report says so) (docs/REDLITE_DEV86_SUBAGENT.md)
 redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload (dev88: with --native too) of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
 redlite delegate --native [--state-dir DIR] [--api-key-file FILE] ...   # dev87: the server delegate starts is redlite-qwen4-server (its default context unless --context; REDLITE_DELEGATE_NATIVE=1); --api-key-file: the path goes to a started server and to pi ("!head -n 1 FILE"), delegate checks the file and keeps no key, /health is probed without it
 redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlite-qwen4-server, pi, the redlite-worker skill
@@ -283,7 +283,8 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    that serves another model, and stops pi and a server still loading when it is interrupted. Review of 2026-12-27:
    pi's stream is split at
    line feeds only (never `splitlines()`, which also splits at U+2028) and decoded with `errors="replace"`, pi's
-   stderr goes to a temporary file, and a pi that outlives its SIGTERM is killed 5 s later. Its
+   stderr goes to a temporary file, and a pi that outlives its SIGTERM is killed 5 s later; after a `Thread.join()`
+   that a signal interrupted it keeps a flag of its own (`is_alive()` is False there on Python 3.12). Its
    tests use fake pi scripts (`tests/test_worker.py`). The native files are `redlite_native_qwen4.[ch]` (CPU
    reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode and prefill behind `rl_qwen4`,
    its own queue: it must attach the expert pool's slab residency set, as `redmetal_engine.m` does; real-model parity

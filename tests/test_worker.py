@@ -359,7 +359,8 @@ class WorkerTests(unittest.TestCase):
 
     def test_a_wrong_option_exits_2_and_the_help_says_so(self):
         from redlite import cli
-        self.assertIn("\n  2    a wrong option or argument: nothing started, the reason on stderr, no report\n", cli.DELEGATE_EPILOG)
+        self.assertIn("\n  2    a wrong option, a key or task file that is not there, an unknown build to start: nothing "
+                      "started, the\n       reason on stderr, no report\n", cli.DELEGATE_EPILOG)
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
                 mock.patch.object(worker, "delegate", side_effect=AssertionError("started")), \

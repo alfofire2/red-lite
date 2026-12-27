@@ -257,7 +257,8 @@ model's own summary, the files it changed and the run's numbers.
   key at request time; `delegate` keeps and sends no key itself (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 123 an answer cut at the output
   limit, 1 nothing could start (pi missing,
-  no server) or another server holds the port, 2 a wrong option or argument (nothing started, no report),
+  no server) or another server holds the port, 2 a wrong option, a missing key file or an unknown build to start
+  (nothing started, no report),
   129, 130 or 143 interrupted (after 0.11.0);
   `redlite delegate --help` lists every option.
 

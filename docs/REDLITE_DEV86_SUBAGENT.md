@@ -121,13 +121,13 @@ files from the folder it is started in.
 
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
-reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). 2: a wrong option or argument (a
-key file that is not there, an unknown build): nothing started, the reason is on stderr and there is no report. Any
-other code is pi's own exit code (pi itself can exit 2 too), or 1 when no run could start (pi missing, no server); the
-report then begins `DELEGATE FAILED`. A stop leaves the files the model changed in place. 130 after Ctrl-C, 143 after
-SIGTERM and 129 after SIGHUP (a closed terminal, a dropped ssh session): no report; pi, the commands it runs and a
-server that was still loading for this call were stopped (dev88). Started with `nohup`, the run goes on after a
-hangup.
+reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). 2: a wrong option, a key or task
+file that is not there, or an unknown build for a server it would start: nothing started, the reason is on stderr
+and there is no report. Any other code is pi's own exit code (pi itself can exit 2 too), or 1 when no run could
+start (pi missing, no server, a `--cwd` that is not a directory); the report then begins `DELEGATE FAILED`. A stop
+leaves the files the model changed in place. 130 after Ctrl-C, 143 after SIGTERM and 129 after SIGHUP (a closed
+terminal, a dropped ssh session): no report; pi, the commands it runs and a server that was still loading for this
+call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
 
 **The report** is short and written for the planner that reads it:
 
@@ -381,8 +381,9 @@ characters it looks at the last 20,000: when they end in 6 copies of one passage
 when 90 % of their words are equal, so a counter may change between them. `--no-loop-guard` turns it off.
 Since dev88 the copies must also fill the last 2000 characters: a grid of zeros the model drafts is one row many
 times, and one of 16 by 16 (about 780 characters) used to stop the run when a check fell inside it. A real loop is
-still found at the first or second check after it begins when its passage is short (up to about 650 characters), a
-longer one once six copies are written. A grid from about 24 by 24 on, and a table or log of more than
+found at the first check after six copies of its passage are written and fill 2000 characters: the second check
+at the latest when the passage is up to about 330 characters long. A grid from about 24 by 24 on, and a table or
+log of more than
 about 2000 characters whose lines differ in one word, can still be taken for one.
 Chinese, Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never
 found before). A loop in one long run of Latin characters or digits without any space is not found.
