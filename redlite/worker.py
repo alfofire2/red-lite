@@ -587,13 +587,17 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
                         kill_descendants(proc.pid)
                     finally:
                         stop_process(proc, 0)
-    reader.join(STOP_WAIT)
-    if reader.is_alive():
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)   # what pi left in its own group; one in another session is let be
-        except OSError:
-            pass
-        reader.join(1)
+    ended = False
+    try:
+        reader.join(STOP_WAIT)
+        ended = not reader.is_alive()
+    finally:   # also when Ctrl-C or SIGTERM comes during that wait: is_alive() is then False up to Python 3.12
+        if not ended:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)   # what pi left in its own group; one in another session is let be
+            except OSError:
+                pass
+            reader.join(1)
     if failed:
         raise failed[0]
     # pread: a process pi left behind shares the file's position
