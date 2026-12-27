@@ -48,11 +48,12 @@ def _loopback(host: str) -> bool:
 
 def _open_host(host: str, key: str | None, extra: list[str], flags: tuple = ("--api-key-file",)) -> str | None:
     """dev88: the host the server takes (the last --host, also one inside --engine-args) when it would answer anyone
-    there: not loopback, and no key given by serve or by one of `flags` among the engine arguments. Else None."""
+    there: not loopback, and no key given by serve or by one of `flags` among the engine arguments. Else None. An empty
+    --host (an unset shell variable) is every interface to an engine, so it is named as that."""
     from .service import address
     host = address(["", "--host", host, *extra])[0]
     keyed = key or any(a.split("=")[0].replace("_", "-") in flags for a in extra)
-    return None if keyed or _loopback(host) else host
+    return None if keyed or _loopback(host) else host or "every interface (--host is empty)"
 
 
 def _warn_open_host(host: str | None) -> None:
