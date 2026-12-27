@@ -22,7 +22,9 @@
    prompt) on servers with --state-dir DIR, greedy and thinking off. Server 1: A, B, A again (the third request restores A's
    end-of-prompt checkpoint from disk, same text as the first); the server stops. Server 2 on the same DIR: A (restored from
    disk, same text), then A with another question (restores the checkpoint at the first user turn: system prompt and tool).
-   Server 3, no --state-dir: that last request cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
+   Before server 2 starts (dev88), B's end checkpoint gets another build tag and a killed write's temporary file is planted: the
+   file must be gone when the server listens, and B, asked last, must be stored again under the same name.
+   Server 3, no --state-dir: A's other question cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
 --disconnect (dev88, instead of 1 to 5): a client leaves while its prompt is read; the worker must be free within seconds and
    the same request again must reuse what was read and answer as a cold server. Prints "QWEN4 DISCONNECT CHECK: YES".
 --unload with --ple (dev88, instead of 1 to 5): --idle-unload 5 with --state-dir and a context of 131072. A two-turn conversation
@@ -63,7 +65,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from server_check import count_check, key_check, post, random_key, stream_chat  # noqa: E402
+from server_check import count_check, key_check, leftover, post, random_key, stream_chat  # noqa: E402
 
 BIN = ROOT / ".deps" / "redmetal"
 GROW = int(os.environ.get("RL_QWEN4_GROW") or 0)   # dev88: the step of the state; the run must then see it grow
@@ -127,15 +129,16 @@ def state_check(args) -> bool:
     state_dir = Path(args.state_dir or ROOT / ".deps" / "q4state-check")
     shutil.rmtree(state_dir, ignore_errors=True)
     state_dir.mkdir(parents=True)
-    ok, runs = True, []
+    ok, listening = True, []   # listening: the folder's files when each server is ready, before any request
 
     def run(label, extra, requests):
         srv, port = start(args.model, args, "--context", "16384", *extra)
+        listening.append(set(state_dir.iterdir()))
         out = []
         try:
             for name, body in requests:
                 text, usage, ttft = stream_chat(port, body)
-                out.append((text, cached(usage), usage.get("prompt_tokens"), ttft))
+                out.append((text, cached(usage), usage.get("prompt_tokens"), ttft, set(state_dir.glob("*.rlst"))))
                 print(f"{label} {name}: cached {out[-1][1]}/{out[-1][2]} ttft {ttft * 1000:.0f} ms {text!r}")
         finally:
             rc, err = stop(srv)
@@ -153,16 +156,29 @@ def state_check(args) -> bool:
         sys_a, end_a = stored[0], stored[1]
         r1 = rc1 == 0 and len(stored) == 4 and a1[1] == 0 and b1[1] == 0 and a1b[1] == end_a and a1b[0] == a1[0] and bool(a1[0])
         print(f"{'PASS' if r1 else 'FAIL'}  A, B, A on one server: the third request restored A's checkpoint ({end_a} tokens) from disk, same text as the first")
-        (a2, a3), rc2, err2 = run("server 2", ["--state-dir", str(state_dir)], [("A after restart", conv("A", qa)), ("A, other question", conv("A", qa2))])
+        stale = max(b1[4] - a1[4], key=lambda f: f.stat().st_size)   # B's end checkpoint: the longer of its two
+        with stale.open("r+b") as f:
+            head = f.read(24)   # the magic, the model tag and the build tag, 8 bytes each
+            f.seek(16)
+            f.write(bytes([head[16] ^ 1]))
+        killed = leftover(state_dir)
+        (a2, a3, b2), rc2, err2 = run("server 2", ["--state-dir", str(state_dir)], [("A after restart", conv("A", qa)), ("A, other question", conv("A", qa2)),
+                                                                                   ("B, its end checkpoint of another build", conv("B", qb))])
         r2 = rc2 == 0 and a2[1] == end_a and a2[0] == a1[0] and "restored from disk" in err2
         print(f"{'PASS' if r2 else 'FAIL'}  restart: A restored {a2[1]} tokens from disk ({end_a} expected), same text, not prefilled again")
         r3 = a3[1] == sys_a and bool(a3[0])
         print(f"{'PASS' if r3 else 'FAIL'}  a new first user message on the same system prompt and tool restored the system checkpoint ({a3[1]} of {sys_a} tokens)")
+        r5 = b2[1] == stored[2] and b2[0] == b1[0] and f"checkpoint at {stored[3]} tokens stored" in err2
+        with stale.open("rb") as f:
+            r5 = r5 and f.read(24) == head
+        print(f"{'PASS' if r5 else 'FAIL'}  another build's file under the name of B's end checkpoint ({stored[3]} tokens) was replaced; B restored {b2[1]} of {stored[2]}, same text")
+        r6 = killed not in listening[1]
+        print(f"{'PASS' if r6 else 'FAIL'}  a killed write's temporary file was removed when server 2 opened the folder")
         (cold,), rc3, _ = run("server 3 (no state dir)", [], [("A, other question", conv("A", qa2))])
         r4 = rc3 == 0 and cold[1] == 0 and cold[0] == a3[0]
         print(f"{'PASS' if r4 else 'FAIL'}  the restored answer equals the cold one; ttft restored {a3[3] * 1000:.0f} ms, cold {cold[3] * 1000:.0f} ms")
         print(f"       restart A: ttft {a2[3] * 1000:.0f} ms restored vs {a1[3] * 1000:.0f} ms cold")
-        ok = r1 and r2 and r3 and r4
+        ok = r1 and r2 and r3 and r4 and r5 and r6
         if GROW > 0:
             ok = ok and sum(GROWS) > 0
             print(f"{'PASS' if sum(GROWS) > 0 else 'FAIL'}  the state grew {sum(GROWS)} times at RL_QWEN4_GROW={GROW}")

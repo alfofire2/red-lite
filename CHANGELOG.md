@@ -297,8 +297,10 @@ both runs ended normally, one solution passed its hidden check (16/16), the othe
   test (three).
 
 **The session state files after an upgrade, at the size limit and after a kill (dev88).** Four findings of the reviews
-above (Q0, Q1, Q2 and Q4 in `docs/REDLITE_DEV88_REVIEW.md`), each with a test that failed first. Tested without a
-model; Q0 and Q1 also on one, on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27).
+above (Q0, Q1, Q2 and Q4 in `docs/REDLITE_DEV88_REVIEW.md`). Q1, Q2 and Q4 each have a test that failed first; for Q0
+the check of a replaced part 2 was run on the old server after the fix was written, and fails there, and the
+checkpoint's tag was read, not tested. Tested without a model; Q0 and Q1 also on one, on the M4 Max 48 GiB (macOS
+27.3.1, 2026-12-27).
 
 - **An old checkpoint no longer blocks its prompt (`redlite-qwen4-server`).** After an upgrade, or with another
   `--batch` or `--mtp`, a file in `--state-dir` was neither restored nor replaced, so that prompt was read cold every

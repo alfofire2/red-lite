@@ -147,6 +147,20 @@ static int limit_test(const char *dir) {
     const char *first = strstr(out, "not stored");
     CHECK(first && !strstr(first + 1, "not stored"), "the reason must be logged once: %s", out);
 
+    /* the edge with the logits, which sit between the ids and the state of a Qwen3 checkpoint */
+    empty(dir);
+    for (uint32_t room = 0; room < 2u; ++room) {
+        c.max_bytes = one - room;
+        ids[0] = 10u + room; position = 0;
+        const int done = rl_statecache_prefill(e, RL_BACKEND_GPU, &c, ids, CHUNK, logits, NULL, &loaded, &saved, error, sizeof(error));
+        ids[0] = 10u;   /* the first one must be there both times */
+        rl_statekey ek = key();   /* the engine's */
+        memcpy(ek.magic, "RLSTATE1", 8);
+        ek.model_tag = 7u; ek.chunk = CHUNK;
+        CHECK(done && saved == (room ? 0u : CHUNK) && count(dir, ".rlst") == 1 && rl_statecache_has(&c, &ek, ids, CHUNK, VOCAB * 4u),
+              "an engine checkpoint with %u bytes too little room: saved %u, %d files", room, saved, count(dir, ".rlst"));
+    }
+
     /* the edge, on the interface the Qwen4 server uses: a file of the limit's size is stored, one byte less room and it is not */
     const rl_statekey k = key();
     char path[4096], tmp[4200];
@@ -161,7 +175,7 @@ static int limit_test(const char *dir) {
     return 0;
 }
 
-/* ---- the temporary file of a dead writer goes at the next trim, every other one stays ---- */
+/* ---- the temporary file of a dead writer goes at the next trim, every other one stays; in a folder others can write, all stay ---- */
 static int leftover_test(const char *dir) {
     const pid_t child = fork();
     if (child == 0) _exit(0);
@@ -172,21 +186,25 @@ static int leftover_test(const char *dir) {
     const char *const names[] = {live, "a.rlst.x.tmp", "a.rlst..tmp", "a.rlst.-5.tmp", "a.rlst.0.tmp", "a.rlst.12x.tmp", "a.rlst.99999999999999999999.tmp", "notes.tmp", "a.rlst", dead};
     enum { N = sizeof(names) / sizeof(names[0]) };
     int bad = 0;
-    for (int limit = 0; limit < 2; ++limit) {
-        const rl_statecache c = {dir, limit ? 1u << 20 : 0u};
+    static const uint64_t limits[] = {0u, 1u << 20, 1u};
+    for (int k = 0; k < 3; ++k) {
+        const int shared = k == 2;   /* a.rlst alone is above this limit */
+        const rl_statecache c = {dir, limits[k]};
         empty(dir);
         for (int i = 0; i < N; ++i) {
             char p[4096];
             snprintf(p, sizeof(p), "%s/%s", dir, names[i]);
             FILE *f = fopen(p, "wb");
-            CHECK(f && fclose(f) == 0, "cannot write %s", p);
+            CHECK(f && put(f, 2u) && fclose(f) == 0, "cannot write %s", p);
         }
+        CHECK(!shared || chmod(dir, 0770) == 0, "chmod");
         rl_statecache_trim(&c);
+        CHECK(!shared || chmod(dir, 0700) == 0, "chmod");
         for (int i = 0; i < N; ++i) {
             char p[4096];
             snprintf(p, sizeof(p), "%s/%s", dir, names[i]);
-            const int there = access(p, F_OK) == 0, want = names[i] != dead;
-            if (there != want) { fprintf(stderr, "statecache offline test failed: line %d: limit %d: %s is %s\n", __LINE__, limit, names[i], there ? "still there" : "gone"); bad = 1; }
+            const int there = access(p, F_OK) == 0, want = shared || names[i] != dead;
+            if (there != want) { fprintf(stderr, "statecache offline test failed: line %d: limit %d%s: %s is %s\n", __LINE__, (int)limits[k], shared ? ", folder 0770" : "", names[i], there ? "still there" : "gone"); bad = 1; }
         }
     }
     return bad;
