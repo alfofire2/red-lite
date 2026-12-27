@@ -20,8 +20,8 @@ from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, na
                       native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
                       select_native_model, select_qwen4_model, select_qwen4_native_model)
-from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
-                     run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
+from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, engine_status, qwen4_native_server_cmd,
+                     qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -251,9 +251,11 @@ def cmd_plan(args) -> int:
 
 
 def cmd_bootstrap(args) -> int:
+    script = ROOT / "scripts" / "bootstrap_macos.sh"
+    if not script.is_file():
+        _die(f"redlite bootstrap needs a source checkout: {script} is not there")
     hw = detect(ROOT)
     _require_apple(hw)
-    script = ROOT / "scripts" / "bootstrap_macos.sh"
     env = os.environ.copy()
     if args.jobs:
         env["REDLITE_JOBS"] = str(args.jobs)
@@ -677,6 +679,14 @@ def _steer_args(args) -> list[str]:
     return out
 
 
+def _no_native_model(args) -> None:
+    """chat and serve --native found no file of the kind asked for in the models folder."""
+    if getattr(args, "coder", False):
+        _die(f"No Qwen3-Coder-Next file found in {NATIVE_MODELS_DIR}. Download one: redlite download coder (on a 48 GiB "
+             "Mac: redlite download coder-48gb)")
+    _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+
+
 def cmd_chat(args) -> int:
     hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
     _require_apple(hw)
@@ -687,7 +697,7 @@ def cmd_chat(args) -> int:
         pick = select_coder_model if getattr(args, "coder", False) else select_native_model
         picked = pick(NATIVE_MODELS_DIR, hw.ram_bytes, gpu_wired_limit_mib())
         if picked is None:
-            _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+            _no_native_model(args)
         model = picked
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
@@ -948,7 +958,13 @@ def cmd_delegate(args) -> int:
     from . import service, worker
     task = " ".join(args.task).strip()
     if args.task_file:
-        task = (sys.stdin.read() if args.task_file == "-" else Path(args.task_file).expanduser().read_text()).strip()
+        brief = Path(args.task_file).expanduser().absolute()
+        try:
+            task = (sys.stdin.read() if args.task_file == "-" else brief.read_text(encoding="utf-8")).strip()
+        except OSError as e:
+            _die(f"--task-file: cannot read the task from {brief}: {e.strerror}")
+        except UnicodeDecodeError:
+            _die(f"--task-file: cannot read the task from {'stdin' if args.task_file == '-' else brief}: not UTF-8 text")
     if not task:
         _die("give the task as arguments, or --task-file FILE (- reads stdin)")
     served = service.serves(args.port)   # the login service is the server: options for one delegate starts do nothing
@@ -1037,7 +1053,7 @@ def _serve_native(args) -> int:
         pick = select_coder_model if getattr(args, "coder", False) else select_native_model
         model = pick(NATIVE_MODELS_DIR, hw.ram_bytes, gpu_wired_limit_mib())
         if model is None:
-            _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+            _no_native_model(args)
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model}")
@@ -1095,9 +1111,24 @@ def _idle_seconds(value: str) -> int:
     return seconds
 
 
+def _env_number(name: str, flag: str, what: str, parse=int) -> int | None:
+    """dev88: a flag's default from the environment, read while the parser is built, so for every command: a value
+    that is not a number ends in one line that names the variable. Empty counts as unset."""
+    value = os.environ.get(name)
+    if not value:
+        return None
+    try:
+        return parse(value)
+    except (ValueError, argparse.ArgumentTypeError):
+        _die(f"{name}={value!r} (the default of {flag}) is not {what}")
+
+
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
+    model = Path(args.model).expanduser()
+    if not model.exists():   # as plan_for says it, but before the table's heading
+        _die(f"Model not found: {model.absolute()}")
     return run_sweep(
         hw, args.model, args.contexts, args.prompt_tokens, args.gen_tokens,
         args.repetitions, args.output, args.max_swap_delta, args.min_free_percent,
@@ -1324,7 +1355,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--review", type=int, default=0, metavar="N",
                    help="after the task, a second conversation of the model reviews the result and its defects go back "
                         "for a fix, up to N times (no stronger model needed; default 0)")
-    s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
+    s.add_argument("--port", type=int, default=_env_number("REDLITE_PORT", "--port", "a number") or 8080,
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=None,
                    help="context of a server this command starts, and the window pi is told (default 131072; with "
@@ -1342,7 +1373,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")
     s.add_argument("--idle-unload", type=_idle_seconds, metavar="SECONDS",
-                   default=os.environ.get("REDLITE_DELEGATE_IDLE_UNLOAD") or None,
+                   default=_env_number("REDLITE_DELEGATE_IDLE_UNLOAD", "--idle-unload",
+                                       "a whole number of seconds from 1 up", _idle_seconds),
                    help="a server this command starts unloads the model after SECONDS without a request "
                         "(default: REDLITE_DELEGATE_IDLE_UNLOAD, else never)")
     s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
@@ -1386,6 +1418,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except EngineMissing as e:
+        _die(str(e))
     except KeyboardInterrupt:
         print("\n[redlite] interrupted.", file=sys.stderr)
         return 130

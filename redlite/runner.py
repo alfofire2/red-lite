@@ -19,11 +19,22 @@ QWEN4_LLAMA_ENV = "REDLITE_QWEN4_LLAMA_SERVER"                  # an installed c
 QWEN4_MODEL_ID = "qwen4-35b-a3b"                                # the id the server reports in /v1/models
 
 
+class EngineMissing(FileNotFoundError):
+    """dev88: an engine binary is not there. cli.main ends in its message, which fits the llama.cpp engines; the
+    commands of the native runtime catch it first and name their own binary."""
+
+    def __init__(self) -> None:
+        super().__init__("No compatible engine binary found. Run: redlite bootstrap"
+                         if (ROOT / "scripts" / "bootstrap_macos.sh").is_file() else
+                         "The llama.cpp engines are not part of an installed copy. With Red Lite's own runtime: "
+                         "redlite chat MODEL, or redlite serve --native MODEL")
+
+
 def _first_existing(paths: Iterable[Path]) -> Path:
     for p in paths:
         if p.exists() and os.access(p, os.X_OK):
             return p
-    raise FileNotFoundError("No compatible engine binary found. Run: redlite bootstrap")
+    raise EngineMissing
 
 
 def llama_cli() -> Path:
@@ -79,6 +90,7 @@ def _found(lookup) -> bool:
 def engine_status() -> dict[str, bool]:
     return {
         "native_redlite_generate": _found(native_generate),
+        "native_redlite_server": _found(native_server),
         "metal_llama_cli": any(p.exists() for p in [LLAMA_BIN / "llama-cli", LLAMA_BIN / "llama-completion"]),
         "metal_llama_server": (LLAMA_BIN / "llama-server").exists(),
         "oversized_moe": any(p.exists() for p in [OMR_BIN / "oversized-moe", OMR_BIN / "oversized-moe-run"]),
@@ -268,7 +280,7 @@ def run_server(model: str, plan: Plan, host: str, port: int, extra: list[str] | 
         else:
             # v0.2 documented build always contains multi-command executable; fail
             # clearly instead of silently launching the wrong binary.
-            raise RuntimeError("Oversized server requires the v0.2 oversized-moe executable. Re-run bootstrap.")
+            raise EngineMissing
     print("[redlite]", " ".join(_quote(x) for x in cmd))
     if dry_run:
         return 0

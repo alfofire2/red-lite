@@ -91,7 +91,9 @@ shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
 tar -xzf redlite-0.11.0-macos-arm64.tar.gz
 xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
 export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
+alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -I -c 'import sys; \
+sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
+$PWD/redlite-0.11.0-macos-arm64/python"   # the launcher
 redlite doctor
 ```
 

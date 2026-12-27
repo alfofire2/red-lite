@@ -42,7 +42,9 @@ TEMPLATE = '''class Redlite < Formula
     libexec.install "python/integrations"   # the skill `redlite setup-claude-code` installs (read next to the package)
     (bin/"redlite").write <<~EOS
       #!/bin/sh
-      PYTHONPATH="#{{libexec}}" exec "#{{Formula["python@3.13"].opt_bin}}/python3.13" -m redlite.cli "$@"
+      PYTHONPATH="#{{libexec}}" exec "#{{Formula["python@3.13"].opt_bin}}/python3.13" -I -c \\
+        'import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \\
+        "#{{libexec}}" "$@"
     EOS
   end
 

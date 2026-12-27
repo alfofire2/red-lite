@@ -220,12 +220,17 @@ def _try_lock(f) -> bool:
 SERVER_WAIT = 600      # seconds `ensure_server` waits for a server it started to answer /health
 
 
+# bin/redlite's form, not -m: nothing is imported from the folder delegate is started in (dev88)
+LAUNCH = "import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())"
+
+
 def server_command(port: int, context: int | None, build: str | None = None, idle_unload: int | None = None,
                    native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> list[str]:
     """The `redlite serve --qwen4` command line of a server `ensure_server` starts: the default build for this Mac
     unless `build` names one (a path or a name `redlite serve --qwen4` takes), kept loaded unless `idle_unload`;
     llama.cpp unless `native` (redlite-qwen4-server, which alone takes `state_dir`)."""
-    cmd = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"] + ([build] if build else []) + ["--port", str(port)]
+    cmd = [sys.executable, "-I", "-c", LAUNCH, str(Path(__file__).resolve().parents[1]), "serve", "--qwen4"]
+    cmd += ([build] if build else []) + ["--port", str(port)]
     if context:
         cmd += ["--context", str(context)]
     if idle_unload:

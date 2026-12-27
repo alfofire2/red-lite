@@ -75,7 +75,7 @@ def _resident_status(headroom_gib: float) -> str:
 def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = None, force_mode: str = "auto") -> Plan:
     p = Path(model_path).expanduser()
     if not p.exists():
-        raise FileNotFoundError(p)
+        raise FileNotFoundError(f"Model not found: {p.absolute()}")
     size = p.stat().st_size
     model_gib = size / GIB
     ram_gib = hw.ram_gib

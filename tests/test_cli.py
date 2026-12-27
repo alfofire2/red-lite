@@ -331,3 +331,172 @@ class OldPythonTests(unittest.TestCase):
             self.assertEqual(r.returncode, 1, module)
             self.assertEqual(r.stdout, "")
             self.assertRegex(r.stderr, r"^redlite: Python 3\.10 or later is required, this is Python 3\.9 \(.+\); [^\n]+\n$")
+
+
+class LauncherErrorsTests(unittest.TestCase):
+    """dev88: a mistake in the environment, a path or the installation ends in one line on stderr and exit 2."""
+
+    def main(self, *argv, ram_gib=48, **patches):
+        """cli.main in this process on a fake Mac: (exit code, stdout, stderr); any other exception fails the test."""
+        import contextlib
+        import io
+        from unittest import mock
+        from redlite import cli
+        hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=float(ram_gib),
+                       ram_bytes=ram_gib << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.multiple(cli, detect=lambda *_: hw, gpu_wired_limit_mib=lambda: 0, **patches), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(list(argv))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    def assertOneLine(self, result, *parts):
+        rc, _, err = result
+        self.assertEqual((rc, err.count("\n")), (2, 1), err)
+        for part in ("redlite: ", *parts):
+            self.assertIn(part, err)
+
+    def test_a_number_variable_that_is_not_one(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        root = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PYTHONPATH": root}
+            for name, value in (("REDLITE_PORT", "abc"), ("REDLITE_DELEGATE_IDLE_UNLOAD", "ten")):
+                for argv in (["doctor"], ["serve", "m.gguf", "--dry-run"], ["delegate", "--port", "1", "x"], ["--help"]):
+                    r = subprocess.run([sys.executable, "-m", "redlite.cli", *argv], env={**env, name: value},
+                                       capture_output=True, text=True)
+                    with self.subTest(name=name, argv=argv):
+                        self.assertOneLine((r.returncode, r.stdout, r.stderr), name, repr(value))
+
+    def test_an_empty_number_variable_is_an_unset_one(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"REDLITE_PORT": "", "REDLITE_DELEGATE_IDLE_UNLOAD": ""}):
+            args = build_parser().parse_args(["delegate", "x"])
+        self.assertEqual((args.port, args.idle_unload), (8080, None))
+
+    def test_a_model_path_that_does_not_exist(self):
+        """plan, run, serve and bench printed the bare path, sweep a traceback under an empty table."""
+        from pathlib import Path
+        for argv in (["plan"], ["run", "--dry-run"], ["serve", "--dry-run"], ["bench", "--dry-run"], ["sweep", "--dry-run"]):
+            with self.subTest(argv=argv):
+                r = self.main(argv[0], "no/file.gguf", *argv[1:])
+                self.assertOneLine(r, f"Model not found: {Path('no/file.gguf').absolute()}\n")
+                self.assertEqual(r[1], "")
+        for argv in (["chat"], ["serve", "--native"]):   # they already said so
+            self.assertOneLine(self.main(*argv, "no/file.gguf", "--dry-run"), "Model not found: no/file.gguf\n")
+
+    def test_a_brief_that_cannot_be_read(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            missing, binary = Path(d) / "brief.txt", Path(d) / "image.png"
+            binary.write_bytes(b"\x89PNG\xff")
+            for f, why in ((missing, "No such file or directory"), (Path(d), "Is a directory"), (binary, "not UTF-8 text")):
+                with self.subTest(why=why):
+                    self.assertOneLine(self.main("delegate", "--no-start", "--port", "1", "--task-file", str(f)),
+                                       f"--task-file: cannot read the task from {f}: {why}\n")
+
+    def test_coder_without_a_coder_file_names_the_coder_download(self):
+        import tempfile
+        from pathlib import Path
+        from redlite.model_catalog import resolve_variant
+        from redlite.planner import NATIVE_CODER_MODELS
+        for alias in ("coder", "coder-48gb"):   # what the message names is what --coder looks for
+            self.assertIn(resolve_variant(alias).filename, NATIVE_CODER_MODELS)
+        with tempfile.TemporaryDirectory() as d:
+            for present in (False, True):   # an empty folder, then one with an Instruct file only
+                for argv in (["serve", "--native"], ["chat"]):
+                    with self.subTest(present=present, argv=argv):
+                        r = self.main(*argv, "--coder", "--dry-run", NATIVE_MODELS_DIR=Path(d))
+                        self.assertOneLine(r, f"No Qwen3-Coder-Next file found in {d}.", "redlite download coder ", "coder-48gb")
+                        self.assertNotIn("24gb", r[2])
+                        if not present:
+                            self.assertOneLine(self.main(*argv, "--dry-run", NATIVE_MODELS_DIR=Path(d)),
+                                               f"No native model found in {d}. Download one: redlite download 24gb (and "
+                                               "redlite download mtp)\n")
+                (Path(d) / resolve_variant("24gb").filename).write_bytes(b"GGUF")
+
+    def test_a_missing_llama_cpp_engine(self):
+        """The advice fits the installation: bootstrap in a checkout, the native commands in an installed copy."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from redlite import benchmark, runner
+        with tempfile.TemporaryDirectory() as d:
+            root, model = Path(d) / "root", Path(d) / "m.gguf"
+            model.write_bytes(b"GGUF")
+            script = root / "scripts" / "bootstrap_macos.sh"
+            none = root / "none"
+            with mock.patch.multiple(runner, ROOT=root, LLAMA_BIN=none, OMR_BIN=none), \
+                    mock.patch.object(benchmark, "LLAMA_BIN", none):
+                for checkout in (False, True):
+                    if checkout:
+                        script.parent.mkdir(parents=True)
+                        script.write_text("#!/bin/sh\n")
+                    for command in (["serve"], ["run"], ["bench"], ["sweep", "--output", ""], ["serve", "--mode", "ssd-cpu"],
+                                    ["run", "--mode", "ssd-cpu"]):
+                        with self.subTest(checkout=checkout, command=command):
+                            r = self.main(*command, str(model), "--dry-run")
+                            self.assertOneLine(r, *(["Run: redlite bootstrap"] if checkout else
+                                                    ["not part of an installed copy", "redlite chat MODEL",
+                                                     "redlite serve --native MODEL"]))
+                            self.assertEqual("bootstrap" in r[2], checkout)
+                none.mkdir()   # the standalone oversized-moe-run cannot serve: this was a RuntimeError
+                (none / "oversized-moe-run").write_text("#!/bin/sh\n")
+                (none / "oversized-moe-run").chmod(0o755)
+                self.assertOneLine(self.main("serve", "--mode", "ssd-cpu", str(model), "--dry-run"), "Run: redlite bootstrap")
+
+    def test_bootstrap_outside_a_checkout(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            self.assertOneLine(self.main("bootstrap", ROOT=Path(d)), "redlite bootstrap needs a source checkout")
+
+
+class StartFolderTests(unittest.TestCase):
+    """dev88: the launcher imports nothing from the folder it is started in, a project the user works on."""
+
+    def assertClean(self, result, code=0):
+        r, imported = result
+        self.assertEqual((imported, r.returncode), ([], code), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_bin_redlite(self):
+        from pathlib import Path
+        from redlite.hardware import detect
+        from shadow_cwd import run_in_shadow
+        redlite = str(Path(__file__).resolve().parents[1] / "bin" / "redlite")
+        for env in ({}, {"PYTHONPATH": ":/none"}, {"PYTHONSAFEPATH": "1"}):   # an empty entry is the current folder
+            with self.subTest(env=env):
+                self.assertClean(run_in_shadow([redlite, "doctor"], **env), 0 if detect().is_apple_silicon else 1)
+                self.assertClean(run_in_shadow([redlite, "delegate", "--help"], **env))
+        r, imported = run_in_shadow([redlite, "no-such-command"])
+        self.assertEqual((imported, r.returncode), ([], 2))
+        self.assertRegex(r.stderr, r"(?s)^usage: redlite .*\nredlite: error: ")
+
+    def test_the_server_delegate_starts(self):
+        from pathlib import Path
+        from redlite import worker
+        from shadow_cwd import run_in_shadow
+        cmd = worker.server_command(8080, 4096, native=True)
+        r = run_in_shadow(cmd[:cmd.index("serve")] + ["--help"], PYTHONPATH=str(Path(worker.__file__).resolve().parents[1]))
+        self.assertClean(r)
+        self.assertIn("usage: redlite ", r[0].stdout)
+
+    def test_the_alias_of_the_readme(self):
+        import re
+        from pathlib import Path
+        from shadow_cwd import run_in_shadow
+        root = Path(__file__).resolve().parents[1]
+        alias = re.search(r'^alias redlite="[^"]*"', (root / "README.md").read_text(), re.M).group(0)
+        self.assertNotIn("-m redlite", alias)
+        alias = re.sub(r"\$PWD/redlite-[\w.-]+/python", str(root), alias)
+        self.assertClean(run_in_shadow(alias + "\nredlite delegate --help\n"))
