@@ -261,7 +261,9 @@ class ServiceTests(unittest.TestCase):
     def test_the_local_probes_go_through_no_proxy(self):
         port = self.fake_server(200).server_port
         closed = f"http://127.0.0.1:{self.port}"
-        with mock.patch.dict(os.environ, {"http_proxy": closed, "HTTP_PROXY": closed}):
+        # urlopen keeps its first opener, and with it the proxies of that moment: an earlier test must not hide them
+        with mock.patch("urllib.request._opener", None), \
+                mock.patch.dict(os.environ, {"http_proxy": closed, "HTTP_PROXY": closed}):
             for name in ("no_proxy", "NO_PROXY"):
                 os.environ.pop(name, None)
             self.assertEqual((REAL_HEALTH("127.0.0.1", port), worker.server_ok(port),
