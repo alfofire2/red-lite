@@ -363,8 +363,8 @@ cannot tell a true +2 % from the bar, and in the integrator's judgement more run
 
 - Implemented on `main`: `--ab VAR[=V0,V1]` in `scripts/dev/qwen4_mtp_depth_bench.py`. No runtime change.
 - Implemented on the branch `dev88/verify-conc` (commit `470a710`), not merged: the experts of a verify pass's rows
-  side by side on a concurrent encoder, opt-in with `RL_QWEN4_VERIFY_CONC=1`. Every test, bit check and time below
-  that names the native pass is of that branch.
+  side by side on a concurrent encoder, opt-in with `RL_QWEN4_VERIFY_CONC=1`. The tests, bit checks and times of the
+  next three bullets are of that branch.
 - Tested without a model, on the branch: concurrent passes against serial ones bit for bit, in float32 and half K/V,
   with a growing state, across position 256 and past the indexer's top-k, and with four barriers removed, one at a
   time, to see the test fail.

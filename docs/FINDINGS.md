@@ -522,7 +522,8 @@ a 131072 context and twice through llama.cpp, one after the other.
   runs at 98 against 111 tok/s and a file rewrite at 104 against 120. In dev88 llama.cpp's concurrent encoder and its
   fused operations turned out to explain 0.3 of the 2.4 ms by which its third token is cheaper. Overlapping the
   experts of the native pass's rows recovered about 1 ms with the same bits, but on requests it gave +2.58 % and
-  +1.58 % in two series against a bar of +2.0 %, and it was not merged ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
+  +1.58 % in two series against a bar of +2.0 %, and it was not merged
+  ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
 - **Two drafts are not always better:** on Italian prose llama.cpp falls from 78.6 tok/s with one draft to 72.8 with
   two, below its 76.7 without any. Its text also changes with the draft count; the native server's ids do not.
 - **Energy:** 0.41 to 0.44 J of GPU energy per token on both engines, and about 100 W for the whole Mac under either
