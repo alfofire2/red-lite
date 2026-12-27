@@ -238,5 +238,75 @@ class DiskSpaceTests(unittest.TestCase):
         self.assertIn("needs 0.0 GiB", self.download(100 * self.GIB, "qwen4", "--dry-run")[1])
 
 
+class FakeMac(unittest.TestCase):
+    """The launcher on a fake 48 GiB Mac with a models folder of its own; no engine starts (--dry-run)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.models = Path(tmp.name).resolve()
+        hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=48.0,
+                       ram_bytes=48 << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
+        for patch in (mock.patch.multiple(cli, detect=lambda *_: hw, gpu_wired_limit_mib=lambda: 0,
+                                          NATIVE_MODELS_DIR=self.models),
+                      mock.patch("redlite.runner._first_existing", side_effect=lambda paths: list(paths)[0])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def assertRefused(self, argv, text):
+        with self.subTest(argv=argv):
+            rc, _, err = run_main(*argv)
+            self.assertEqual((rc, err), (2, f"redlite: {text}\n"))
+
+    def assertRuns(self, *argv):
+        with self.subTest(argv=argv):
+            rc, out, err = run_main(*argv)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("\n[redlite] ", "\n" + out)
+
+
+class DamagedModelTests(FakeMac):
+    def test_a_cut_qwen3_file(self):
+        f2 = self.models / resolve_variant("24gb").filename
+        for size, gib in ((0, "0.00"), (50_000_000, "0.05"), (19_300_000_000, "17.97")):
+            sparse(f2, size)
+            text = (f"{f2} is damaged or incomplete ({gib} GiB, expected about 17.99 GiB): delete it and run "
+                    "redlite download 24gb")
+            for argv in (["chat"], ["chat", str(f2)], ["serve", "--native"], ["serve", "--native", str(f2)]):
+                self.assertRefused([*argv, "--dry-run"], text)
+        sparse(f2, 19_319_615_936)   # the real size
+        self.assertRuns("chat", "--dry-run")
+        self.assertRuns("serve", "--native", "--dry-run")
+
+    def test_a_split_build_counts_all_its_parts(self):
+        v = resolve_variant("qwen4")
+        part1, part2 = (self.models / "qwen4" / f for f in (v.filename, *v.extra_files))
+        sparse(part1, 24_719_106_144)
+        sparse(part2, 5_000_000_000)
+        for argv in (["serve", "--qwen4"], ["serve", "--qwen4", "--native"],
+                     ["service", "install", "--no-api-key", "--dry-run", "--", "--qwen4"]):
+            self.assertRefused([*argv, *([] if argv[0] == "service" else ["--dry-run"])],
+                               f"{part1} (2 parts) is damaged or incomplete (27.68 GiB, expected about 33.75 GiB): "
+                               "delete it and run redlite download qwen4")
+        sparse(part2, 11_520_258_240)
+        self.assertRuns("serve", "--qwen4", "--dry-run")
+
+    def test_the_table_of_another_build(self):
+        ista, table = (self.models / v.subdir / v.filename for v in map(resolve_variant, ("qwen4-ista-iq3s", "qwen4-table")))
+        sparse(ista, 16_613_949_728)
+        sparse(table, 1)
+        self.assertRefused(["serve", "--qwen4", "--native", "--dry-run"],
+                           f"{table} is damaged or incomplete (0.00 GiB, expected about 10.73 GiB): delete it and run "
+                           "redlite download qwen4-table")
+        sparse(table, 11_520_258_240)
+        self.assertRuns("serve", "--qwen4", "--native", "--dry-run")
+
+    def test_a_file_that_is_not_in_the_catalog_has_no_expected_size(self):
+        own = self.models / "own.gguf"
+        sparse(own, 1)
+        for argv in (["chat"], ["serve", "--native"], ["serve", "--qwen4"], ["serve", "--qwen4", "--native"]):
+            self.assertRuns(*argv, str(own), "--dry-run")
+
+
 if __name__ == "__main__":
     unittest.main()

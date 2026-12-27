@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
-from .model_catalog import VARIANTS, resolve_variant
+from .model_catalog import ALIASES, VARIANTS, resolve_variant
 from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
                       native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
@@ -395,6 +395,21 @@ def _is_whole(v, size: int | None) -> bool:
     return size is not None and abs(size / 1e9 - v.nominal_gb) <= 0.01
 
 
+def _check_catalog_size(model: Path) -> None:
+    """dev89: exits when a file the catalog knows by name is far from its size, all parts together: a copy that was cut
+    keeps its whole header and used to be announced as fully resident. A cut of less than 10 MB passes."""
+    v = next((v for v in VARIANTS.values() if Path(v.filename).name == model.name), None)
+    if v is None:
+        return
+    size = _catalog_bytes([model.with_name(Path(name).name) for name in (v.filename, *v.extra_files)])
+    if size is None or _is_whole(v, size):   # a missing part is the caller's to report: another build's may stand in
+        return
+    parts = f" ({1 + len(v.extra_files)} parts)" if v.extra_files else ""
+    name = next((alias for alias, key in ALIASES.items() if key == v.key), v.key)
+    _die(f"{model}{parts} is damaged or incomplete ({size / GIB:.2f} GiB, expected about {v.nominal_gb * 1e9 / GIB:.2f} "
+         f"GiB): delete it and run redlite download {name}")
+
+
 def cmd_download(args) -> int:
     try:
         v = resolve_variant(args.variant)
@@ -766,6 +781,7 @@ def cmd_chat(args) -> int:
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model.absolute()}")
+    _check_catalog_size(model)
     _kv_env(args, hw, model, args.context)
     cache_mib = args.cache_mib
     if cache_mib is None:
@@ -870,6 +886,8 @@ def _qwen4_cmd(args) -> list[str]:
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
+    for file in filter(None, (model, ple)):
+        _check_catalog_size(file)
     key = _api_key_file(args)
     _check_key_files(args.extra)
     state_dir = None
@@ -1126,6 +1144,7 @@ def _serve_native(args) -> int:
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model.absolute()}")
+    _check_catalog_size(model)
     cache_mib = args.cache_mib
     context = args.context or 4096
     # dev56: a second slot holds another KV cache and DeltaNet state (72 MiB = 1536 positions at 48 KiB): the GPU
