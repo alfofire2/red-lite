@@ -1065,9 +1065,9 @@ note(os.getpid())
             except ProcessLookupError:
                 pass
 
-    def run_fake(self, body, limit=60, call=worker.delegate, **kw):
+    def run_fake(self, body, limit=60, call=worker.delegate, stays=0, **kw):
         """The report of one call with this fake pi. A call still running after `limit` seconds fails the test, and
-        no process the fake noted outlives it."""
+        no process the fake noted outlives it: `left` are those delegate let live (`stays` of them are expected)."""
         (self.bin / "pi").write_text(self.HEAD + body)
         (self.bin / "pi").chmod(0o755)
         got = []
@@ -1087,7 +1087,10 @@ note(os.getpid())
             t.start()
             t.join(limit)
             late = t.is_alive()
-            self.left = [p for p in self.pids() if self.alive(p)]
+            end = time.monotonic() + 10   # a killed process may take a moment to go
+            while len(left := [p for p in self.pids() if self.alive(p)]) > stays and time.monotonic() < end:
+                time.sleep(0.05)
+            self.left = left
             self.kill_all()
             t.join(30)
         self.assertFalse(late, f"delegate was still running after {limit} s")
@@ -1140,7 +1143,7 @@ while True:
 """
 
     def test_a_pi_that_ignores_sigterm_is_killed_at_the_time_limit(self):
-        r = self.run_fake("open('made.py', 'w').close()\nanswer('half way')" + self.STUBBORN, timeout=1)
+        r = self.run_fake("open('made.py', 'w').close()\nanswer('half way')" + self.STUBBORN, timeout=3)
         self.assertEqual((r["exit"], r["stopped"], r["final"]), (124, "timeout", "half way"))
         self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
         self.assertEqual(self.left, [])
@@ -1164,7 +1167,7 @@ for _ in range(120): say(type="message_update", assistantMessageEvent={"type": "
         for own_session in (False, True):   # one in a session of its own is not pi's any more: it is let be
             with self.subTest(own_session=own_session):
                 r = self.run_fake(f"note(subprocess.Popen(['sleep', '702'], start_new_session={own_session}).pid)\n"
-                                  "answer('all done')", limit=40)
+                                  "answer('all done')", limit=40, stays=int(own_session))
                 self.assertEqual((r["exit"], r["final"]), (0, "all done"))
                 self.assertEqual(len(self.left), int(own_session))
 
