@@ -91,7 +91,7 @@ the I and L pages; their sizes are given here only.
 
 | WP | What | Size | GPU | Depends on | State |
 | --- | --- | --- | --- | --- | --- |
-| I0 | In work: downloads that can be stopped, resumed and checked | M | no | dev89/first-fixes reaching main | in work |
+| I0 | In work: downloads that can be stopped, resumed and checked | M | no | dev89/first-fixes reaching main | merged, pull request 129 |
 | I1 | A real redlite command in the release tarball | M | no | dev89/first-fixes merged | open |
 | I2 | Advice an installed copy can follow | S | no | I1 | open |
 | I3 | The release check refuses a README that names another version | S | no | I1 | open |
@@ -99,8 +99,8 @@ the I and L pages; their sizes are given here only.
 | I5 | redlite models and redlite doctor say what is on disk | M | no | dev89/first-fixes merged, I2 | open |
 | I6 | How to update and how to remove Red Lite | S | no | I1 | open |
 | I7 | --native by itself when llama.cpp for Qwen4 is missing | M | no | I4 | waits for the owner |
-| L0a | In work: swap telemetry under every locale and the sentences that rested on it | S | no | dev89/first-fixes reaching main | in work |
-| L0b | In work: what is not a servable model file is refused before an engine starts | S | no | dev89/first-fixes reaching main | in work |
+| L0a | In work: swap telemetry under every locale and the sentences that rested on it | S | no | dev89/first-fixes reaching main | merged, pull request 129 |
+| L0b | In work: what is not a servable model file is refused before an engine starts | S | no | dev89/first-fixes reaching main | merged, pull request 129 |
 | L1 | gpu-limit gives the value the documented uses need | M | no | nothing | open |
 | L2 | The Qwen4 memory warning also below 40 GiB | S | no | L1 | open |
 | L3 | The Qwen4 context below 40 GiB | S | no | L2 | open |
@@ -112,7 +112,7 @@ the I and L pages; their sizes are given here only.
 | L9 | ssd-cpu cannot run | M | no | L8 question 1 | waits for the owner |
 | L10 | kill and Ctrl-C for run, bench and sweep | M | no | L8 question 1 | waits for the owner |
 | L11 | sweep keeps its results and says when it measured nothing | S | no | L8 question 1, dev89/first-fixes | waits for the owner |
-| K1 | Typed tool arguments behind $ref, anyOf, enum | S | no | nothing | in work |
+| K1 | Typed tool arguments behind $ref, anyOf, enum | S | no | nothing | merged, pull request 129 |
 | K2 | One bad byte no longer loses the good tool calls of a turn | M | no | K1 | open |
 | K3 | A literal <tool_call> in prose does not stop the stream | S | no | K2 (same branch) | open |
 | K4 | Retry advice and a request id on every answer | S | no | nothing | open |
@@ -123,11 +123,11 @@ the I and L pages; their sizes are given here only.
 | K9 | Times and draft counts in the core's log line | S | no | nothing | open |
 | K10 | A side request does not cost a long conversation its state | M | state and unload checks, about 20 minutes (estimate) | C3 of dev88; its own measurement first | open |
 | K11 | A slow reader does not hold the worker, Ctrl-C does not wait for one | M | no | K6 | open |
-| W1 | The evaluation keeps the names of the failed cases and the work | S | no | nothing | open |
-| W2 | The tool limit follows the time that is left | S | no | nothing | open |
-| W3 | A stopped run's report says when a file last changed | S | no | W2 | open |
-| W4 | A switch that passes a trial text to the worker | S | no | nothing | open |
-| W5 | The worker is told what exit code 137 means | S | no | W2, W4 | open |
+| W1 | The evaluation keeps the names of the failed cases and the work | S | no | nothing | merged, pull request PR_OF_TRACK_W |
+| W2 | The tool limit follows the time that is left | S | no | nothing | merged, pull request PR_OF_TRACK_W |
+| W3 | A stopped run's report says when a file last changed | S | no | W2 | merged, pull request PR_OF_TRACK_W |
+| W4 | A switch that passes a trial text to the worker | S | no | nothing | merged, pull request PR_OF_TRACK_W |
+| W5 | The worker is told what exit code 137 means | S | no | W2, W4 | merged, pull request PR_OF_TRACK_W |
 | W6 | Trial: test scripts in files, not sent again inline | S | config_parser, ten runs, about 2 hours | W1, W4, W5 | open |
 | W7 | Trial: a time budget in the prompt | S | c_port and worker_pool, twenty task runs, at most 7 hours | W1, W4, W6's decision | open |
 | W8 | A small test of the reviewer on known defects | M | 15 reviews, about 75 minutes (estimate) | nothing; W1 makes later trees free | open |

@@ -433,8 +433,8 @@ results of the agent suites is claimed.
   counts the tasks that hit the time limit with a full score and, from two runs on, tables the failed cases.
 - **A trial text for the worker** of the drivers `delegate` and `review`, not for the reviewer: `--append-system
   TEXT|FILE` (now for them too) and `--append-prompt FILE` (at the end of the worker's prompt; `{minutes}` is the time
-  left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with `xhard_run.sh`. Each record of such a run has
-  `worker_text`, a hash of the two texts.
+  left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with `xhard_run.sh`. Each record of such a run
+  has `worker_text`, a hash of the two texts.
 
 ## 0.11.0 — 2026-12-24
 

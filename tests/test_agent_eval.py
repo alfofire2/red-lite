@@ -153,11 +153,13 @@ class FailedCasesTests(unittest.TestCase):
     def test_the_check_gets_only_the_named_variables(self):
         self.suite("import os\n"
                    "print('FAIL env: ' + ' '.join(sorted(os.environ)))\nprint('SCORE 0/1')\n")
-        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"], "SOME_API_KEY": "made-up",
+        listed = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "USER": "u", "LOGNAME": "u", "SHELL": "/bin/sh",
+                  "TMPDIR": str(self.tmp), "LANG": "C", "LC_ALL": "C", "TERM": "dumb"}   # the decided list, written out
+        with mock.patch.dict(os.environ, {**listed, "SOME_API_KEY": "made-up",
                                           "CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}, clear=True):
             r, _ = self.run_suite()
         names = set(r["failed_cases"][0][1].split())
-        self.assertLessEqual({"PATH", "PYTHONDONTWRITEBYTECODE"}, names)
+        self.assertLessEqual({*listed, "PYTHONDONTWRITEBYTECODE"}, names)
         self.assertFalse({"SOME_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & names, names)
         self.assertEqual(ae.PLANNER_ENV_PASS, (*ae.CHECK_ENV_PASS, "CLAUDE_CODE_OAUTH_TOKEN"))
 

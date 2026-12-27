@@ -55,9 +55,9 @@ Checked on the Apple M4 Max 48 GiB on 2026-12-27, CPU only:
 
 - On the unsolved fixtures of the ten xhard tasks, the checks printed 8 to 15 `FAIL` lines, and the pattern read
   every one. No case name has a space.
-- `agent_tasks_xhard.py --selftest` started with `env -i` and the check's variables alone (without `LC_ALL`), through
-  which the checks it starts inherit, ended as without `env -i`: all ten fixtures failed their check, all ten
-  reference solutions passed, and the two outputs differ in the times only.
+- `agent_tasks_xhard.py --selftest`, started through `env -i` with only the check's variables (without `LC_ALL`),
+  which the checks it starts inherit, ended as it does without `env -i`: all ten fixtures failed their check, all
+  ten reference solutions passed, and the two outputs differ in the times only.
 - On the 38 `xhard_*.json` files under `.deps/` of the main checkout, one at a time and all together, the report
   printed the same text as before apart from the new column.
 
@@ -191,7 +191,7 @@ more. The sections above describe the branch with their follow-ups: the planner'
 trial file (W4), the line with `--review` (W3), the test of the trial-text errors, which now fails before a driver
 starts anything, and tests for what the reviews' mutations showed unpinned.
 
-Checked on the Apple M4 Max 48 GiB on 2026-12-27 at commit a1ac403, through the GPU job lock: `ruff check redlite
+Checked on the Apple M4 Max 48 GiB on 2026-12-27 at commit a9ce4dc, through the GPU job lock: `ruff check redlite
 tests --select E9,F63,F7,F82` and `python3 -m compileall -q redlite scripts tests` passed, and `make test` ran 631
 tests, OK, 38 skipped. `scripts/dev/local_ci.sh` was not run. No model, server, `pi` or `claude` was run.
 
