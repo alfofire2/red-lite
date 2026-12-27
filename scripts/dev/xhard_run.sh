@@ -9,7 +9,7 @@
 # REDLITE_EVAL_TASKS (all). dev89: REDLITE_EVAL_APPEND_SYSTEM and REDLITE_EVAL_APPEND_PROMPT, each a file with a trial
 # text for the worker (agent_eval.py --append-system, --append-prompt); with one of them, REDLITE_EVAL_NAME is required.
 # Stop a run with `kill PID`, the pid of the start line. Exit: agent_eval.py's code (69: the server stopped answering),
-# 2 usage, a trial text not there or without a name, busy port, existing result or a held-back GPU, 1 no server,
+# 2 usage, a trial text not there, empty or without a name, busy port, existing result or a held-back GPU, 1 no server,
 # 130 stopped by a signal.
 set -o pipefail
 
@@ -21,6 +21,7 @@ shift 2
 for var in REDLITE_EVAL_APPEND_SYSTEM REDLITE_EVAL_APPEND_PROMPT; do
   [ -n "${!var:-}" ] || continue
   [ -f "${!var}" ] || { echo "$var: no such file: ${!var}"; exit 2; }
+  [ -s "${!var}" ] || { echo "$var: the file is empty: ${!var}"; exit 2; }
   [ -n "${REDLITE_EVAL_NAME:-}" ] || { echo "set REDLITE_EVAL_NAME: a run with a trial text needs a name of its own"; exit 2; }
 done
 

@@ -920,8 +920,12 @@ def main(argv: list | None = None) -> int:
     system = args.append_system   # pi gets the value as it is; a worker gets the text of the file it names
     if system and os.path.isfile(system):   # not Path.is_file: a long text is "File name too long" there
         system = Path(system).read_text(encoding="utf-8")
+        if not system:   # the run would be a plain baseline under the trial's name
+            ap.error(f"--append-system: the file is empty: {args.append_system}")
     args.system_text = system
     args.prompt_text = Path(args.append_prompt).read_text(encoding="utf-8") if args.append_prompt else None
+    if args.prompt_text == "":
+        ap.error(f"--append-prompt: the file is empty: {args.append_prompt}")
     args.worker_text = (hashlib.sha256(f"{system or ''}\0{args.prompt_text or ''}".encode()).hexdigest()[:12]
                         if system or args.prompt_text else None)
     if args.driver in ("claude", "alone"):

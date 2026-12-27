@@ -202,6 +202,7 @@ class WorkerTextTests(unittest.TestCase):
         self.out = self.tmp / "out.json"
         (self.tmp / "system.txt").write_text("from the system file")
         (self.tmp / "prompt.txt").write_text("you have {minutes} minutes")
+        (self.tmp / "empty.txt").write_text("")
 
     def run_eval(self, driver, *extra):
         import redlite.worker
@@ -246,7 +247,11 @@ class WorkerTextTests(unittest.TestCase):
                 ("claude", ("--append-system", "x"), "do not reach the worker of --driver claude"),
                 ("alone", ("--append-prompt", prompt), "do not reach the worker of --driver alone"),
                 ("pi", ("--append-prompt", prompt), "--append-prompt does not reach --driver pi"),
-                ("delegate", ("--append-prompt", str(self.tmp / "nowhere")), "--append-prompt: no such file")):
+                ("delegate", ("--append-prompt", str(self.tmp / "nowhere")), "--append-prompt: no such file"),
+                ("delegate", ("--append-prompt", str(self.tmp / "empty.txt")),
+                 f"--append-prompt: the file is empty: {self.tmp / 'empty.txt'}"),
+                ("review", ("--append-system", str(self.tmp / "empty.txt")),
+                 f"--append-system: the file is empty: {self.tmp / 'empty.txt'}")):
             # a broken guard fails here, before a driver starts anything (the pi driver runs the real `pi`)
             with self.subTest(driver=driver, option=extra[0]), \
                     mock.patch.object(ae, "run_task", side_effect=AssertionError("a task was started")):

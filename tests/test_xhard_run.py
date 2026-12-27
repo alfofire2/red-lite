@@ -130,6 +130,7 @@ class XhardRunTests(unittest.TestCase):
                      ["--context", "131072"], ["--timeout", "1200"], ["--json", str(out / f"xhard_{tag}.json")],
                      ["--keep", str(out / "transcripts" / f"xhard_{tag}")]):
             self.assertEqual(eval_argv[eval_argv.index(pair[0]) + 1], pair[1])
+        self.assertFalse([a for a in eval_argv if a.startswith("--append")])   # no trial text, no option for one
         self.assertIn(f"== xhard {tag} start", r.stdout)
         self.assertIn("rc 1", r.stdout)
         self.assert_dead(int((self.t / "engine.pid").read_text()))
@@ -174,6 +175,16 @@ class XhardRunTests(unittest.TestCase):
             r = self.run_script("native", "1", **{var: str(text)})
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn("set REDLITE_EVAL_NAME: a run with a trial text needs a name of its own", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(self.out.exists())
+
+    def test_an_empty_trial_text_starts_nothing(self):
+        empty = self.t / "empty.txt"
+        empty.write_text("")
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(empty)})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"{var}: the file is empty: {empty}", r.stdout)
         self.assertFalse((self.t / "serve_argv.json").exists())
         self.assertFalse(self.out.exists())
 
