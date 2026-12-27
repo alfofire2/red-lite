@@ -10,8 +10,9 @@ clients, the pages), the launcher's memory policy is right for the Macs it names
 change of speed and can be checked on a 24 GiB Mac by a tester.
 
 **Architecture:** eight tracks, each with its own page, made of work packages (WP) that land in order. Launcher,
-server and page work is model-free and tested with fakes, except K7 and K10, which end with a check on the model.
-Speed work runs as experiments with a rule that ends them. Nothing is claimed for a Mac it did not run on.
+server and page work is model-free and tested with fakes, except K7 and K10, which end with a check on the model,
+and P5, which needs the regression suite on the release commit. Speed work runs as experiments with a rule that
+ends them. Nothing is claimed for a Mac it did not run on.
 
 **Tech stack:** as in dev88: C11 and Objective-C Metal under `native/` (one `xcrun clang` command per tool in
 `scripts/build_*.sh`), Python 3.10+ standard library only under `redlite/`, `unittest`, GitHub Actions.
@@ -84,9 +85,9 @@ The package's own "Done when" is the check; this table is the summary.
 70 packages. Size: S under 100 changed lines, M 100 to 400, L more. "GPU" says what must run on the M4 Max
 through the job lock beyond the final checks, which every package runs through the lock; for track J it also names
 the hosted runs. Of a package that "waits for the owner" only the part that section 6 names under "Without an
-answer" is done before the answer: the marks of L8, the honest check of L9, and N5's page on its branch. Nothing of
-the others is started. I0, L0a and L0b are the sections "in work" at the head of the I and L pages; their sizes
-are given here only.
+answer" is done before the answer: the marks of L8, the honest check of L9, and all of N5 up to its commit, which
+stays on its branch. Nothing of the others is started. I0, L0a and L0b are the sections "in work" at the head of
+the I and L pages; their sizes are given here only.
 
 | WP | What | Size | GPU | Depends on | State |
 | --- | --- | --- | --- | --- | --- |
@@ -144,15 +145,15 @@ are given here only.
 | J3 | The Python test files side by side | M | no Metal; lock for about 20 minutes, then local_ci.sh | nothing (J1's list helps) | open |
 | J4 | A Metal library compiled once per process in the tests | M | local_ci.sh and regress_m4.sh --quick; one hosted run | J1's figure at 1.5 s or more per open | open |
 | J5 | Each K/V precision in one of the two builds on a pull request | S | local_ci.sh once; one hosted run | J4 stopped by its rule or by J1's; J2 | open |
-| J6 | The two extra Metal runs move to a manual or nightly run | M | no | J2 | waits for the owner |
-| J7 | Pull requests without native changes skip the native steps | S | no | J2 | waits for the owner |
+| J6 | The two extra Metal runs move to a manual or nightly run | M | no; one hosted run | J2 | waits for the owner |
+| J7 | Pull requests without native changes skip the native steps | S | no; hosted runs | J2 | waits for the owner |
 | J8 | Merged branches on GitHub | S | no | the owner | waits for the owner |
 | N1 | fake_mac.sh: a simulated smaller Mac | S | no | nothing | open |
 | N2 | The regression suite asks the launcher's rule | M | full suite once, about 9 min | N1 | open |
 | N3 | Reference hashes without llama.cpp | S | full suite twice, about 18 min, one shared with N2 | N2 | open |
 | N4 | Session script for a small Mac | M | one rehearsal, about 90 min (estimate) | N1, N2, N3, and dev89/first-fixes merged | open |
 | N5 | Runbook for a tester with a 24 GiB Mac | M | step 8 about 15 min (estimate); step 6 only its start | N1 to N4; step 7 on L1; dev89/first-fixes merged | waits for the owner |
-| N6 | The 24 GiB statements of README, FINDINGS and site | S | no | L1; with or after P1; dev89/first-fixes merged | open |
+| N6 | The 24 GiB statements of README, FINDINGS and site | S | no | L1, N1; with or after P1; dev89/first-fixes merged | open |
 | N7 | Uncached Qwen4 expert reads with a bounded cache | S | 12 runs, about one hour | the GPU of the M4 Max at full speed | open |
 | N8 | Two honest sentences | S | no | nothing | open |
 | P1 | False or old statements in the public pages | M | no | dev89/first-fixes merged; look at PRs 109 and 110 first | open |
@@ -169,7 +170,8 @@ change, when to stop, the form of the report, how a package is written), with th
 
 **Names.** Commits start `dev89:` and carry no tool attribution trailer. Logs go to
 `$REDLITE_MAIN/.deps/dev89/<WP>/`, outside git, and the report of dev88's section 4 to `report.md` in that folder.
-The version stays 0.11.0. Both hold except in P5 after the owner's yes. Never push, merge, tag or publish.
+The version stays 0.11.0. Only P5, after the owner's yes, bumps the version and commits as `release: 0.12.0`; the
+other rules hold there too. Never push, merge, tag or publish.
 
 **Environment.** `REDLITE_MAIN`, `MODEL`, `PLE`, `MODEL_Q4`, `MTP_HEAD`, `GPU` and `REDLITE_GPU_LOCK` mean what
 dev88's section 4 says; on the development Mac `.deps/dev88/env.sh` of the main checkout sets them.
@@ -180,12 +182,12 @@ they came; a script that asks again goes to the back. A sequence that must not b
 too and go through it. Never signal a `gpu_job.sh` that is not yours, never touch the lock directory.
 
 **Before and after every timed run.** `$GPU scripts/dev/gpu_clamp.sh 10` must exit 0 with `verdict: full`. And the
-plain decode check, twice, the second run counted, through the lock (inside a sequence that already holds the lock,
-without `$GPU`):
+plain decode check, twice in one job through the lock, the second run counted: put this command twice into a
+script and run `$GPU bash script.sh`, or put it twice into the sequence that already holds the lock.
 
 ```bash
-$GPU .deps/redmetal/redlite-qwen4 generate "$MODEL" --ple "$PLE" --prompt 'Explain how a refrigerator works.' \
-  --chat --metal --batch 512 --cache-mib 17408 --max-tokens 200
+.deps/redmetal/redlite-qwen4 generate "$MODEL" --ple "$PLE" --prompt 'Explain how a refrigerator works.' --chat \
+  --metal --batch 512 --cache-mib 17408 --max-tokens 200
 ```
 
 It gave 75.3 to 75.9 tok/s on 2026-12-27. Under 70, do not measure: find out why first (the entry on a GPU that
@@ -201,13 +203,15 @@ a path that cannot exist, never a real name: on 2026-12-27 a mutation run of a t
 stand-in process that has to act on a signal is a Python script that sets its own handler, not a shell with a
 trap: bash 3.2 missed 2 of 1100 such signals on a hosted macOS runner.
 Timing in tests allows ten times what the operation needs and does not sleep that long when all is well. Where a
-track page gives a tighter upper bound (W2, K11), keep what the test proves and widen the upper bound to this rule.
+track page gives a tighter upper bound (W2, K11), widen it to this rule; where the wider bound would no longer tell
+the two outcomes apart (W2's call with `"timeout": true`), move the outcomes apart instead, for example with a
+larger `own_limit`, or check the limit that is printed.
 
 **Shared files.** `CHANGELOG.md`, `CLAUDE.md`, `docs/README.md`, `docs/ROADMAP.md`, `docs/FINDINGS.md` and
 `docs/WHAT_DID_NOT_WORK.md` belong to the integrator, except where a work package names the file under "Files" or
 in a step (P1 to P3, P5, N1, N3, N5 to N8). `README.md` is edited only where a package names it. For the others an
 implementer writes the entries where its track page says: under "Entries for shared files" of the track's result
-page, or in its report.
+page (K, W, M, J), or in its report (I, L, and N and P, whose pages do not say).
 
 **24 GiB.** Nothing is claimed for 24 GiB. A run on the M4 Max that imitates a smaller Mac says "SIMULATED" wherever
 it names the machine (N1's chip string, `chip` in the result file), and every page that quotes it says "simulated".
@@ -222,10 +226,12 @@ code.
 ## 6. Decisions that stay with the owner
 
 As in dev88: a release, a download of a model file, anything published or posted, anything installed on a Mac, a
-changed default that users see. Two changed defaults go ahead without an answer, because each repairs a default
-that contradicts the project's own advice: L3 (on a 24 GiB Mac the launcher gives Qwen4 a context of 131072 or
-262144 beside its own note to start with a short one; not run on such a Mac) and W2 (the 600 s limit never fires
-under the 540 s that the skill advises). The questions the packages wait for, and what happens without an answer:
+changed default that users see. Changed defaults that go ahead without an answer: L3 (on a 24 GiB Mac a UD-Q4_K_XL
+or ISTA build started through llama.cpp gets a context of 262144 or 131072 beside the launcher's own note to start
+with a short one, and `delegate` asks for 131072; read in the code, not run on such a Mac) and W2 (the 600 s limit
+never fires under the 540 s that the skill advises), because each repairs a default that contradicts the project's
+own advice; L1 (the value `gpu-limit` sets) and I4 (the context `setup-pi --qwen4` writes when only the native
+server is installed), as their pages say. The questions the packages wait for, and what happens without an answer:
 
 | Question | Package | Without an answer |
 | --- | --- | --- |
@@ -248,9 +254,9 @@ under the 540 s that the skill advises). The questions the packages wait for, an
 - **Anchors move.** The three first fixes, dev88's track C3 and the hand-over of dev88's track D merge after these
   pages were written. Names such as `_check_catalog_size` come from them: search for the quoted string, and where a
   page and the code differ, the code of the day wins and the package's report says so.
-- **L1's numbers are computed.** The `gpu-limit` values come from the launcher's formula, with sizes read from one
-  file's header (IQ2_XXS) and derived for the other two (F2, CF2), not from a 24, 32 or 36 GiB Mac. Only N5 with a
-  tester can confirm them.
+- **L1's numbers are computed.** The `gpu-limit` values of L1's table come from the launcher's formula, with sizes
+  read from one file's header (IQ2_XXS) and derived for two more (F2, CF2); the table has none for E3 and the
+  Qwen3-Coder-Next IQ2_XXS. None comes from a 24, 32 or 36 GiB Mac. Only N5 with a tester can confirm them.
 - **W2 changes the evaluation.** With a time limit of 1200 s the tool limit becomes 300 s where it was 600 s: an
   xhard run after W2 does not compare directly with the runs before it.
 - **Speed near the bench's resolution.** No M package starts before M1: a gain of 2 % cannot be told today.
@@ -268,11 +274,12 @@ the text check the new sentences of every page.
 
 - **Order.** First what is in work: I0, L0a, L0b and K1 are one branch, `dev89/first-fixes`. Then the model-free
   packages: the tracks in any order, inside a track the order of its page and the "Depends on" column (I1 to I6,
-  L1 to L7 and the parts of L8 and L9 that need no answer, K2 to K6, K9, K11, W1 to W5, N1, N6, N8, P1, P4; P2
-  after the decision on pull request 110, P3 after dev88's C3 and D). N2 to N5, N7 and W6 to W9 need the M4 Max and
-  follow their dependencies. M1 comes before every other M package, J1 before every other J package, and each J
-  package is its own pull request, merged before the next starts. K7 and K10 need the model; K10 also needs dev88's
-  C3 on `main`.
+  L1 to L7 and the parts of L8 and L9 that need no answer, K2 to K6, K9, K11, W1 to W5, N1, P1, P4; P2 after the
+  decision on pull request 110, P3 after dev88's C3 and D). N6 goes with P1 after L1 and N1, and N8 at any time.
+  N2 to N5, N7 and W6 to W9 need the M4 Max and follow their dependencies. M1 comes before every other M package,
+  J1 before every other J package, and each J package is its own pull request, merged before the next starts. K7
+  and K10 need the model; K10 also needs dev88's C3 on `main`. I7, K8, L10, L11, J6 to J8 and P5 wait for their
+  answers in section 6.
 - **Decided for the points the pages left to the integrator.** L1's tip for a raised but too low limit and L10's
   exit code 128 + N stand as written. J4 is kept when a hosted suite is at least 20 % shorter and reverted below
   that. M5 does not start unless M4 has kept the concurrent verify pass: until then the cancellation of dev88's D3

@@ -578,7 +578,8 @@ GiB with about 3 of mapped weights), computed and never measured at 4096 MiB.
 
 - **Source:** 24G-12 without its rows on cache-aware routing (PG1) and on `24gb` fetching E3 (PG5), which are in P1.
   **Size:** S. **GPU:** no. **Depends on:** L1 of track L (`gpu-limit`), which makes four of the statements true
-  instead of rewording them. Do it on the branch of P1 or right after it: both edit the same paragraphs. The branch
+  instead of rewording them, and N1 (its dry runs go through `fake_mac.sh`). Do it on the branch of P1 or right
+  after it: both edit the same paragraphs. The branch
   `dev89/swap-locale` edits the README's launcher section and MEMORY 40-43; those are not touched here. **Owner:**
   none.
 
