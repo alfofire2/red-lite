@@ -4,6 +4,7 @@
     python3 scripts/dev/qwen4_server_check.py MODEL [--ple TABLE] [--cache-mib 18432] [--mtp [--mtp-depth 2] [--mtp-pmin1 P]] [--max-tokens 64]
     python3 scripts/dev/qwen4_server_check.py MODEL --state [--state-dir DIR] ...   # dev87: only the --state-dir check, below
     python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--state-dir DIR] ...   # dev88: only the --idle-unload check, below
+    python3 scripts/dev/qwen4_server_check.py MODEL_PART_1 --unload --cache-mib 4096   # dev88: only the check of a replaced part 2, below
 
 1. greedy reference: redlite-qwen4 generate MODEL --prompt P --chat --metal --batch 512 (one user turn, thinking off)
 2. redlite-qwen4-server MODEL --port 0: the streamed greedy answer to the same turn (reasoning_effort "off") must equal
@@ -21,15 +22,25 @@
    prompt) on servers with --state-dir DIR, greedy and thinking off. Server 1: A, B, A again (the third request restores A's
    end-of-prompt checkpoint from disk, same text as the first); the server stops. Server 2 on the same DIR: A (restored from
    disk, same text), then A with another question (restores the checkpoint at the first user turn: system prompt and tool).
-   Server 3, no --state-dir: that last request cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
+   Before server 2 starts (dev88), B's end checkpoint gets another build tag and a killed write's temporary file is planted: the
+   file must be gone when the server listens, and B, asked last, must be stored again under the same name.
+   Server 3, no --state-dir: A's other question cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
 --disconnect (dev88, instead of 1 to 5): a client leaves while its prompt is read; the worker must be free within seconds and
    the same request again must reuse what was read and answer as a cold server. Prints "QWEN4 DISCONNECT CHECK: YES".
---unload (dev88, instead of 1 to 5; needs --ple): --idle-unload 5 with --state-dir and a context of 131072. A two-turn conversation
+--unload with --ple (dev88, instead of 1 to 5): --idle-unload 5 with --state-dir and a context of 131072. A two-turn conversation
    on a server that never unloads gives the texts; a second server, on a link to MODEL, answers turn 1, then three times unloads
    and answers turn 2 from the checkpoint on disk, with the same text; the footprint is printed loaded and unloaded. Then the link
    points at another file: turn 2 is a 500, the log says why; pointed back, it answers. Last a SIGINT while unloaded. It loads the
    model six times: run it once, never in a loop (docs/WHAT_DID_NOT_WORK.md, "Kernel panics in the GPU driver").
    Prints "QWEN4 UNLOAD CHECK: YES".
+--unload without --ple (dev88): a build whose n-gram table is its own part 2 (UD-Q4_K_XL), reached through links in a temporary
+   folder. After an unload the part 2 link points at a clone of the table with another date: the next request is a 500 and the log
+   says that a model file changed on disk; pointed back, it answers. Two model loads. Prints "QWEN4 PART 2 CHECK: YES".
+--reserve (dev88, instead of 1 to 5): a state that may not grow past 512 positions (RL_QWEN4_GROW=256, RL_QWEN4_GROW_MAX=512, set
+   here) and a --state-dir where a server without that limit has stored the longer prompt. That prompt gets a 400 that says it is
+   too long, on both routes, streamed or not, and leaves the live state and the stored checkpoint; an answer that needs more ends
+   with finish_reason "length", and the next request goes on from the mark. Prints "QWEN4 RESERVE CHECK: YES". Not run here: a
+   refusal by the memory budget itself, which would take a full memory (redlite-qwen4-metal-test has it with a budget it sets).
 With RL_QWEN4_GROW=N in the environment (dev88: the state grows in steps of N positions) checks 1 to 5 and --state also fail when
 no server's state grew (128 for 1 to 5, 1024 for --state).
 Prints "QWEN4 SERVER CHECK: YES" on success. One model process at a time: the servers run one after the other.
@@ -54,13 +65,14 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from server_check import count_check, key_check, post, random_key, stream_chat  # noqa: E402
+from server_check import count_check, key_check, leftover, post, random_key, stream_chat  # noqa: E402
 
 BIN = ROOT / ".deps" / "redmetal"
 GROW = int(os.environ.get("RL_QWEN4_GROW") or 0)   # dev88: the step of the state; the run must then see it grow
 GROWS: list[int] = []                              # grows of every server stopped so far
 PROMPT = "Why is the sky blue? Answer in one sentence."
 FOLLOW_UP = "Now explain it to a five-year-old, in two sentences."
+COUNT = "Count from 1 to 2000, one number per line."
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city.",
            "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                           "required": ["city"]}}}
@@ -117,15 +129,16 @@ def state_check(args) -> bool:
     state_dir = Path(args.state_dir or ROOT / ".deps" / "q4state-check")
     shutil.rmtree(state_dir, ignore_errors=True)
     state_dir.mkdir(parents=True)
-    ok, runs = True, []
+    ok, listening = True, []   # listening: the folder's files when each server is ready, before any request
 
     def run(label, extra, requests):
         srv, port = start(args.model, args, "--context", "16384", *extra)
+        listening.append(set(state_dir.iterdir()))
         out = []
         try:
             for name, body in requests:
                 text, usage, ttft = stream_chat(port, body)
-                out.append((text, cached(usage), usage.get("prompt_tokens"), ttft))
+                out.append((text, cached(usage), usage.get("prompt_tokens"), ttft, set(state_dir.glob("*.rlst"))))
                 print(f"{label} {name}: cached {out[-1][1]}/{out[-1][2]} ttft {ttft * 1000:.0f} ms {text!r}")
         finally:
             rc, err = stop(srv)
@@ -143,16 +156,29 @@ def state_check(args) -> bool:
         sys_a, end_a = stored[0], stored[1]
         r1 = rc1 == 0 and len(stored) == 4 and a1[1] == 0 and b1[1] == 0 and a1b[1] == end_a and a1b[0] == a1[0] and bool(a1[0])
         print(f"{'PASS' if r1 else 'FAIL'}  A, B, A on one server: the third request restored A's checkpoint ({end_a} tokens) from disk, same text as the first")
-        (a2, a3), rc2, err2 = run("server 2", ["--state-dir", str(state_dir)], [("A after restart", conv("A", qa)), ("A, other question", conv("A", qa2))])
+        stale = max(b1[4] - a1[4], key=lambda f: f.stat().st_size)   # B's end checkpoint: the longer of its two
+        with stale.open("r+b") as f:
+            head = f.read(24)   # the magic, the model tag and the build tag, 8 bytes each
+            f.seek(16)
+            f.write(bytes([head[16] ^ 1]))
+        killed = leftover(state_dir)
+        (a2, a3, b2), rc2, err2 = run("server 2", ["--state-dir", str(state_dir)], [("A after restart", conv("A", qa)), ("A, other question", conv("A", qa2)),
+                                                                                   ("B, its end checkpoint of another build", conv("B", qb))])
         r2 = rc2 == 0 and a2[1] == end_a and a2[0] == a1[0] and "restored from disk" in err2
         print(f"{'PASS' if r2 else 'FAIL'}  restart: A restored {a2[1]} tokens from disk ({end_a} expected), same text, not prefilled again")
         r3 = a3[1] == sys_a and bool(a3[0])
         print(f"{'PASS' if r3 else 'FAIL'}  a new first user message on the same system prompt and tool restored the system checkpoint ({a3[1]} of {sys_a} tokens)")
+        r5 = b2[1] == stored[2] and b2[0] == b1[0] and f"checkpoint at {stored[3]} tokens stored" in err2
+        with stale.open("rb") as f:
+            r5 = r5 and f.read(24) == head
+        print(f"{'PASS' if r5 else 'FAIL'}  another build's file under the name of B's end checkpoint ({stored[3]} tokens) was replaced; B restored {b2[1]} of {stored[2]}, same text")
+        r6 = killed not in listening[1]
+        print(f"{'PASS' if r6 else 'FAIL'}  a killed write's temporary file was removed when server 2 opened the folder")
         (cold,), rc3, _ = run("server 3 (no state dir)", [], [("A, other question", conv("A", qa2))])
         r4 = rc3 == 0 and cold[1] == 0 and cold[0] == a3[0]
         print(f"{'PASS' if r4 else 'FAIL'}  the restored answer equals the cold one; ttft restored {a3[3] * 1000:.0f} ms, cold {cold[3] * 1000:.0f} ms")
         print(f"       restart A: ttft {a2[3] * 1000:.0f} ms restored vs {a1[3] * 1000:.0f} ms cold")
-        ok = r1 and r2 and r3 and r4
+        ok = r1 and r2 and r3 and r4 and r5 and r6
         if GROW > 0:
             ok = ok and sum(GROWS) > 0
             print(f"{'PASS' if sum(GROWS) > 0 else 'FAIL'}  the state grew {sum(GROWS)} times at RL_QWEN4_GROW={GROW}")
@@ -169,6 +195,21 @@ def footprint_gib(pid: int) -> float:
     if ctypes.CDLL("/usr/lib/libSystem.dylib").proc_pid_rusage(pid, 4, ctypes.byref(buf)):
         raise OSError(f"proc_pid_rusage({pid}) failed")
     return buf[9] / 2**30
+
+
+def wait_health_unloaded(port: int) -> None:
+    """Until /health says that the model is out."""
+    deadline = time.monotonic() + 60
+    while True:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.request("GET", "/health")
+        health = json.loads(conn.getresponse().read())
+        conn.close()
+        if not health["loaded"]:
+            break
+        if time.monotonic() > deadline:
+            raise SystemExit("the model is still loaded after 60 s")
+        time.sleep(0.5)
 
 
 def unload_check(args) -> bool:
@@ -204,17 +245,7 @@ def unload_check(args) -> bool:
 
             def wait_unloaded() -> float:
                 """Until /health says so, then until the memory is free; returns the footprint."""
-                deadline = time.monotonic() + 60
-                while True:
-                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-                    conn.request("GET", "/health")
-                    health = json.loads(conn.getresponse().read())
-                    conn.close()
-                    if not health["loaded"]:
-                        break
-                    if time.monotonic() > deadline:
-                        raise SystemExit("the model is still loaded after 60 s")
-                    time.sleep(0.5)
+                wait_health_unloaded(port)
                 now, last = footprint_gib(srv.pid), float("inf")
                 for _ in range(30):   # below half of the loaded one: two equal readings before the close say nothing
                     if abs(last - now) < 0.05 and now < loaded / 2:
@@ -261,6 +292,50 @@ def unload_check(args) -> bool:
     return ok
 
 
+def part2_check(args) -> bool:
+    """dev88: --unload without --ple (see the module doc)."""
+    part1 = Path(args.model).resolve()
+    part2 = part1.with_name(part1.name.replace("-00001-of-", "-00002-of-"))
+    if part2 == part1 or not part2.is_file():
+        raise SystemExit("--unload without --ple needs a build with its own part 2 beside part 1 (or give --ple TABLE)")
+    body = {"temperature": 0, "max_tokens": args.max_tokens, "reasoning_effort": "off", "messages": [{"role": "user", "content": PROMPT}]}
+    results: dict[str, bool] = {}
+    (ROOT / ".deps").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / ".deps") as tmp:
+        link1, link2, clone = Path(tmp) / part1.name, Path(tmp) / part2.name, Path(tmp) / "clone.gguf"
+        link1.symlink_to(part1)
+        link2.symlink_to(part2)
+        subprocess.run(["cp", "-c", str(part2), str(clone)], check=True)   # APFS: no bytes copied
+        os.utime(clone)
+        srv, port = start(str(link1), args, "--idle-unload", "5")
+        rc, err = -1, ""
+        try:
+            first, _, _ = stream_chat(port, body)
+            results["an answer with part 2 found beside part 1"] = bool(first)
+            wait_health_unloaded(port)
+            link2.unlink()
+            link2.symlink_to(clone)
+            status, data = post(port, body)
+            print(f"another part 2 (same bytes, another date): HTTP {status} {data.decode()[:300]}")
+            results["a replaced part 2 is refused"] = status == 500 and b"could not be loaded" in data
+            link2.unlink()
+            link2.symlink_to(part2)
+            again, _, _ = stream_chat(port, body)
+            results["the right part 2 again: the same answer"] = again == first
+        finally:
+            rc, err = stop(srv)
+            for line in err.splitlines():
+                if "model " in line or "failed" in line:
+                    print("  server:", line)
+    results["the log says why"] = "a model file changed on disk" in err
+    results["SIGINT"] = rc == 0
+    for k, v in results.items():
+        print(f"{'PASS' if v else 'FAIL'}  {k}")
+    ok = all(results.values())
+    print(f"QWEN4 PART 2 CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
+    return ok
+
+
 def disconnect_check(args) -> bool:
     """dev88: a client leaves while its prompt (about 14,000 tokens, seven chunks) is read. The server stops within a chunk, and
     the same request again reuses what was read and answers as a server that starts cold."""
@@ -301,6 +376,105 @@ def disconnect_check(args) -> bool:
     return ok
 
 
+def reserve_check(args) -> bool:
+    """dev88: the checks of the --reserve option (see the module doc)."""
+    os.environ.update({"RL_QWEN4_GROW": "256", "RL_QWEN4_GROW_LOG": "1"})
+    os.environ.pop("RL_QWEN4_GROW_MAX", None)
+    long_prompt = (ROOT / "tests" / "fixtures" / "long_context_prompt.txt").read_text() * 4
+    ok = True
+
+    def user(text):
+        return {"role": "user", "content": text}
+
+    def ask(messages, max_tokens=64, path="/v1/chat/completions", **extra):
+        body = {"model": "m", "temperature": 0, "max_tokens": max_tokens, "messages": messages, **extra}
+        if path == "/v1/chat/completions":
+            body["reasoning_effort"] = "off"
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        conn.request("POST", path, body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        try:
+            return resp.status, json.loads(data)
+        except ValueError:   # a stream where a 400 is expected
+            return resp.status, {"not JSON": data.decode(errors="replace")[-300:]}
+
+    def answered(status, out):
+        """(text, finish_reason, usage, cached tokens) of a 200, empty values for anything else"""
+        if status != 200:
+            return "", None, {}, -1
+        choice, usage = out["choices"][0], out["usage"]
+        return choice["message"]["content"] or "", choice["finish_reason"], usage, usage["prompt_tokens_details"]["cached_tokens"]
+
+    def report(name, passed, status, out):
+        nonlocal ok
+        ok = ok and passed
+        print(f"{'PASS' if passed else 'FAIL'}  {name}: HTTP {status} {out if status != 200 or 'choices' not in out else {**out['usage'], 'finish_reason': out['choices'][0]['finish_reason']}}")
+
+    def too_long(status, out):
+        error = out.get("error") or {}
+        m = re.match(r"prompt is too long: (\d+) tokens > (\d+) maximum; this Mac has no memory for a longer state", error.get("message", ""))
+        return status == 400 and bool(m) and int(m[1]) > 512 and int(m[2]) in (255, 511) \
+            and ("--kv f16" in error["message"]) == (os.environ.get("RL_QWEN4_KV_F16") != "1")   # no advice it already follows
+
+    (ROOT / ".deps").mkdir(exist_ok=True)
+    tmp = tempfile.TemporaryDirectory(dir=ROOT / ".deps")
+    state = ("--state-dir", tmp.name)
+
+    def checkpoints():   # the date too: a restore renews it, a refusal comes before any restore
+        return sorted((f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in Path(tmp.name).iterdir())
+
+    srv, port = start(args.model, args, *state)
+    try:
+        status, out = ask([user(long_prompt)], 8)
+        report("0. a long prompt without the limit", status == 200, status, out)
+    finally:
+        rc, _ = stop(srv)
+    stored = checkpoints()
+    ok = ok and rc == 0 and len(stored) == 1
+    print(f"{'PASS' if rc == 0 and len(stored) == 1 else 'FAIL'}  0. it is stored: {[(n, b) for n, b, _ in stored]}")
+
+    os.environ["RL_QWEN4_GROW_MAX"] = "512"
+    srv, port = start(args.model, args, *state)
+    rc = -1
+    try:
+        status, out = ask([user(PROMPT)])
+        text = answered(status, out)[0]
+        report("1. a short request", bool(text), status, out)
+
+        status, out = ask([user(long_prompt)])
+        report("2. a prompt with no room", too_long(status, out) and out["error"].get("code") == "context_length_exceeded", status, out)
+        for name, path, extra in (("chat, streamed", "/v1/chat/completions", {"stream": True}), ("messages", "/v1/messages", {}),
+                                  ("messages, streamed", "/v1/messages", {"stream": True})):
+            status, out = ask([user(long_prompt)], path=path, **extra)
+            report(f"2. the same, {name}", too_long(status, out) and out["error"].get("type") == "invalid_request_error", status, out)
+        kept = checkpoints() == stored
+        ok = ok and kept
+        print(f"{'PASS' if kept else 'FAIL'}  2. the stored checkpoint of that prompt is untouched")
+
+        status, out = ask([user(PROMPT), {"role": "assistant", "content": text}, user(FOLLOW_UP)])
+        report("3. the refused request left the live state", answered(status, out)[3] > 0, status, out)
+
+        status, out = ask([user(COUNT)], 6000)
+        _, finish, usage, _ = answered(status, out)
+        report("4. an answer that outgrows the memory ends with length", finish == "length"
+               and 511 <= usage["prompt_tokens"] + usage["completion_tokens"] <= 513, status, out)
+
+        status, out = ask([user(COUNT), {"role": "assistant", "content": "1\n2\n3"}, user(FOLLOW_UP)])
+        report("5. the mark outlived the cut answer", answered(status, out)[3] > 0, status, out)
+    finally:
+        rc, err = stop(srv)
+        tmp.cleanup()
+        for line in err.splitlines():
+            if "state grown" in line or "answer ended" in line or "failed" in line:
+                print("  server:", line)
+    print(f"{'PASS' if rc == 0 else 'FAIL'}  SIGINT: exit status {rc}")
+    ok = ok and rc == 0
+    print(f"QWEN4 RESERVE CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
@@ -312,7 +486,8 @@ def main() -> int:
     ap.add_argument("--max-tokens", type=int, default=64)
     ap.add_argument("--state", action="store_true", help="dev87: only the --state-dir check")
     ap.add_argument("--disconnect", action="store_true", help="dev88: only the check of a client that leaves while its prompt is read")
-    ap.add_argument("--unload", action="store_true", help="dev88: only the --idle-unload check (six model loads)")
+    ap.add_argument("--unload", action="store_true", help="dev88: only the --idle-unload check (six model loads); without --ple the check of a replaced part 2 (two)")
+    ap.add_argument("--reserve", action="store_true", help="dev88: only the check of a state that finds no memory to grow")
     ap.add_argument("--state-dir", help="--state, --unload: the checkpoint directory (emptied first, kept; default .deps/q4state-check or "
                                         ".deps/q4unload-check, removed)")
     args = ap.parse_args()
@@ -321,9 +496,9 @@ def main() -> int:
     if args.state:
         return 0 if state_check(args) else 1
     if args.unload:
-        if not args.ple:
-            ap.error("--unload needs --ple")
-        return 0 if unload_check(args) else 1
+        return 0 if (unload_check(args) if args.ple else part2_check(args)) else 1
+    if args.reserve:
+        return 0 if reserve_check(args) else 1
     if args.disconnect:
         return 0 if disconnect_check(args) else 1
     results = {}
@@ -383,7 +558,7 @@ def main() -> int:
         def long_stream():
             try:
                 got["text"], got["usage"], _ = stream_chat(port, {"temperature": 0, "max_tokens": 4000, "reasoning_effort": "off",
-                                                                 "messages": [{"role": "user", "content": "Count from 1 to 2000, one number per line."}]}, events)
+                                                                 "messages": [{"role": "user", "content": COUNT}]}, events)
             except Exception as e:  # noqa: BLE001 - reported below
                 got["error"] = repr(e)
         th = threading.Thread(target=long_stream)

@@ -48,6 +48,8 @@ build redlite-engine-offline-test \
   "$N/redlite_native_engine_offline_test.c" "$N/redlite_native_gguf_dir.c" \
   "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c" "$N/redlite_native_shared_exec.c" \
   "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c" "$N/redlite_native_sampler.c"
+build redlite-statecache-offline-test \
+  "$N/redlite_native_statecache_offline_test.c" "$N/redlite_native_statecache.c"   # dev88
 build redlite-server-fake \
   "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" -pthread
 build redlite-sampler-dist \
@@ -91,6 +93,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then ASAN_OPTIONS="${ASAN_OPTIONS/detect_lea
 "$OUT/redlite-router-offline-test"
 "$OUT/redlite-shared-exec-offline-test"
 "$OUT/redlite-engine-offline-test"
+"$OUT/redlite-statecache-offline-test"
 "$OUT/redlite-qwen4" selftest
 "$OUT/redlite-qwen4-offline-test"
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-qwen4-metal-test"; fi

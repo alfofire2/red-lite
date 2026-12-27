@@ -246,7 +246,9 @@ model's own summary, the files it changed and the run's numbers.
   resident for ISTA IQ3_S, 28.5 for UD-Q4_K_XL at a 65536 context), until you stop it or, with `--idle-unload
   SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
   files in the file cache, llama.cpp). After 0.11.0 the native server has the option too (`--native`; with `--state-dir`
-  it keeps the conversation): 24.6 GiB loaded, 0.2 unloaded (ISTA IQ3_S, M4 Max 48 GiB, 2026-12-25).
+  it keeps the conversation): 24.6 GiB loaded, 0.2 unloaded (ISTA IQ3_S, M4 Max 48 GiB, 2026-12-25, with memory for
+  the whole context from the start). With the state that grows, now the default, one run with one draft showed 19.0
+  GiB loaded after a short turn (2026-12-26).
 - **One server per port, or a login service** (after 0.11.0). `serve --qwen4` refuses a busy port before it loads the
   model. `redlite service install -- --qwen4 NAME [--native] --api-key-file FILE` starts the server at login; it is
   tested with fakes and a dry run and was never installed on a Mac (`docs/REDLITE_DEV88_SERVICE.md`).
@@ -294,12 +296,12 @@ model's own summary, the files it changed and the run's numbers.
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
   131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). After 0.11.0 a 21.6K-token prompt peaks
-  at 26.0 GiB (median of three, 2026-12-25), or 21.2 with the opt-in `RL_QWEN4_GROW=16384`, whose speed is not settled
-  (`docs/REDLITE_DEV88_MEMORY.md`). After a 109K-token prompt the answer
-  is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores moved to a matrix kernel; no
-  change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16` (K/V stored
-  as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the three codes
-  are found (`docs/REDLITE_DEV87_KV16.md`).
+  at 21.2 GiB (median of three, 2026-12-25), because the state now grows with the context in use; it was 26.0 with the
+  whole context from the start, which `RL_QWEN4_GROW=0` still gives (`docs/REDLITE_DEV88_MEMORY.md`). After a
+  109K-token prompt the answer is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores
+  moved to a matrix kernel; no change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16`
+  (K/V stored as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the
+  three codes are found (`docs/REDLITE_DEV87_KV16.md`).
 - **Both engines on the same day (dev87, 2026-12-23, M4 Max, ISTA IQ3_S, macOS 27.3.1):** without drafts the native
   runtime decodes code at 74.6 tok/s and llama.cpp 3a4d304 at 76.2, with one draft 93 and 95, with two 98 and 111
   (rewriting a file: 104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one
@@ -339,7 +341,8 @@ python3 scripts/dev/steer_extract.py $M --pos POS.txt --neg NEG.txt --layer 24 -
 
 **Long prompts that come back.** `--state-dir DIR` (generate and server) saves the engine state of a prompt's
 prefix to disk; the next run, or a restarted server, with the same prefix skips its ingestion. A restored
-session is bit-identical to a cold one.
+session is bit-identical to a cold one as long as the stored file is undamaged (a Qwen4 checkpoint has a checksum
+over its state, a Qwen3 one has none).
 
 On a Mac with 40 GiB or more, put Bartowski's `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ3_XXS.gguf`
 in `models/` too (`redlite download 48gb`): `redlite chat` then picks it (see *Chat defaults*).

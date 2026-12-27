@@ -257,6 +257,12 @@ them.
   2^20 members per parameter; past it the value stays a string
   (`test_a_wide_circular_schema_does_not_hold_the_server`).
 
+- **A memory budget that counts old and new buffers together (dev88): replaced.** It was expected to let 196608
+  float32 positions fill up. One large prompt did; a conversation that grew 16384 positions at a time was refused at
+  147456, and `--kv f16 --context 262144` at 245760, with 27.3 GiB of 33.6 allocated (walks of grows on the M4 Max 48
+  GiB, 2026-12-26). A grow now counts the bytes it adds and twice the longest buffer it replaces, and both fill up
+  (`docs/REDLITE_DEV88_MEMORY.md`, "The budget").
+
 - **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
   on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checked `--state-dir` only after
   the load. `redlite service install` refused `--native` until both came before the load (B1).
@@ -778,10 +784,22 @@ them.
 ## Not reached, blocked or not attempted
 
 - **A growing Qwen4 state as the default (dev88): two memory limits of a full context missed.** The state grows one
-  buffer at a time (`RL_QWEN4_GROW=16384`, opt-in): with 128,421 tokens at context 131072 its footprint peaked at
+  buffer at a time (`RL_QWEN4_GROW`, steps of 16384): with 128,421 tokens at context 131072 its footprint peaked at
   26.468 GiB against a limit of 26.4, and without `--mtp` 0.323 GiB above the whole context at open against a limit of
   0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow, and Metal gives a released
-  buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`).
+  buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`). The integrator made it
+  the default on 2026-12-26 with that cost accepted. That day two more runs with `--mtp` peaked at 26.395 and
+  26.469 GiB, where the whole context took 26.208 (two runs): 0.19 to 0.26 GiB more over the three runs, and over the
+  limit in two of them. The growing runs grew seven times while the prompt was read. Since C3 (2026-12-26) one large
+  prompt grows the state once: one run with `--mtp` peaked at 26.210 GiB. A conversation that grows by steps still
+  holds old and new buffers together for a moment.
+
+- **A memory budget that sees the prefill scratch (dev88): not attempted, accepted as documented.** The budget of a
+  growing Qwen4 state does not count the scratch of a prompt chunk, which the first long prompt allocates after the
+  room was made. So a prompt that fills a float32 context of 262144 as a server's first request can pass the budget of
+  33.6 GiB: 32.3 GiB were allocated in a walk that made the room and read no prompt, about 34 with the scratch
+  (computed, not run; M4 Max 48 GiB, night to 2026-12-27). It takes an explicit `--context 262144` without `--kv f16`,
+  and the launcher warns about that context (`docs/REDLITE_DEV88_MEMORY.md`, "What it does not see").
 
 - **The experts of a Qwen4 MTP verify pass side by side, as the default (dev88): the bar on requests was passed in one
   series of two.** On a concurrent encoder the expert dispatches of a pass's rows overlap; bit-identical. A

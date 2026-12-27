@@ -1,22 +1,33 @@
 # dev88: the Qwen4 state grows with the context in use
 
 Work of [REDLITE_DEV88_PLAN_C_MEMORY.md](REDLITE_DEV88_PLAN_C_MEMORY.md). Everything here was measured on one Apple M4 Max
-48 GiB (macOS 27.3.1, build 26C91) on 2026-12-25.
+48 GiB (macOS 27.3.1, build 26C91), on 2026-12-25 unless a line gives another date (2026-12-26 or 2026-12-27).
 
 ## Scope boundary
 
 - **Implemented:** C0, `scripts/dev/metal_buffer_probe.m` and `scripts/dev/qwen4_ctx_mem.py`; C1, four memory fixes in
-  `native/redmetal_qwen4.m` ("Four fixes" below); C2, a state that grows in steps of `RL_QWEN4_GROW` positions ("How the
-  state grows"). **It is opt-in:** unset, the state has the whole context at open, as before. Two of the plan's memory limits
-  for a full context did not hold ("Memory"). The state never shrinks while the model is loaded.
+  `native/redmetal_qwen4.m` ("Four fixes" below); C2, a state that grows in steps of `RL_QWEN4_GROW` positions ("How
+  the state grows"). **It is the default since 2026-12-26** (C2b, the integrator's decision), in steps of 16384
+  positions; `RL_QWEN4_GROW=0` gives the whole context at open, as before. Two of the plan's memory limits for a full
+  context did not hold, and the step went on by default anyway ("Memory"). The state never shrinks while the model is
+  loaded. C3 (2026-12-26), what a user sees of it: the server makes room before it generates, answers 400 when a
+  prompt has none and ends an answer with `length` when it runs out; a grow has a memory budget; the launcher prints
+  an estimate of the server's memory after a short conversation and with the context full. **The default context is
+  unchanged, 131072.**
 - **Tested without a model:** `python3 scripts/dev/qwen4_ctx_mem.py --selftest`; each of the four fixes in
-  `redlite-qwen4-metal-test`, with K and V in float32 and in half; the growth, its failures included, in the same test. With
-  K and V in half (`--kv f16`) the growth was tested without a model only.
+  `redlite-qwen4-metal-test`, with K and V in float32 and in half; the growth, its failures included, in the same test.
 - **Measured:** the probe (a 1024 MiB buffer three times, 256 and 2048 MiB once each, and one run from a warm baseline) and
   the memory runner on ISTA-DASLab IQ3_S at context 131072: one baseline run, two after the four fixes, and the runs of
-  "Memory" below. These are field observations, with K and V in float32.
+  "Memory" and "Speed" below. These are field observations, with K and V in float32.
 - **Checked on the real model** at the end of C2, for both packages: the parity checks against the CPU reference and the two
-  server checks ("Checks").
+  server checks. Again on 2026-12-26 with the step as the default, plus a state that has grown and is unloaded and loaded
+  again, and one prompt with K and V in half, Metal against Metal ("Checks"). The refusals of C3 were made with a
+  limit set for the test (512 positions, or a budget of 1 MiB). The budget as it is now refused only in a walk of
+  grows without a conversation. Under the first rule it also refused one request of a server (`--kv f16 --context
+  262144`, past 229,376 positions; "The budget").
+- **Accepted as it is, and open** (2026-12-27): the budget does not count the scratch of a prompt chunk, so a prompt
+  that fills a float32 context of 262144 as a server's first request can pass it (about 34 GiB computed, not run;
+  "What it does not see").
 - **Not covered:** one machine and one model file. Nothing here says anything about a Mac of 24 GiB.
 
 ## What a shared buffer costs
@@ -61,8 +72,8 @@ Verdicts, by the plan's three rules:
 | 2048 | 2209 | 4258 | 4258 | 161 | 188.2 | 48.7 |
 
 With the verdict "late", C2 reports the transient of a grow (`max_footprint_gib` less `requests[0].footprint_gib`) and C3's
-budget counts the old buffers as still held during a grow. At `release_now_mib` one of the three buffers is already gone and
-two are still counted.
+budget leaves room for two replaced buffers, twice the longest one ("The budget" below). At `release_now_mib` one of
+the three buffers is already gone and two are still counted.
 
 **From a warm baseline.** The reviewer of C0 measured this one, on the same Mac and day: the same probe with one 16 KiB
 buffer filled by the GPU before the baseline is read, 1024 MiB buffers, one run. The 161 MiB are gone from every line, so
@@ -157,8 +168,9 @@ it on an awake Mac.
 
 The four buffers of every attention layer and of the MTP block (K rows, V rows, the indexer's raw keys, its pooled blocks)
 have room for a number of positions, the capacity, instead of the whole context. `q4m_grow` in `native/redmetal_qwen4.m`
-raises it. `RL_QWEN4_GROW=N` is the step in positions. Unset or 0, the whole context at open as before. The step measured
-below is 16384, which was the default while the checks and measurements ran.
+raises it. `RL_QWEN4_GROW=N` is the step in positions. Unset it is 16384, the step measured below; 0 gives the whole context
+at open, as before. C2 left the default at 0; the integrator turned the step on on 2026-12-26 (C2b), after the speed pairs
+of that day ("Speed").
 
 - **Size.** The capacity is what a pass needs rounded up to a multiple of the step, at most the context. Each buffer keeps
   the formula it had, with the capacity in place of the context, and its spare rows (32 on K and V, 33 on the pooled
@@ -171,11 +183,12 @@ below is 16384, which was the default while the checks and measurements ran.
 - **Where.** At open (one step), before a pass that ends past the capacity, before a stored state is read, and in
   `rl_qwen4_metal_reserve`, which makes room ahead of time. No kernel, offset or state file changed.
 - **A failure** returns `attention cache allocation failed (N positions)` and leaves the session as it was, at its old
-  capacity and position. Buffers already replaced stay longer, and the next grow skips them. What the server does with it is
-  unchanged: the request ends with an error, and a stored state whose load fails is deleted.
+  capacity and position. Buffers already replaced stay longer, and the next grow skips them. What the server does with it:
+  "Room before the first token" and "When an answer runs out of room" below.
   A copy that fails adds its reason after that text (`...: copy: REASON`); no test reaches that branch.
 
-`RL_QWEN4_GROW_LOG=1` prints one line per grow. For tests, `RL_QWEN4_GROW_MAX=N` refuses a grow past N positions and
+`RL_QWEN4_GROW_LOG=1` prints one line per grow; its last number is the budget (Metal's recommended limit in the logs before C3).
+For tests, `RL_QWEN4_GROW_MAX=N` refuses a grow past N positions and
 `RL_QWEN4_GROW_FAIL=K` makes the K-th buffer of a grow fail. `rl_qwen4_metal_stats` has `state_positions`, `state_grows`,
 `state_bytes` and `state_copied`.
 
@@ -231,6 +244,37 @@ them). The server is the one built after the merge of `main` at 712f194; the Met
 | `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1)` |
 | `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 12 times`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
 
+**With the step as the default** (C2b, 2026-12-26, M4 Max 48 GiB, ISTA IQ3_S, both tools built after the change; pass or
+fail only). Without a model, `scripts/build_qwen4_metal.sh` passed at the new default and with `RL_QWEN4_GROW=8`, no test
+edited, and `scripts/dev/local_ci.sh` printed `LOCAL CI: PASS`. On the real model, `QWEN4_CHECK` standing for
+`REDLITE_QWEN4_PLE=TABLE REDLITE_QWEN4_CACHE_MIB=18432 scripts/dev/qwen4_metal_check.sh MODEL --long`:
+
+| | Command | Result |
+|---|---|---|
+| 1 | `RL_QWEN4_GROW=1024 QWEN4_CHECK` | exit 0, every `qwen4.` line `OK`, `qwen4.state_grow: OK (8 grows at RL_QWEN4_GROW=1024)` |
+| 2 | `QWEN4_CHECK`, the default step | exit 0, every `qwen4.` line `OK` (2551 positions: nothing grows) |
+| 3 | `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 2 --mtp-pmin1 0.7)` |
+| 4 | `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 12 times at RL_QWEN4_GROW=1024`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+| 5 | `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --unload --mtp --mtp-depth 2 --mtp-pmin1 0.7` | `QWEN4 UNLOAD CHECK: YES (--mtp --mtp-depth 2 --mtp-pmin1 0.7)` |
+| 6 | `redlite-qwen4 generate MODEL ... --metal --kv f16 --batch 512 --mtp --max-tokens 120 --context 8192`, a prompt of 2769 tokens, `RL_QWEN4_GROW=0` against 1024 | the same 274 bytes on standard output, 2 grows in the second run |
+
+Run 5 prints no count of the grows. They follow from the positions: the second turn after each reload ends at 136, past the
+first step of 128. Run 6 compares Metal with Metal: K and V in half are not parity-exact against the CPU reference.
+
+**After C3** (2026-12-26, with the first budget rule; all five passed again with the rule of "The budget" in the
+night to 2026-12-27; M4 Max 48 GiB, ISTA IQ3_S, both tools built after the change; pass or fail only):
+
+| Command | Result |
+|---|---|
+| `scripts/build_qwen4_metal.sh` | passed, `Metal state growth failure test: OK` with the budget among its five failures |
+| `scripts/dev/local_ci.sh` | `LOCAL CI: PASS` |
+| `RL_QWEN4_GROW=1024 QWEN4_CHECK` | exit 0, every `qwen4.` line `OK`, `qwen4.state_grow: OK (8 grows at RL_QWEN4_GROW=1024)` |
+| `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 2)` |
+| `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 3 times at RL_QWEN4_GROW=1024`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+
+The state check grew 12 times before C3 and 3 now: each of its three servers makes room for its first prompt in one go. So the server
+checks no longer grow in the middle of a prompt; `qwen4_metal_check.sh` and `grow_check` still do.
+
 ## Memory
 
 The runner of "How memory is measured", ISTA IQ3_S, context 131072, `--cache-mib 18432`, chunks of 2048, M4 Max 48 GiB,
@@ -244,11 +288,12 @@ A prompt of 21,579 tokens with `--mtp`, three runs of each, alternated:
 | Maximum, median (lowest to highest) | 26.015 GiB (26.015 to 26.016) | **21.246 GiB** (21.245 to 21.247) | 21.5 |
 | After | 26.013 GiB | 21.244 GiB | |
 
-The answer and the 300-token second turn are the same text in all six runs. The second series ("Speed") gave the same maxima
-to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts.
+The answer and the 300-token second turn are the same text in all six runs. The second series ("Speed") gave the same
+maxima to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts. The six pairs of 2026-12-26 gave the same texts
+and the same maxima to about 3 MiB: 26.013 to 26.016 GiB and 21.245 to 21.246.
 
 A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three (the whole context with
-`--mtp` was not run at this length; dev87 measured 26.15 GiB before the four fixes):
+`--mtp` was not run at this length that day, see "The decision" below; dev87 measured 26.15 GiB before the four fixes):
 
 | | Maximum | After | Limit on the maximum |
 |---|---:|---:|---:|
@@ -263,9 +308,29 @@ positions is 224 MiB, and it is still there while its successor of 256 MiB is fi
 only about 10 MiB of that layer have not grown yet, so a grow one buffer at a time has to pass its own end size by about
 0.21 GiB (computed). Measured: 0.33 without `--mtp`, 0.26 with it. The rest fits the late release of the probe above: the K
 buffer replaced just before can still be counted. The plan put this transient at 256 MiB, but its limit of 0.1 GiB leaves
-no room for it. By the plan's rule the default is therefore 0. Turning the step on by default means accepting about 0.3 GiB
-more at the peak of a full context, for 4.77 GiB less at 21,579 tokens. The default stays 0 for now: it is the
-integrator's later decision, and it waits for the speed pairs of "Speed" on a machine at its normal speed.
+no room for it.
+
+**The decision.** By the plan's rule the default of C2 was 0. On 2026-12-26 the integrator turned the step on by default,
+with these limits missed: about 0.3 GiB more for a moment, at the last grow of a full context, is accepted for 4.77 GiB
+less at 21,579 tokens. The same day the full context ran again with `--mtp`, now with the cell C2 had not measured:
+one pair by the implementer and one by the reviewer of C2b (128,421 tokens, the three passphrases found, the same
+texts in all four runs and in C2's three):
+
+| 128,421 tokens, `--mtp` | Date | Maximum | After |
+|---|---|---:|---:|
+| Whole context (`RL_QWEN4_GROW=0`), two runs | 2026-12-26 | 26.208 GiB in both | 26.205 GiB in both |
+| Step 16384, the default | 2026-12-26 | 26.395 GiB | 26.205 GiB |
+| Step 16384, the default (the reviewer's run) | 2026-12-26 | 26.469 GiB | 26.205 GiB |
+| Step 16384 | 2026-12-25 | 26.468 GiB | 26.207 GiB |
+
+So the default cost 0.19 to 0.26 GiB above the whole context with `--mtp`, and it was over the limit of 26.4 in two
+runs of three: the limit was missed. The spread fits the late release of the old buffers. These runs, and the ones
+without `--mtp` above, are from the server before C3, which grew seven times while it read the prompt. Since C3
+(2026-12-26) one large prompt makes its room in one grow ("Room before the first token"), and one run of the same
+prompt with `--mtp` had a maximum of 26.210 GiB, against 26.208 with the whole context. Without `--mtp` it was not run
+again. A conversation that grows by steps still holds old and new buffers together for a moment; its lifetime maximum
+was not measured, only samples ("The budget"). A run of the 21,579-token
+prompt at the default, nothing set but `RL_QWEN4_GROW_LOG=1`, had a maximum of 21.245 GiB and the texts of the pairs.
 
 ## The pause of a grow
 
@@ -278,12 +343,165 @@ A grow stops the request it happens in for as long as it copies. The lines of `R
 | 128,421 tokens, `--mtp`, one run | 7 | 22,806 MiB | 2.27 s in all, from 95 to 803 ms each |
 | 128,421 tokens, without `--mtp`, one run | 7 | 20,727 MiB | 1.45 s in all, from 57 to 485 ms each |
 
-All but the first line were measured while the Mac was slow: from 12:28 to 16:50 it decoded without drafts at 24 to 39 tok/s,
-where 70 to 75 is its normal state. In the first series one configuration read the same prompt at 131 to 320 tok/s, so
+All but the first of these lines were measured while the Mac was slow: from 12:28 to 16:50 it decoded without drafts at
+24 to 39 tok/s, where 70 to 75 is its normal state. In the first series one configuration read the same prompt at 131 to 320 tok/s, so
 nothing about speed can be read from it.
+
+On the healthy machine (2026-12-26, `verdict: full` before and after, step 16384 as the default, one run each):
+
+| Run | Grows | Copied | Time |
+|---|---:|---:|---:|
+| 21,579 tokens, `--mtp` | 1 | 816 MiB | 50.8 ms |
+| 128,421 tokens, `--mtp` | 7 | 22,806 MiB | 1.35 s in all: 66.7, 101.5, 131.2, 157.8, 170.9, 212.8 and 505.0 ms |
+
+The seven grows copy 816, 1630, 2444, 3258, 4072, 4886 and 5700 MiB. The last one, to the full context, is the longest pause.
+
+## Room before the first token
+
+`q4_generate` in `native/redlite_native_qwen4_server_cli.c` calls `rl_qwen4_metal_reserve` once the prompt is tokenized, before it
+touches the live state, the mark or a stored checkpoint. It asks for the prompt plus the answer, at most 4096 tokens of it
+(agent clients send a `max_tokens` of 32000 and more). When there is no memory for that it asks for the prompt plus one, which
+is there already when the prompt fits. Only when that fails too, the answer is a 400:
+
+```
+prompt is too long: 5611 tokens > 255 maximum; this Mac has no memory for a longer state (start the server with --kv f16 or a smaller --cache-mib)
+```
+
+A server that already runs with `--kv f16` is not told to: there the text names the cache only. The code is
+`context_length_exceeded` on the OpenAI route. The maximum is the capacity less one, as for the context. Before, this
+was a 500 and the conversation was lost: the state had been reset by then. A failure that is not a shortage (a GPU
+error) is still an error.
+
+Since the room is made in one go, the 128,421-token prompt of "Memory" grows once, from 16384 to 131072 positions, and not
+seven times: 741 MiB copied in 321 ms instead of 22,806 MiB in 1.35 s (one run each, 2026-12-26).
+
+## When an answer runs out of room
+
+An answer longer than 4096 tokens, or one that started on the second try above, can reach the end of the capacity and
+then has to grow the state while it decodes. The loop asks for room at the top of each pass, for the pending token and
+its drafts. When there is none the answer ends with `finish_reason` `length`, as at the end of the context. The state
+holds exactly the history, so the next request goes on from it or from the mark. The server's log says `answer ended
+at N positions`.
+
+`qwen4_server_check.py MODEL --ple TABLE --reserve` tests both with a state that may not grow past 512 positions (M4 Max 48
+GiB, ISTA IQ3_S, 2026-12-26):
+
+| Request | Server before C3 | Now, with `--mtp` |
+|---|---|---|
+| a short one | 200 | 200 |
+| 5611 tokens | 500 | 400, the text above |
+| the next turn of the first | 200, 0 tokens cached | 200, 63 cached |
+| a long answer, `max_tokens` 6000 | 500 | 200, `length` after 512 tokens in all |
+| the next turn of that one | 200, 0 cached | 200, 39 cached (the mark) |
+
+In its first form (one server, the five requests of the table) the check ended with `QWEN4 RESERVE CHECK: YES` with
+`--mtp`, with `--mtp --mtp-depth 2` and without drafts (513 tokens in all in the last two); with the budget below as
+it is now it was run again in all three, and with `--mtp` on K and V in half (`RL_QWEN4_KV_F16=1`, which also checks
+the 400's advice): `YES` in all four (2026-12-27).
+
+Since 2026-12-27 the same command starts two servers. The first stores the long prompt with `--state-dir`. The second,
+limited to 512 positions, refuses that prompt on `/v1/chat/completions` and on `/v1/messages`, streamed or not, and
+the checkpoint file is unchanged afterwards (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-27: every line passes). This form was
+run with `--mtp` and one draft only. A refusal by the real memory budget is not in the check: it would need the Mac's
+memory filled.
+
+## The budget
+
+An allocation succeeds and the GPU fails later, so a grow asks for memory against a budget first:
+`MIN(recommendedMaxWorkingSetSize, 0.70 * physicalMemory)`, 33.6 GiB on this Mac, where Metal alone says 37.4. A grow is refused when
+the sum of these is above it:
+
+- the device's `currentAllocatedSize`, which still holds the old buffers;
+- the bytes the state gets longer by, over all its buffers;
+- twice the longest buffer that is replaced, for the moment old and new exist together: the one being copied, and the one before
+  it, which is given back late (the probe above). That is 0.44 GiB for the last grow to 131072 positions in float32, where 0.19 to
+  0.33 GiB were measured ("Memory"), and it follows the size of the state.
+
+The allocation at open has no budget. `RL_QWEN4_GROW_BUDGET_MIB=N` replaces it (a fraction is allowed). The refusal is tested without a
+model (`grow_fail_check`): with a budget of 1 MiB, and with one that is just enough for the next step, where a byte less refuses that
+step and the longer grow is refused too. Position and capacity stay, the session goes on, the next grow completes.
+`allocated_bytes` of `rl_qwen4_metal_stats` is the number the sum starts from.
+
+**The first rule counted the new buffers whole,** old and new state together, as the plan had fixed it for a late release. It refused
+conversations that grow by steps with memory to spare, and was replaced after the review of C3. Walks on the real model (two chunks of
+2048 tokens, then a reserve every 16384 positions, `--cache-mib 18432`; a small C program outside the repository, M4 Max 48 GiB, ISTA
+IQ3_S; the first rule on 2026-12-26, the one above in the night to 2026-12-27):
+
+| Context | K/V | First rule: goes up to | Now: goes up to | Allocated at the end |
+|---|---|---:|---:|---:|
+| 131072 (the default) | f32 | 131072 | 131072 | 27.3 GiB |
+| 196608 | f32 | 131072 | **196608** | 30.5 GiB |
+| 262144 | f16 | 229376 | **262144** | 28.2 GiB |
+| 262144 | f32 | not walked | 229376, then refused | 32.1 GiB |
+
+In a walk `currentAllocatedSize` rises only by the difference at each grow, so the replaced buffers have left Metal's own count when the
+next grow asks. The swap did not grow in any of them.
+
+The same with `redlite-qwen4-server` and the launcher's drafts (`--mtp --mtp-depth 2 --mtp-pmin1 0.7`), one conversation extended turn by
+turn until the context itself refuses the next turn (a script of the review, one run each, the same night):
+
+| Context | K/V | Grows | Allocated after the last | Peak footprint (samples) | First rule |
+|---|---|---:|---:|---:|---|
+| 131072 | f32 | 7 | 27.7 GiB | 26.27 GiB | filled too |
+| 196608 | f32 | 9 | 30.9 GiB | 29.58 GiB | not run |
+| 262144 | f16 | 8 | 28.7 GiB | 27.36 GiB | 400 past 229,376 positions |
+
+At the default context with one large prompt (tag `full`, 128,421 tokens, `--mtp`, one run, under the first rule, which was the stricter
+one): not refused, one grow, `25.9 of 33.6 GiB of GPU memory allocated`, a lifetime maximum of 26.210 GiB (26.395 to
+26.469 with the seven grows of C2), the three passphrases found.
+
+**What it does not see.** The scratch of a prompt chunk is allocated by the first long prompt, after the room was made. At 131072 that
+is the difference between 25.9 GiB in the line above and 27.3 in the walk. So a prompt that fills a float32 context of 262144 as the very
+first request of a server is let through: 32.3 GiB in a walk that made the room at once and ran nothing, and about 34 once the scratch is
+there (computed, not run). The first rule let it through as well. The launcher warns about that context before it starts.
+
+## 196608 positions
+
+For the owner's question on a larger default. One run, the command of "How memory is measured" with `--context 196608 --tokens
+174000 --env RL_QWEN4_GROW_LOG=1`: float32 K/V, `--mtp`, 193,864 tokens, M4 Max 48 GiB, ISTA IQ3_S, 2026-12-26 at 18:46,
+`redlite-gpu-clamp 10` `verdict: full` before and after. Next to it the default's full run of the same evening and dev87's run with K
+and V in half ([REDLITE_DEV87_KV16.md](REDLITE_DEV87_KV16.md)):
+
+| | 131072, f32 | **196608, f32** | 262144, f16 (dev87) |
+|---|---:|---:|---:|
+| Prompt tokens | 128,421 | 193,864 | 254,484 |
+| Passphrases found | 3 of 3 | 3 of 3 | 3 of 3 |
+| Lifetime maximum of the footprint | 26.210 GiB | **29.517 GiB** | 27.39 GiB (peak of the samples) |
+| Peak system wired | 30.46 GiB | 33.77 GiB | 31.65 GiB |
+| Swap growth | none | none | not in that table |
+| Time to read the prompt | 143.5 s (895 tok/s) | 304.7 s (636 tok/s) | about 391 s (651 tok/s) |
+| Decode of the second turn, 300 tokens | 80.6 tok/s | 79.2 tok/s | 63.7 tok/s |
+
+The 196608 run was not refused: one grow from 16384 positions, 29.1 of 33.6 GiB allocated. The runner's guard is at 31
+GiB. A conversation that filled the same context by steps, with two drafts, had 30.9 GiB allocated after its last grow
+(the prompt scratch included, which the 29.1 above is not) and a peak footprint of 29.58 in samples, about the same as
+this run ("The budget"). One run recommends nothing.
 
 ## Speed
 
+**2026-12-26, the pairs that count.** After a restart of the Mac the integrator repeated the pairs with the GPU checked
+before and after each series (`redlite-gpu-clamp 10`): the baseline command of "How memory is measured", context 131072,
+21,579 tokens, `--mtp`, ISTA IQ3_S, M4 Max 48 GiB, the server of the main checkout (`main` at 19916b5). Each series is a discarded run
+and three alternated pairs, `RL_QWEN4_GROW=0` against 16384. The texts are the same in all twelve runs.
+
+| Median of three (lowest to highest) | Whole context | Step 16384 | |
+|---|---:|---:|---:|
+| First series, 10:19 to 10:22: prefill | 939.3 tok/s (878.0 to 983.2) | 981.7 tok/s (900.7 to 996.3) | +4.5 % |
+| First series: decode of the second turn, 300 tokens | 85.9 tok/s (85.2 to 86.8) | 85.6 tok/s (84.7 to 87.3) | -0.3 % |
+| Second series, 10:40 to 10:43: prefill | 979.6 tok/s (895.1 to 1001.2) | 1007.7 tok/s (962.1 to 1011.0) | +2.9 % |
+| Second series: decode of the second turn | 84.1 tok/s (83.4 to 85.5) | 83.4 tok/s (83.2 to 85.4) | -0.8 % |
+
+| GPU check | First series | Second series |
+|---|---|---|
+| Before | `verdict: full`, 11.68 ms per buffer | `verdict: full`, 11.65 ms per buffer |
+| After | `verdict: full`, 11.66 ms per buffer | `verdict: full`, 11.71 ms per buffer |
+
+**The speed rule holds in both series:** no median of the growing state is more than 2 % below the one of the whole
+context. The first series started sixteen minutes after the boot and ran while the prefill was still rising from run to
+run; in the second it rose too. In each pair the growing run came second, so the higher prefill medians of the growing
+state are not a gain. The maximum was 26.013 to 26.016 GiB with the whole context and 21.245 to 21.246 with the step.
+
+**2026-12-25, taken on the held-back GPU** (see the end of this section), kept as a record.
 The second series, at 17:01: a discarded run, then three pairs, alternated. Same prompt, same texts.
 
 | Median of three (lowest to highest) | Whole context | Step 16384 | |
@@ -292,9 +510,8 @@ The second series, at 17:01: a discarded run, then three pairs, alternated. Same
 | Decode of the second turn, 300 tokens | 48.2 tok/s (47.6 to 48.8) | 48.7 tok/s (48.5 to 48.8) | +1.0 % |
 
 No difference was seen between the whole context and the growing state, on a slowed machine. **The speed rule (no more
-than 2 % below) is not settled:** a plain decode gave 76.4 tok/s right before the series and 20.8 right after it, and the
-runs are steady but well below run `c1b` of the same morning (768 and 73.5 tok/s). The three pairs must be repeated on a
-machine at its normal speed before the step is turned on by default.
+than 2 % below) was not settled by this series:** a plain decode gave 76.4 tok/s right before the series and 20.8 right
+after it, and the runs are steady but well below run `c1b` of the same morning (768 and 73.5 tok/s). The pairs of 2026-12-26 above settle it.
 
 What was seen after the runs ended (M4 Max 48 GiB, 2026-12-25): from a full wake at 12:27 the GPU of this Mac stayed in
 its lowest performance states during decode (P1 to P4 of 15, 3.4 to 7.6 W where normal decode draws about 38 to 40 W; a
@@ -302,5 +519,10 @@ token's command buffer took 44.7 ms of GPU time instead of about 12), with the d
 low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause was
 found the night after: macOS's thermal manager held the GPU back while both fans stood at 0 rpm, and its first sign
 in the system log is at 12:23:15, four minutes before that wake (`docs/WHAT_DID_NOT_WORK.md`, "Speed measured on a
-GPU that macOS's thermal manager held back"; `scripts/dev/gpu_clamp.sh` tells it in ten seconds). So every time on this page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the
-footprints (GiB) and the bit-identity results are not affected.
+GPU that macOS's thermal manager held back"; `scripts/dev/gpu_clamp.sh` tells it in ten seconds). So every time on
+this page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the footprints (GiB) and the
+bit-identity results are not affected.
+
+## Entries for shared files
+
+The entries of C2b and C3 for the shared files were applied on 2026-12-27.

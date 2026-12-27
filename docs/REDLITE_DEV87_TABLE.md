@@ -143,11 +143,12 @@ measured effect of the table. The three unsolved tasks are one that hit its 1200
 passing, one at 76 of 79 and one at 4 of 29: one sampled run, no evidence for or against half K/V in agent work.
 Even with the smaller state the table ended at 84.6 %: the tasks' own compilers and test runs use memory too.
 
-**What follows.** Keeping the table resident through a long session would need a state that takes less memory or
-grows with use (K/V is allocated for the whole context at the start, and the whole of it enters the footprint at the
-first prompt, [the context record](REDLITE_DEV87_CONTEXT.md)). Nothing measured here says an agent session would get
-faster for it, so that change is not made. It stays a memory candidate: a float32 state that grows with the used
-context would leave room on a 48 GiB Mac for other programs at short contexts.
+**What follows.** Keeping the table resident through a long session would need a state that takes less memory or grows
+with use (K/V is allocated for the whole context at the start, and the whole of it enters the footprint at the first
+prompt, [the context record](REDLITE_DEV87_CONTEXT.md); since dev88 it grows with use by default,
+[REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md)). Nothing measured here says an agent session would get faster for
+it, so that change is not made. It stays a memory candidate: a float32 state that grows with the used context would
+leave room on a 48 GiB Mac for other programs at short contexts.
 
 ## Checks
 

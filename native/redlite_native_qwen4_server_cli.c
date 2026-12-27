@@ -180,17 +180,9 @@ static uint32_t q4_state_restore(q4srv *c, const uint32_t *ids, uint32_t count) 
 static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
     const rl_statekey k = q4_key(c);
     char path[4096], tmp[4200], err[256] = "";
-    rl_statecache_path(&c->states, &k, ids, n, path, sizeof(path));
-    if (access(path, F_OK) == 0) return;   /* already stored */
-    /* the trim after a commit deletes files until the directory fits: a file larger than the limit would go at once, after
-     * every other one (header and ids rounded up to 4 KiB and 4 bytes an id) */
-    const uint64_t bytes = q4_state_bytes(c, n) + (uint64_t)n * sizeof(uint32_t) + 4096u;
-    if (c->states.max_bytes && bytes > c->states.max_bytes) {
-        fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %.0f MiB, --state-max-mib is %llu\n", n, (double)bytes / 1048576.0,
-                (unsigned long long)(c->states.max_bytes >> 20));
-        return;
-    }
-    FILE *f = rl_statecache_create(&c->states, &k, ids, n, tmp, sizeof(tmp), path, sizeof(path));
+    if (rl_statecache_has(&c->states, &k, ids, n, 0u)) return;   /* already stored; dev88: a file of another build or setting is replaced */
+    FILE *f = rl_statecache_create(&c->states, &k, ids, n, 0u, tmp, sizeof(tmp), path, sizeof(path));
+    if (!f && errno == EFBIG) return;   /* above --state-max-mib: the store said so */
     if (!f) { fprintf(stderr, "[redlite-qwen4-server] state file create failed (does --state-dir exist?)\n"); return; }
     const double t0 = now_ms();
     const int ok = rl_qwen4_metal_state_save(c->m, c->mtp, f, err, sizeof(err)) &&
@@ -320,6 +312,23 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     /* the answer stops at the context's end (finish_reason "length") */
     const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;
 
+    /* dev88: room for the prompt and the start of the answer before anything changes, so a request that finds no memory
+     * leaves the live state, the mark and the stored checkpoints as they are */
+    const uint32_t ahead = max_tokens < 4096u ? max_tokens : 4096u;
+    int room = rl_qwen4_metal_reserve(c->m, (uint32_t)needed + ahead, error, cap);
+    if (!room && strstr(error, "allocation failed")) room = rl_qwen4_metal_reserve(c->m, (uint32_t)needed + 1u, error, cap);
+    if (!room) {
+        free(ids);
+        if (!strstr(error, "allocation failed")) { c->history_len = 0; c->mark_len = 0; return 0; }   /* a GPU error, not a shortage */
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(c->m, &st);
+        *status = RL_SERVER_CONTEXT_EXCEEDED;
+        snprintf(error, cap, "prompt is too long: %d tokens > %u maximum; this Mac has no memory for a longer state (start the "
+                 "server with %sa smaller --cache-mib)", needed, st.state_positions - 1u, st.kv_f16 ? "" : "--kv f16 or ");
+        return 0;
+    }
+    error[0] = '\0';
+
     rl_sampler_params sp;
     rl_sampler_params_default(&sp);
     sp.temperature = req->temperature;
@@ -388,6 +397,15 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     uint32_t u = 0;   /* the pending token: emitted, not in the state yet */
     if (ok && !fin) { u = rl_sampler_sample(&sampler, c->logits); EMIT(u); }
     while (ok && !fin) {
+        /* dev88: room for this pass: the pending token and its drafts. No memory for it: the answer ends here as at the
+         * context's end (finish_reason "length"); the state holds the history, so the next request goes on from it */
+        if (!rl_qwen4_metal_reserve(c->m, rl_qwen4_metal_position(c->m) + (c->mtp ? (uint32_t)c->depth + 1u : 1u), error, cap)) {
+            if (!strstr(error, "allocation failed")) { ok = 0; break; }
+            fprintf(stderr, "[redlite-qwen4-server] answer ended at %u positions: %s\n", rl_qwen4_metal_position(c->m), error);
+            error[0] = '\0';
+            result->finish_length = 1;
+            break;
+        }
         if (!c->mtp) {
             if (!(ok = step(c, u, error, cap))) break;
             c->history[c->history_len++] = u;
@@ -627,6 +645,9 @@ int main(int argc, char **argv) {
     { static const char *const nm[4] = { "<|im_start|>", "<|im_end|>", "<think>", "</think>" };
       for (int i = 0; i < 4; ++i) c.special[i] = (uint32_t)rl_tokenizer_lookup(tk, nm[i]); }
     int rc = 1;
+    /* dev88: without --ple the table is part 2 of the build: named here, so the reload after an idle unload and the checkpoints' tag see it */
+    static char part2[4096];
+    ple = rl_qwen4_table_path(&g, model, ple, part2, sizeof(part2));
     c.model = model; c.ple = ple; c.context = context; c.threads = threads; c.cache_mib = cache_mib; c.batch = batch;
     if (stat(model, &c.files[0]) != 0) { fprintf(stderr, "cannot read %s: %s\n", model, strerror(errno)); goto done; }
     if (ple && stat(ple, &c.files[1]) != 0) { fprintf(stderr, "cannot read %s: %s\n", ple, strerror(errno)); goto done; }
@@ -647,6 +668,7 @@ int main(int argc, char **argv) {
         struct stat sb2;
         c.states.dir = state_dir;
         c.states.max_bytes = (uint64_t)state_max_mib << 20;
+        rl_statecache_trim(&c.states);
         c.user_id = rl_tokenizer_lookup(tk, "user");
         /* a state file holds this model's weights' result: the file sizes (and the n-gram table's) and the shape name its model */
         uint64_t t = 1469598103934665603ull;
