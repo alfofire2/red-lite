@@ -507,31 +507,34 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--json") == 0) { json = 1; continue; }
         if (strcmp(argv[i], "--mtp-measure") == 0) { mtp_measure_mode = 1; continue; }
         if (strcmp(argv[i], "--lookup") == 0) { g_lookup = 1; continue; }
-        if (i + 1 >= argc) { usage(stderr); return 2; }
-        if (strcmp(argv[i], "--prompt") == 0) prompt = argv[++i];
-        else if (strcmp(argv[i], "--system") == 0) system_prompt = argv[++i];
-        else if (strcmp(argv[i], "--tokens-out") == 0) tokens_out = argv[++i];
-        else if (strcmp(argv[i], "--state-dir") == 0) state_dir = argv[++i];
-        else if (strcmp(argv[i], "--mtp") == 0) cfg.mtp_path = argv[++i];
-        else if (strcmp(argv[i], "--steer") == 0) g_steer_path = argv[++i];
-        else if (strcmp(argv[i], "--mtp-max-context") == 0) { if (!parse_u32(argv[++i], &g_mtp_max_context)) return 2; }
-        else if (strcmp(argv[i], "--history") == 0) { if (!load_history(argv[++i], error_h, sizeof(error_h))) { fprintf(stderr, "%s\n", error_h); return 2; } }
-        else if (strcmp(argv[i], "--steer-strength") == 0) { if (!parse_f32(argv[++i], &g_steer_base)) return 2; }
-        else if (strcmp(argv[i], "--steer-tokens") == 0) { if (!parse_u32(argv[++i], &g_steer_tokens)) return 2; }
-        else if (strcmp(argv[i], "--steer-layers") == 0) {
-            if (sscanf(argv[++i], "%u-%u", &steer_first, &steer_last) != 2) { fprintf(stderr, "--steer-layers wants A-B\n"); return 2; }
+        const char *o = argv[i], *v = i + 1 < argc ? argv[++i] : NULL;
+        int good = v != NULL;
+        if (!good) v = "(missing)";
+        if (strcmp(o, "--prompt") == 0) prompt = v;
+        else if (strcmp(o, "--system") == 0) system_prompt = v;
+        else if (strcmp(o, "--tokens-out") == 0) tokens_out = v;
+        else if (strcmp(o, "--state-dir") == 0) state_dir = v;
+        else if (strcmp(o, "--mtp") == 0) cfg.mtp_path = v;
+        else if (strcmp(o, "--steer") == 0) g_steer_path = v;
+        else if (strcmp(o, "--mtp-max-context") == 0) { if (!parse_u32(v, &g_mtp_max_context)) good = 0; }
+        else if (strcmp(o, "--history") == 0) { if (good && !load_history(v, error_h, sizeof(error_h))) { fprintf(stderr, "%s\n", error_h); return 2; } }
+        else if (strcmp(o, "--steer-strength") == 0) { if (!parse_f32(v, &g_steer_base)) good = 0; }
+        else if (strcmp(o, "--steer-tokens") == 0) { if (!parse_u32(v, &g_steer_tokens)) good = 0; }
+        else if (strcmp(o, "--steer-layers") == 0) {
+            if (sscanf(v, "%u-%u", &steer_first, &steer_last) != 2) { fprintf(stderr, "--steer-layers wants A-B\n"); return 2; }
         }
-        else if (strcmp(argv[i], "--state-max-mib") == 0) { if (!parse_u32(argv[++i], &state_max_mib)) return 2; }
-        else if (strcmp(argv[i], "--max-tokens") == 0) { if (!parse_u32(argv[++i], &max_tokens)) return 2; }
-        else if (strcmp(argv[i], "--temperature") == 0) { if (!parse_f32(argv[++i], &sp.temperature)) return 2; }
-        else if (strcmp(argv[i], "--top-k") == 0) { if (!parse_u32(argv[++i], &sp.top_k)) return 2; }
-        else if (strcmp(argv[i], "--top-p") == 0) { if (!parse_f32(argv[++i], &sp.top_p)) return 2; }
-        else if (strcmp(argv[i], "--min-p") == 0) { if (!parse_f32(argv[++i], &sp.min_p) || sp.min_p < 0.0f || sp.min_p > 1.0f) return 2; }
-        else if (strcmp(argv[i], "--seed") == 0) { char *end = NULL; sp.seed = strtoull(argv[++i], &end, 10); if (!end || *end) return 2; }
-        else if (strcmp(argv[i], "--context") == 0) { if (!parse_u32(argv[++i], &cfg.context)) return 2; }
-        else if (strcmp(argv[i], "--cache-mib") == 0) { if (!rl_engine_parse_cache_mib(argv[++i], &cfg.cache_mib)) return 2; }
-        else if (strcmp(argv[i], "--batch") == 0) { if (!parse_u32(argv[++i], &cfg.prefill_batch)) return 2; }
-        else { fprintf(stderr, "unknown option %s\n", argv[i]); usage(stderr); return 2; }
+        else if (strcmp(o, "--state-max-mib") == 0) { if (!parse_u32(v, &state_max_mib)) good = 0; }
+        else if (strcmp(o, "--max-tokens") == 0) { if (!parse_u32(v, &max_tokens)) good = 0; }
+        else if (strcmp(o, "--temperature") == 0) { if (!parse_f32(v, &sp.temperature)) good = 0; }
+        else if (strcmp(o, "--top-k") == 0) { if (!parse_u32(v, &sp.top_k)) good = 0; }
+        else if (strcmp(o, "--top-p") == 0) { if (!parse_f32(v, &sp.top_p)) good = 0; }
+        else if (strcmp(o, "--min-p") == 0) { if (!parse_f32(v, &sp.min_p) || sp.min_p < 0.0f || sp.min_p > 1.0f) good = 0; }
+        else if (strcmp(o, "--seed") == 0) { char *end = NULL; sp.seed = strtoull(v, &end, 10); if (!end || *end) good = 0; }
+        else if (strcmp(o, "--context") == 0) { if (!parse_u32(v, &cfg.context)) good = 0; }
+        else if (strcmp(o, "--cache-mib") == 0) { if (!rl_engine_parse_cache_mib(v, &cfg.cache_mib)) good = 0; }
+        else if (strcmp(o, "--batch") == 0) { if (!parse_u32(v, &cfg.prefill_batch)) good = 0; }
+        else { fprintf(stderr, "unknown option %s\n", o); usage(stderr); return 2; }
+        if (!good) { fprintf(stderr, "invalid value for %s: %s\n", o, v); return 2; }
     }
     if (!prompt && !interactive) { fprintf(stderr, "--prompt is required (or use --interactive)\n"); return 2; }
     if (interactive && raw) { fprintf(stderr, "--raw cannot be combined with --interactive\n"); return 2; }

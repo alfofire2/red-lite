@@ -75,5 +75,40 @@ class EmptyHostTests(unittest.TestCase):
             socket.create_connection(("127.0.0.1", port), timeout=2).close()
 
 
+def built(name: str) -> str:
+    """A binary of .deps/redmetal, else the test is skipped."""
+    path = BUILT / name
+    if not path.is_file():
+        raise unittest.SkipTest(f"{name} is not built")
+    return str(path)
+
+
+def refused(name: str, *args: str) -> tuple[int, str]:
+    """A native tool on a model that does not exist: exit code and stderr."""
+    run = subprocess.run([built(name), "/nonexistent.gguf", *args], capture_output=True, text=True, timeout=60)
+    return run.returncode, run.stderr
+
+
+class RefusedValueTests(unittest.TestCase):
+    """redlite-server and redlite-generate name the option and the value they refuse."""
+
+    def test_the_option_and_the_value_are_named(self):
+        shared = [("--context", "-5"), ("--cache-mib", "0"), ("--batch", "-1"), ("--min-p", "nan"), ("--state-max-mib", "x")]
+        for name, options in (("redlite-server", [("--port", "70000"), ("--parallel", "3"), ("--steer-layers", "4"), *shared]),
+                              ("redlite-generate", [("--seed", "1x"), *shared])):
+            for option, value in options:
+                with self.subTest(name=name, option=option):
+                    self.assertEqual(refused(name, option, value), (2, f"invalid value for {option}: {value}\n"))
+
+    def test_a_missing_value_names_the_option(self):
+        for name in ("redlite-server", "redlite-generate"):
+            for option in ("--context", "--state-dir", "--steer"):
+                with self.subTest(name=name, option=option):
+                    self.assertEqual(refused(name, option), (2, f"invalid value for {option}: (missing)\n"))
+            code, err = refused(name, "--no-such-option")
+            self.assertEqual(code, 2)
+            self.assertTrue(err.startswith("unknown option --no-such-option\n"), err)
+
+
 if __name__ == "__main__":
     unittest.main()
