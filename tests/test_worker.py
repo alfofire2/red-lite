@@ -352,6 +352,15 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("time limit", worker.format_report({**base, "ok": False, "exit": 124, "stopped": "timeout"}))
         self.assertIn("--session s1", worker.format_report({**base, "session": "s1"}))
         self.assertTrue(worker.format_report({"ok": False, "error": "no server"}).startswith("DELEGATE FAILED: no server"))
+        stopped = {**base, "ok": False, "exit": 124, "stopped": "timeout"}
+        self.assertIn(" M a.py\nThe worker's write and edit tools changed no file (changes made by shell commands are "
+                      "not seen).\n", worker.format_report({**stopped, "last_write": None}))
+        wrote = {"path": "port.c", "at_s": 181.2, "run_s": 1200.3}
+        self.assertIn(" M a.py\nThe last write or edit was port.c, 181 s into a run of 1200 s: none in the last 1019 s "
+                      "(changes made by shell commands are not seen).\n",
+                      worker.format_report({**stopped, "last_write": wrote}))
+        for other in (stopped, {**base, "last_write": wrote}, {**stopped, "stopped": "loop", "last_write": wrote}):
+            self.assertNotIn("write", worker.format_report(other))
 
     def test_the_help_lists_the_exit_codes_of_an_interruption(self):
         from redlite.cli import DELEGATE_EPILOG
@@ -1167,6 +1176,19 @@ while True:
         self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
         self.assertEqual(self.left, [])
 
+    def test_a_run_stopped_by_the_limit_names_the_last_write(self):
+        r = self.run_fake("""
+say(type="tool_execution_start", toolCallId="1", toolName="write", args={"path": "port.c", "content": "x"})
+say(type="tool_execution_end", toolCallId="1", toolName="write", isError=False)
+say(type="tool_execution_start", toolCallId="2", toolName="edit", args={"path": "b.c"})
+say(type="tool_execution_end", toolCallId="2", toolName="edit", isError=True)
+time.sleep(60)""", timeout=3)
+        self.assertEqual((r["exit"], r["stopped"]), (124, "timeout"))
+        self.assertEqual(r["last_write"]["path"], "port.c")
+        self.assertLess(r["last_write"]["at_s"], 2)
+        self.assertGreaterEqual(r["last_write"]["run_s"], 3)
+        self.assertIn("The last write or edit was port.c, ", worker.format_report(r))
+
     def test_a_pi_that_ignores_sigterm_is_killed_after_a_hung_tool_call(self):
         with mock.patch.object(worker, "TOOL_GRACE", 1.0):
             r = self.run_fake("say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'x'})"
@@ -1210,7 +1232,7 @@ say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)"""
     def test_an_explicit_tool_limit_is_used_as_given(self):
         got = []
 
-        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0):
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
             got.append((tool_timeout, own_limit))
             return "", 0, "", 0
 

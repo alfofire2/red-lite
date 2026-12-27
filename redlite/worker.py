@@ -473,14 +473,15 @@ def kill_descendants(pid: int) -> int:
 
 def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard: bool = True,
            progress=None, tool_timeout: float = 600, grace: float | None = None,
-           own_limit: float = 0) -> tuple[str, int, str, int]:
+           own_limit: float = 0, writes: list | None = None) -> tuple[str, int, str, int]:
     """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason, tool timeouts): reason
     is "" or "timeout" or "loop" (the reasoning ended in LOOP_REPEATS copies of one passage: the run is stopped, pi's work so
     far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
     processes below pi killed, so that the call returns an error the model can react to. A call that asks for a longer
     `timeout` in its arguments gets it, up to `own_limit` seconds (0: what it asks is not looked at). When a killed
     call still does not end within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
-    pi cannot obey the first while a file it reads never opens (a FIFO)."""
+    pi cannot obey the first while a file it reads never opens (a FIFO).
+    `writes` receives (seconds since this pi started, path) for every `write` or `edit` call that ended without error."""
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
     said = tempfile.TemporaryFile()   # pi's stderr: a pipe nobody reads until the end blocks pi once it is full
@@ -532,6 +533,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     def read() -> None:
         thinking = ""
         updates: dict[str, int] = {}   # toolCallId -> where its newest update is in `lines`
+        editing: dict[str, str] = {}   # toolCallId of a `write` or `edit` still running -> its path
         try:
             for line in proc.stdout:
                 lines.append(line)
@@ -548,9 +550,14 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
                     limit = max(tool_timeout, min(asked, own_limit)) if type(asked) in (int, float) else tool_timeout
                     with lock:
                         running[str(e.get("toolCallId"))] = [time.monotonic(), None, limit]
+                    if e.get("toolName") in ("write", "edit"):
+                        editing[str(e.get("toolCallId"))] = str(args.get("path", "?")) if isinstance(args, dict) else "?"
                 elif kind == "tool_execution_end":
                     with lock:
                         running.pop(str(e.get("toolCallId")), None)
+                    path = editing.pop(str(e.get("toolCallId")), None)
+                    if writes is not None and path is not None and not e.get("isError"):
+                        writes.append((time.monotonic() - t0, path))
                 elif kind == "tool_execution_update":   # up to ten a second, each with the last 50 KB of output
                     call = str(e.get("toolCallId"))
                     if call in updates:
@@ -690,13 +697,18 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         sess = (str(sdir), session)
     t0 = time.monotonic()
     prompt, retried, logs, total, tool_timeouts, max_repeat = task, [], [], dict.fromkeys(COUNTERS, 0), 0, 0
+    last_write = None   # (seconds since t0, path) of the newest `write` or `edit`, over all attempts
     while True:
         left = max(1.0, timeout - (time.monotonic() - t0))
         with tempfile.TemporaryDirectory() as agent_dir:
             write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
             cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
             limit, own = (min(TOOL_TIMEOUT, left / 4), left / 2) if tool_timeout is None else (tool_timeout, 0)
-            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own)
+            writes, since = [], time.monotonic() - t0
+            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own,
+                                              writes=writes)
+        if writes:
+            last_write = (since + writes[-1][0], writes[-1][1])
         logs.append(save_log(text, log_dir))
         report = read_pi_events(text)
         tool_timeouts += killed
@@ -719,9 +731,11 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     report.pop("answer")
     report.pop("cut")
     report.update(total)
+    wall_s = round(time.monotonic() - t0, 1)
     report.update({
         "max_repeat": max_repeat, "retried": retried, "logs": logs,
-        "ok": rc == 0, "exit": rc, "wall_s": round(time.monotonic() - t0, 1),
+        "last_write": last_write and {"path": last_write[1], "at_s": round(last_write[0], 1), "run_s": wall_s},
+        "ok": rc == 0, "exit": rc, "wall_s": wall_s,
         "stopped": reason if rc in STOP_CODES.values() else "",
         "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
         "changed": changed_files(cwd, before_git, before, head), "cwd": str(cwd), "session": session or "",
@@ -780,7 +794,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         for k in ("retried", "logs"):
             report[k] = report.get(k, []) + fix.get(k, [])
-        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands") if k in fix})
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "last_write")
+                       if k in fix})
         report["commits"] = head_range(cwd, head) or ""   # the task's commits too, not only the fix's
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
@@ -827,6 +842,15 @@ def format_report(r: dict) -> str:
     lines += listed(r["changed"]) or ["(none)"]
     if r.get("commits"):
         lines.append(f"HEAD moved during the run: {r['commits']}")
+    if r.get("stopped") == "timeout" and "last_write" in r:
+        unseen = "(changes made by shell commands are not seen)."
+        if w := r["last_write"]:
+            at, run = round(w["at_s"]), round(w["run_s"])
+            path = w["path"].replace("\n", " ")
+            lines.append(f"The last write or edit was {path}, {at} s into a run of {run} s: none in the last {run - at} s "
+                         f"{unseen}")
+        else:
+            lines.append(f"The worker's write and edit tools changed no file {unseen}")
     if "commands" in r:
         lines += ["", "## Last commands"]
         lines += [f"- {c['status']}: {c['command']}" for c in r["commands"]] or ["(the worker ran no command)"]
