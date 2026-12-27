@@ -230,8 +230,9 @@ commands the pages give: 24 and 19 findings, every one confirmed by a second rea
 test findings and all nineteen of the third are fixed here: each defect in the code with a test that failed first,
 each gap in the tests with a test that fails on a defect planted for it; two of the nineteen were lines of
 `CLAUDE.md`. Four about the files in `--state-dir` stay open for the pull request that changes the same code. Tested
-without a model; the branches of the tests and of the servers' options each also ran `scripts/dev/local_ci.sh` and
-both real-model server checks on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27).
+without a model; the merged branch (`982c19b`) then ran `scripts/dev/local_ci.sh` and both real-model server checks on
+the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27), and two xhard tasks through `redlite delegate` and the native server:
+both runs ended normally, one solution passed its hidden check (16/16), the other did not (20/30).
 
 - **The launcher imports nothing from the folder it is started in.** Started with `python3 -m redlite.cli`, a
   project's own `random.py` or `calendar.py` ran inside `redlite` and could stop it; release 0.11.0 does. The
@@ -253,8 +254,9 @@ both real-model server checks on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27).
   and is now exit code 1. `redlite serve --native` looks at the port before it starts the server.
 - **`--batch` has a stated limit for Qwen3-Next.** Above 3276 tokens (32768 / top-k) a prompt chunk of that length
   failed with `invalid batched top-k pair layout` whenever the expert cache had 1024 slots or more, which the 4096 MiB
-  default has (read in the code, not run); release 0.11.0 has the same code. `redlite-server` and `redlite-generate`
-  now refuse the value at the start (Metal backend).
+  default has (seen on the M4 Max with the binary of 2026-12-26 on a 5596-token prompt, with every expert resident and
+  with the 4096 MiB cache); release 0.11.0 has the same code. `redlite-server` and `redlite-generate` now refuse the
+  value at the start (Metal backend).
 - **A refused option value is named.** `redlite-server` and `redlite-generate` print `invalid value for --port: 70000`
   where they ended with exit code 2 and no output. The banner of `redlite serve --qwen4 --native` no longer says "two
   drafts" when `--engine-args` sets the MTP options.

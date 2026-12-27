@@ -203,7 +203,7 @@ corrections of its text). The last column says whether release 0.11.0 has the de
 | S1 | The launcher's probes of its own server used the proxy of the environment or of macOS: `service install` would wait its 600 s for a server that is up (seen with a fake `launchctl` and the wait cut to 5 s), `service status` and `delegate` saw no server | One opener without proxies for every probe of a local server | `delegate`'s probe: yes |
 | S2 | `service install` printed no note about a folder macOS protects when a link leads there | The path is compared as given and resolved; the plist keeps the link | no |
 | O0, important | An empty `--host` (`--host "$HOST"` with `HOST` unset) is every interface, and `redlite serve --qwen4 --native` started it without a key | The launcher treats it as 0.0.0.0: refused without a key, or a warning. Both native servers refuse an empty host | the start without a key: no |
-| O1, important | Qwen3-Next: a `--batch` above 3276 was accepted, then a prompt chunk above 3276 tokens failed with `invalid batched top-k pair layout` whenever the expert cache had 1024 slots or more, which the 4096 MiB default has (read in the code, not run) | Refused at the start with the Metal backend: `--batch N: at most 3276 (32768 / top-k)` | yes |
+| O1, important | Qwen3-Next: a `--batch` above 3276 was accepted, then a prompt chunk above 3276 tokens failed with `invalid batched top-k pair layout` whenever the expert cache had 1024 slots or more, which the 4096 MiB default has (seen on the M4 Max with the binary of 2026-12-26 on a 5596-token prompt, with every expert resident and with the 4096 MiB cache) | Refused at the start with the Metal backend: `--batch N: at most 3276 (32768 / top-k)` | yes |
 | O2 | `redlite-server` and `redlite-generate` ended with exit code 2 and no line for a bad option value | `invalid value for OPTION: VALUE`, exit code 2 | yes |
 | O3 | `redlite-server` loaded the model before it found its port busy, its host wrong or its `--state-dir` unusable | Port and `--state-dir` come before the model; an unusable `--state-dir` is exit code 1 (it was a warning); `serve --native` checks the port first | yes |
 | W0, important | `redlite delegate` split pi's event stream with `splitlines()`: an event that held U+2028, U+2029 or U+0085 was dropped, and a cut answer became `DELEGATE DONE` | The stream is split at line feeds only | yes |
@@ -235,10 +235,17 @@ used more experts than half the cache holds, and it is refused now as well.
   was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the merged fixes
   (`00c6459`) ran `scripts/dev/local_ci.sh` and three checks with a model on the same Mac, all passing: the Qwen4
   server check with MTP depth 2, the idle unload check, and `scripts/dev/server_check.py` on Qwen3-Next IQ2_XXS.
-SEQUENCE_OF_THIS_PULL_REQUEST
+  The fixes of the second and third rounds, merged (`982c19b`), ran on the same Mac on 2026-12-27 from 05:27 to
+  05:48: `scripts/dev/local_ci.sh`, the Qwen4 server check with MTP depth 2 and `scripts/dev/server_check.py` on
+  Qwen3-Next IQ2_XXS, all passing; `redlite-server --batch 4096` refused at once, and the binary from before that
+  fix failing on a 5596-token prompt with `invalid batched top-k pair layout` (every expert resident, and the
+  4096 MiB cache); two xhard tasks through `redlite delegate` and the native server, whose runs both ended
+  normally: one solution passed its hidden check (16/16), the other did not (20/30).
 - **Not run:** a browser against a server without a key (the rule for `Origin` was tested with hand-made requests); a
   restart of the login service under a running request (the service has never been installed on a Mac); the real
   llama-server with a list or a socket path as host; a real release, the real `gh` or `origin`; a Mac with 24 GiB;
   Linux before the hosted CI of this pull request.
+  Of the second and third rounds: the login service on a real Mac (every test used a fake `launchctl`), a proxy
+  set in System Settings, and the `--batch` refusal on Linux, where the Metal backend does not exist.
 - The review read what changed since 0.11.0 and what those changes touch. It is not an audit of the repository, and
   fifteen confirmed findings do not show that there is no sixteenth.
