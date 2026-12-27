@@ -357,6 +357,12 @@ def git_head(cwd: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else EMPTY_TREE if r.returncode == 1 else None
 
 
+def head_range(cwd: Path, head: str | None) -> str | None:
+    """The commits FROM..TO when HEAD is no longer `head` (what `git_head` said before), else None."""
+    now = git_head(cwd) if head else None
+    return f"{head[:7]}..{now[:7]}" if now and now != head else None
+
+
 def snapshot(cwd: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
     """Path -> (mtime_ns, size) of the files under cwd (hidden directories skipped): the change list outside git."""
     out: dict[str, tuple[int, int]] = {}
@@ -688,9 +694,8 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
         "changed": changed_files(cwd, before_git, before, head), "cwd": str(cwd), "session": session or "",
     })
-    now = git_head(cwd) if head else None
-    if now and now != head:
-        report["commits"] = f"{head[:7]}..{now[:7]}"
+    if moved := head_range(cwd, head):
+        report["commits"] = moved
     return report
 
 
@@ -713,6 +718,7 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
     """The offline supervised variant: the model does the task, then a second conversation with no memory of the
     first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most."""
     session = kw.pop("session", None) or f"auto-{int(time.time())}-{os.getpid()}"
+    head = git_head(cwd)
     report = delegate(task, cwd, session=session, **kw)
     report["reviews"] = []
     total = report.get("wall_s", 0.0)
@@ -740,8 +746,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         for k in ("retried", "logs"):
             report[k] = report.get(k, []) + fix.get(k, [])
-        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "commits")
-                       if k in fix})
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands") if k in fix})
+        report["commits"] = head_range(cwd, head) or ""   # the task's commits too, not only the fix's
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
     return report

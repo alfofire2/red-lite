@@ -1137,6 +1137,38 @@ answer("built")""")
                                                        "tool_execution_end", "message_end"])
         self.assertEqual([e["partialResult"].split()[0] for e in events[1:3]], ["other#0", "1#999"])
 
+    # commits a file per turn as the worker; `REVIEW` is what the reviewer does, and the first review finds a defect
+    TURNS = """
+prompt, work = sys.argv[-1], os.getcwd()
+def commit(name):
+    open(name, "w").close()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["add", name], check=True), subprocess.run(git + ["commit", "-qm", name], check=True)
+if prompt.startswith("You are reviewing"):
+    REVIEW
+elif prompt.startswith("A reviewer"):
+    commit("fix.py"), answer("fixed")
+else:
+    commit("task.py"), answer("did it")
+"""
+
+    def head(self):
+        return subprocess.run(["git", "-C", str(self.work), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout[:7]
+
+    def repository(self):
+        git(self.work, "init", "-q")
+        (self.work / "keep.py").write_text("1\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "one")
+        return self.head()
+
+    def test_the_commit_range_covers_the_task_and_its_fixes(self):
+        before = self.repository()
+        r = self.run_fake(self.TURNS.replace("REVIEW", "answer('1. task.py: wrong')"), call=worker.delegate_reviewed)
+        self.assertEqual((r["ok"], r["final"], r["changed"]), (True, "fixed", ["A  fix.py", "A  task.py"]))
+        self.assertIn(f"HEAD moved during the run: {before}..{self.head()}\n", worker.format_report(r))
+
 
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
