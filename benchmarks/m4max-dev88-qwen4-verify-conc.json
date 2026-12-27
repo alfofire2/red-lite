@@ -354,5 +354,355 @@
    ]
   ],
   "mismatches": 0
+ },
+ "verdict": "not kept alone: geometric mean +2.58 % in the first series, +1.58 % in the second (second_series), the rule asks for more than +2.0 %; the default stays RL_QWEN4_VERIFY_CONC=0",
+ "second_series": {
+  "date": "2026-12-27",
+  "what": "the reviewer's repeat of both commands on commit c6a7c25",
+  "profile_ms": {
+   "A": {
+    "env": "RL_QWEN4_VERIFY_CONC=0",
+    "wall": [
+     25.269,
+     24.567,
+     25.183,
+     29.425,
+     24.748
+    ],
+    "wall_median": 25.183,
+    "gpu_busy_median": 24.45
+   },
+   "B": {
+    "env": "RL_QWEN4_VERIFY_CONC=1",
+    "wall": [
+     23.812,
+     23.284,
+     23.68,
+     24.135,
+     23.909
+    ],
+    "wall_median": 23.812,
+    "gpu_busy_median": 22.826
+   }
+  },
+  "gpu_clamp": "verdict: full before the profile series, between it and the bench, and after the bench",
+  "bench": {
+   "requests": [
+    "code",
+    "prose",
+    "code, thinking",
+    "italian",
+    "agent turn, 2 files read, thinking",
+    "rewrite a file with type hints",
+    "json extraction",
+    "logic puzzle, thinking"
+   ],
+   "ab": "RL_QWEN4_VERIFY_CONC",
+   "first": [
+    [
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 97.2,
+      "mtp": "140 passes (96 of three tokens), first draft kept in 132 (94.3 %), second in 93, 34 single steps (34 gated)"
+     },
+     {
+      "prompt": 57,
+      "gen": 400,
+      "tps": 86.2,
+      "mtp": "148 passes (44 of three tokens), first draft kept in 125 (84.5 %), second in 36, 90 single steps (90 gated)"
+     },
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 91.7,
+      "mtp": "147 passes (72 of three tokens), first draft kept in 132 (89.8 %), second in 66, 54 single steps (54 gated)"
+     },
+     {
+      "prompt": 53,
+      "gen": 400,
+      "tps": 75.9,
+      "mtp": "149 passes (21 of three tokens), first draft kept in 113 (75.8 %), second in 17, 120 single steps (120 gated)"
+     },
+     {
+      "prompt": 11951,
+      "gen": 28,
+      "tps": 87.7,
+      "mtp": "10 passes (7 of three tokens), first draft kept in 10 (100.0 %), second in 7, 2 single steps (2 gated)"
+     },
+     {
+      "prompt": 831,
+      "gen": 400,
+      "tps": 107.2,
+      "mtp": "133 passes (131 of three tokens), first draft kept in 133 (100.0 %), second in 130, 4 single steps (4 gated)"
+     },
+     {
+      "prompt": 164,
+      "gen": 167,
+      "tps": 104.3,
+      "mtp": "57 passes (53 of three tokens), first draft kept in 56 (98.2 %), second in 53, 1 single steps (1 gated)"
+     },
+     {
+      "prompt": 84,
+      "gen": 400,
+      "tps": 97.2,
+      "mtp": "140 passes (88 of three tokens), first draft kept in 135 (96.4 %), second in 83, 41 single steps (41 gated)"
+     }
+    ],
+    [
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 97.9,
+      "mtp": "140 passes (96 of three tokens), first draft kept in 132 (94.3 %), second in 93, 34 single steps (34 gated)"
+     },
+     {
+      "prompt": 57,
+      "gen": 400,
+      "tps": 84.6,
+      "mtp": "148 passes (44 of three tokens), first draft kept in 125 (84.5 %), second in 36, 90 single steps (90 gated)"
+     },
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 90.7,
+      "mtp": "147 passes (72 of three tokens), first draft kept in 132 (89.8 %), second in 66, 54 single steps (54 gated)"
+     },
+     {
+      "prompt": 53,
+      "gen": 400,
+      "tps": 74.9,
+      "mtp": "149 passes (21 of three tokens), first draft kept in 113 (75.8 %), second in 17, 120 single steps (120 gated)"
+     },
+     {
+      "prompt": 11951,
+      "gen": 28,
+      "tps": 94.0,
+      "mtp": "10 passes (7 of three tokens), first draft kept in 10 (100.0 %), second in 7, 2 single steps (2 gated)"
+     },
+     {
+      "prompt": 831,
+      "gen": 400,
+      "tps": 107.7,
+      "mtp": "133 passes (131 of three tokens), first draft kept in 133 (100.0 %), second in 130, 4 single steps (4 gated)"
+     },
+     {
+      "prompt": 164,
+      "gen": 167,
+      "tps": 103.4,
+      "mtp": "57 passes (53 of three tokens), first draft kept in 56 (98.2 %), second in 53, 1 single steps (1 gated)"
+     },
+     {
+      "prompt": 84,
+      "gen": 400,
+      "tps": 98.3,
+      "mtp": "140 passes (88 of three tokens), first draft kept in 135 (96.4 %), second in 83, 41 single steps (41 gated)"
+     }
+    ],
+    [
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 97.8,
+      "mtp": "140 passes (96 of three tokens), first draft kept in 132 (94.3 %), second in 93, 34 single steps (34 gated)"
+     },
+     {
+      "prompt": 57,
+      "gen": 400,
+      "tps": 87.0,
+      "mtp": "148 passes (44 of three tokens), first draft kept in 125 (84.5 %), second in 36, 90 single steps (90 gated)"
+     },
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 92.8,
+      "mtp": "147 passes (72 of three tokens), first draft kept in 132 (89.8 %), second in 66, 54 single steps (54 gated)"
+     },
+     {
+      "prompt": 53,
+      "gen": 400,
+      "tps": 76.5,
+      "mtp": "149 passes (21 of three tokens), first draft kept in 113 (75.8 %), second in 17, 120 single steps (120 gated)"
+     },
+     {
+      "prompt": 11951,
+      "gen": 28,
+      "tps": 92.1,
+      "mtp": "10 passes (7 of three tokens), first draft kept in 10 (100.0 %), second in 7, 2 single steps (2 gated)"
+     },
+     {
+      "prompt": 831,
+      "gen": 400,
+      "tps": 108.4,
+      "mtp": "133 passes (131 of three tokens), first draft kept in 133 (100.0 %), second in 130, 4 single steps (4 gated)"
+     },
+     {
+      "prompt": 164,
+      "gen": 167,
+      "tps": 105.8,
+      "mtp": "57 passes (53 of three tokens), first draft kept in 56 (98.2 %), second in 53, 1 single steps (1 gated)"
+     },
+     {
+      "prompt": 84,
+      "gen": 400,
+      "tps": 99.5,
+      "mtp": "140 passes (88 of three tokens), first draft kept in 135 (96.4 %), second in 83, 41 single steps (41 gated)"
+     }
+    ]
+   ],
+   "second": [
+    [
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 100.7,
+      "mtp": "140 passes (96 of three tokens), first draft kept in 132 (94.3 %), second in 93, 34 single steps (34 gated)"
+     },
+     {
+      "prompt": 57,
+      "gen": 400,
+      "tps": 86.7,
+      "mtp": "148 passes (44 of three tokens), first draft kept in 125 (84.5 %), second in 36, 90 single steps (90 gated)"
+     },
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 93.7,
+      "mtp": "147 passes (72 of three tokens), first draft kept in 132 (89.8 %), second in 66, 54 single steps (54 gated)"
+     },
+     {
+      "prompt": 53,
+      "gen": 400,
+      "tps": 75.4,
+      "mtp": "149 passes (21 of three tokens), first draft kept in 113 (75.8 %), second in 17, 120 single steps (120 gated)"
+     },
+     {
+      "prompt": 11951,
+      "gen": 28,
+      "tps": 89.5,
+      "mtp": "10 passes (7 of three tokens), first draft kept in 10 (100.0 %), second in 7, 2 single steps (2 gated)"
+     },
+     {
+      "prompt": 831,
+      "gen": 400,
+      "tps": 110.8,
+      "mtp": "133 passes (131 of three tokens), first draft kept in 133 (100.0 %), second in 130, 4 single steps (4 gated)"
+     },
+     {
+      "prompt": 164,
+      "gen": 167,
+      "tps": 107.8,
+      "mtp": "57 passes (53 of three tokens), first draft kept in 56 (98.2 %), second in 53, 1 single steps (1 gated)"
+     },
+     {
+      "prompt": 84,
+      "gen": 400,
+      "tps": 102.1,
+      "mtp": "140 passes (88 of three tokens), first draft kept in 135 (96.4 %), second in 83, 41 single steps (41 gated)"
+     }
+    ],
+    [
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 100.5,
+      "mtp": "140 passes (96 of three tokens), first draft kept in 132 (94.3 %), second in 93, 34 single steps (34 gated)"
+     },
+     {
+      "prompt": 57,
+      "gen": 400,
+      "tps": 87.3,
+      "mtp": "148 passes (44 of three tokens), first draft kept in 125 (84.5 %), second in 36, 90 single steps (90 gated)"
+     },
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 93.4,
+      "mtp": "147 passes (72 of three tokens), first draft kept in 132 (89.8 %), second in 66, 54 single steps (54 gated)"
+     },
+     {
+      "prompt": 53,
+      "gen": 400,
+      "tps": 76.1,
+      "mtp": "149 passes (21 of three tokens), first draft kept in 113 (75.8 %), second in 17, 120 single steps (120 gated)"
+     },
+     {
+      "prompt": 11951,
+      "gen": 28,
+      "tps": 90.8,
+      "mtp": "10 passes (7 of three tokens), first draft kept in 10 (100.0 %), second in 7, 2 single steps (2 gated)"
+     },
+     {
+      "prompt": 831,
+      "gen": 400,
+      "tps": 111.1,
+      "mtp": "133 passes (131 of three tokens), first draft kept in 133 (100.0 %), second in 130, 4 single steps (4 gated)"
+     },
+     {
+      "prompt": 164,
+      "gen": 167,
+      "tps": 107.2,
+      "mtp": "57 passes (53 of three tokens), first draft kept in 56 (98.2 %), second in 53, 1 single steps (1 gated)"
+     },
+     {
+      "prompt": 84,
+      "gen": 400,
+      "tps": 98.2,
+      "mtp": "140 passes (88 of three tokens), first draft kept in 135 (96.4 %), second in 83, 41 single steps (41 gated)"
+     }
+    ],
+    [
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 100.6,
+      "mtp": "140 passes (96 of three tokens), first draft kept in 132 (94.3 %), second in 93, 34 single steps (34 gated)"
+     },
+     {
+      "prompt": 57,
+      "gen": 400,
+      "tps": 86.4,
+      "mtp": "148 passes (44 of three tokens), first draft kept in 125 (84.5 %), second in 36, 90 single steps (90 gated)"
+     },
+     {
+      "prompt": 54,
+      "gen": 400,
+      "tps": 93.4,
+      "mtp": "147 passes (72 of three tokens), first draft kept in 132 (89.8 %), second in 66, 54 single steps (54 gated)"
+     },
+     {
+      "prompt": 53,
+      "gen": 400,
+      "tps": 75.8,
+      "mtp": "149 passes (21 of three tokens), first draft kept in 113 (75.8 %), second in 17, 120 single steps (120 gated)"
+     },
+     {
+      "prompt": 11951,
+      "gen": 28,
+      "tps": 91.5,
+      "mtp": "10 passes (7 of three tokens), first draft kept in 10 (100.0 %), second in 7, 2 single steps (2 gated)"
+     },
+     {
+      "prompt": 831,
+      "gen": 400,
+      "tps": 111.8,
+      "mtp": "133 passes (131 of three tokens), first draft kept in 133 (100.0 %), second in 130, 4 single steps (4 gated)"
+     },
+     {
+      "prompt": 164,
+      "gen": 167,
+      "tps": 109.4,
+      "mtp": "57 passes (53 of three tokens), first draft kept in 56 (98.2 %), second in 53, 1 single steps (1 gated)"
+     },
+     {
+      "prompt": 84,
+      "gen": 400,
+      "tps": 100.7,
+      "mtp": "140 passes (88 of three tokens), first draft kept in 135 (96.4 %), second in 83, 41 single steps (41 gated)"
+     }
+    ]
+   ],
+   "mismatches": 0
+  }
  }
 }
