@@ -375,6 +375,16 @@ def _partial_files(dest: Path) -> Path | None:
     return folder if any(folder.rglob("*.incomplete")) else None
 
 
+def _installed_copy() -> bool:
+    return not (ROOT / "scripts" / "bootstrap_macos.sh").is_file()
+
+
+def _no_engine_here(v) -> bool:
+    """dev89: a catalog entry for the ssd-cpu engine, which an installed copy does not have and cannot build. A checkout
+    before `redlite bootstrap` lacks it too, and there the download comes first."""
+    return v.recommended_mode == "ssd-cpu" and _installed_copy() and not engine_status()["oversized_moe"]
+
+
 def _catalog_bytes(paths) -> int | None:
     """dev89: the size of a model's files, None when one is not there."""
     return sum(p.stat().st_size for p in paths) if all(p.is_file() for p in paths) else None
@@ -400,6 +410,14 @@ def cmd_download(args) -> int:
         for name in (v.filename, *v.extra_files):
             print(f"url     : https://huggingface.co/{v.repo}/resolve/main/{name}")
         print(f"folder  : {(dest / v.filename).parent}")
+    no_engine = (f"{v.key} needs the launcher's llama.cpp engines from a source checkout and was not checked with the "
+                 "native runtime; for this installation take 24gb or 48gb (--force downloads anyway)"
+                 if _no_engine_here(v) else None)
+    if no_engine and (args.dry_run or args.force):
+        print("note    :", no_engine)
+    if v.key == "qwen4_mtp" and _installed_copy():
+        print("note    : only llama.cpp uses this head (redlite serve --qwen4 without --native), and it is not part of "
+              "an installed copy")
     # dev89: a build with one part on disk counts as missing: the catalog has no size per part
     whole = _is_whole(v, _catalog_bytes([dest / name for name in (v.filename, *v.extra_files)]))
     needed, free = 0 if whole else round(v.nominal_gb * 1e9), detect(dest).free_disk_bytes
@@ -410,6 +428,8 @@ def cmd_download(args) -> int:
         print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
     if args.dry_run:
         return 0
+    if no_engine and not args.force:
+        _die(no_engine)
     if not hf:
         _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub), or "
              "download each url above into the folder by hand")
@@ -451,8 +471,12 @@ def cmd_models(args) -> int:
     
     width = max(len(k) for k in VARIANTS)
     print(f"{'variant':{width}} {'approx GB':>9}   {'quality':20} default mode")
+    marked = [v.key for v in VARIANTS.values() if _no_engine_here(v)]
     for v in VARIANTS.values():
-        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}")
+        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}{' *' * (v.key in marked)}")
+    if marked:
+        print("* needs the launcher's llama.cpp engines from a source checkout and was not checked with the native "
+              "runtime; for this installation take 24gb or 48gb")
     return 0
 
 
@@ -1251,7 +1275,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("variant", nargs="?", default="24gb", help="a key or alias (redlite models; default 24gb)")
     s.add_argument("--dir", default=str(NATIVE_MODELS_DIR), help=f"Destination (default: {NATIVE_MODELS_DIR})")
     s.add_argument("--dry-run", action="store_true", help="print what would be downloaded, and the URLs, and stop")
-    s.add_argument("--force", action="store_true", help="download even when the disk has too little free space")
+    s.add_argument("--force", action="store_true", help="download even when the disk has too little free space, or when "
+                                                                "no engine of this installation is known to run the file")
     s.set_defaults(func=cmd_download)
 
     s = sub.add_parser("run", help="Run local completion/chat")

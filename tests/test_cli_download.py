@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,7 +25,7 @@ FAKE_HF = """
 import os, pathlib, sys, time
 args = sys.argv[1:]
 cache = pathlib.Path(args[args.index("--local-dir") + 1], ".cache/huggingface/download")
-cache.mkdir(parents=True)
+cache.mkdir(parents=True, exist_ok=True)
 partial = cache / "x.1234.incomplete"
 partial.write_text("x")
 pathlib.Path(os.environ["READY"]).touch()
@@ -54,10 +55,11 @@ class DownloadTests(unittest.TestCase):
         hf.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.d / "fake_hf.py"}" "$@"\n')
         hf.chmod(0o755)
 
-    def start(self, *argv, package=ROOT, **env):
+    def start(self, *argv, package=ROOT, command="download", **env):
         """redlite download as a terminal starts it: a process group of its own; only the fakes are on PATH."""
         p = subprocess.Popen(
-            [sys.executable, "-m", "redlite.cli", "download", *argv, "--dir", str(self.models)], cwd=self.d,
+            [sys.executable, "-m", "redlite.cli", command, *argv,
+             *(["--dir", str(self.models)] if command == "download" else [])], cwd=self.d,
             env={"HOME": str(self.d / "home"), "PATH": str(self.d / "bin"), "PYTHONPATH": str(package),
                  "READY": str(self.ready), **env},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -124,6 +126,40 @@ class DownloadTests(unittest.TestCase):
                     self.assertIn(f"folder  : {self.models / folder}\n", out)
                     self.assertEqual("brew install hf (or python3 -m pip install -U huggingface_hub)" in err, not dry_run)
                     self.assertFalse(self.models.exists())
+
+    def test_an_installed_copy_refuses_files_only_a_checkout_runs(self):
+        self.fake_hf()
+        package = self.d / "python"
+        shutil.copytree(ROOT / "redlite", package / "redlite", ignore=shutil.ignore_patterns("__pycache__"))
+        text = ("{} needs the launcher's llama.cpp engines from a source checkout and was not checked with the native "
+                "runtime; for this installation take 24gb or 48gb (--force downloads anyway)\n")
+        for name, key in (("quality", "q4_k_m"), ("balanced", "iq2_xs"), ("iq2_s", "iq2_s")):
+            with self.subTest(name=name):
+                rc, _, err = self.download(name, package=package, FAKE_EXIT="0")
+                self.assertEqual((rc, err, self.ready.exists()), (2, "redlite: " + text.format(key), False))
+                rc, out, err = self.download(name, "--dry-run", package=package)
+                self.assertEqual((rc, err), (0, ""))
+                self.assertIn("note    : " + text.format(key), out)
+        self.assertEqual(self.download("quality", "--force", package=package, FAKE_EXIT="0")[0], 0)
+        self.assertTrue(self.ready.exists())
+        rc, out, _ = self.download("qwen4-mtp", "--dry-run", package=package)
+        self.assertEqual(rc, 0)
+        self.assertIn("note    : only llama.cpp uses this head", out)
+        self.assertNotIn("note", self.download("24gb", "--dry-run", package=package)[1])
+
+        def marked():
+            out = self.download(command="models", package=package)[1]
+            return [line.split()[0] for line in out.splitlines() if line.endswith(" *")], "source checkout" in out
+
+        self.assertEqual(marked(), (["iq2_xs", "iq2_s", "q4_k_m"], True))
+        # with the engine, or in a checkout before `redlite bootstrap`, nothing is said
+        engine = package / ".deps" / "oversized-moe-runtime" / "build" / "bin" / "oversized-moe"
+        for present in (engine, package / "scripts" / "bootstrap_macos.sh"):
+            present.parent.mkdir(parents=True)
+            present.touch()
+            self.assertNotIn("note", self.download("quality", "--dry-run", package=package)[1])
+            self.assertEqual(marked(), ([], False))
+            present.unlink()
 
     def test_the_tarball_text_says_that_download_needs_hf(self):
         install = (ROOT / "scripts" / "package_release.sh").read_text().split("INSTALL.md\" <<EOF", 1)[1]
