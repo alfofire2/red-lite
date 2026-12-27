@@ -103,6 +103,9 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).
 
+The work planned after dev88 is in [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (2026-12-27): 70 work packages in
+eight tracks, written from a read-only study of the whole project. A plan, not a result.
+
 ## Cannot be done for now
 
 Anything on 24 GiB. The M4 Pro 24 GiB test machine is no longer available since 2026-12-20: its numbers stay as
