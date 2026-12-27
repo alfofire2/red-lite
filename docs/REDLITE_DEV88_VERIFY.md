@@ -234,18 +234,19 @@ runtime differs from today's only in what an unset `RL_QWEN4_VERIFY_CONC` means:
 
 ## Scope boundary
 
-- Implemented: the experts of a verify pass's rows side by side on a concurrent encoder, opt-in
-  with `RL_QWEN4_VERIFY_CONC=1`; the default is the serial pass of dev87. The one-token step, the prefill and the MTP block's steps are as before.
+- Implemented: the experts of a verify pass's rows side by side on a concurrent encoder, opt-in with
+  `RL_QWEN4_VERIFY_CONC=1`. The default is the serial pass; the one-token step, the prefill and the MTP block's steps are as
+  before.
   `--ab VAR[=V0,V1]` in `scripts/dev/qwen4_mtp_depth_bench.py`. For llama.cpp's part: nothing.
 - Tested without a model: concurrent passes against serial ones bit for bit, in float32 and half K/V, with a growing state,
   across position 256 and past the indexer's top-k, and with four barriers removed, one at a time, to see the test fail.
 - Bit-checked on the model: ISTA IQ3_S at three places up to position 2545, and UD-Q4_K_XL over 60 ids from position 0.
 - Measured: the native pass and eight greedy requests with the switch off and on, two series, on one Apple M4 Max 48 GiB,
-  with ISTA IQ3_S only, on 2026-12-26 and 2026-12-27. Nothing is claimed for another Mac, model file, sampled decoding or a long context: the
-  longest prompt had 11,951 tokens and an answer of 28.
+  with ISTA IQ3_S only, on 2026-12-26 and 2026-12-27. Nothing is claimed for another Mac, model file, sampled
+  decoding or a long context: the longest prompt had 11,951 tokens and an answer of 28.
 - Measured: llama.cpp's passes with two of its Metal switches, on the same Mac, one model file and two requests, on
   2026-12-26. The native runtime's 6.9 ms and 5.46 ms it is compared with are dev87's figures.
-- Target not reached: more than +2.0 % on the eight requests in every series (+2.58 and +1.58 %).
+- Target not reached: a gain above +2.0 % on the eight requests (+2.58 %, but +1.58 % in the repeat).
 - `RL_QWEN4_VERIFY_GROUPS` was to go at the end of the track. It is still there because `conc_check` uses it for its control
   run; it is a switch for tests and measurements, not an option for users.
 - Not measured: what a two-row pass gains by itself; tokens per second with `RL_QWEN4_GROW` set.
