@@ -232,6 +232,19 @@ runtime differs from today's only in what an unset `RL_QWEN4_VERIFY_CONC` means:
 | `local_ci.sh` | `LOCAL CI: PASS` |
 | `regress_m4.sh --quick`, Qwen3-Next IQ2_XXS (it shares `redmetal_topk.m`) | pass=57 fail=0 skip=1 |
 
+**Checks of the code as it is now,** the switch off by default, no variable set where none is named, commit cebf518,
+2026-12-27, 02:14 to 02:30. The long Metal check and the Qwen3-Next regression of the table above were not repeated:
+
+| Check | Result |
+| --- | --- |
+| `scripts/build_qwen4_metal.sh`: the suite as it is, on the older kernels with `RL_QWEN4_VERIFY_CONC=1`, and at `RL_QWEN4_GROW=8` | OK, three runs |
+| `metal-parity --verify --mtp-depth 2`, ISTA IQ3_S, 60 ids from position 0 | 29 passes, 0 not bit-identical, side by side on 0 layers |
+| the same with `RL_QWEN4_VERIFY_CONC=1` | 29 passes, 0 not bit-identical, 1160 layers |
+| 200 ids from position 2345 with `RL_QWEN4_VERIFY_CONC=1` | 100 passes, 0 not bit-identical, 4000 layers |
+| `qwen4_server_check.py --mtp --mtp-depth 2` | `QWEN4 SERVER CHECK: YES` |
+| `qwen4_server_check.py --state --mtp` | `QWEN4 STATE CHECK: YES` |
+| `local_ci.sh` | `LOCAL CI: PASS` |
+
 ## Scope boundary
 
 - Implemented: the experts of a verify pass's rows side by side on a concurrent encoder, opt-in with
