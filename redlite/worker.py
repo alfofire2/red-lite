@@ -24,6 +24,14 @@ import urllib.request
 LOOP_WORDS = 12        # a passage is found again by its last run of this many words...
 LOOP_REPEATS = 6       # ...and this many copies of it back to back at the end of the reasoning are a loop
 LOOP_MATCH = 0.9       # share of equal words that makes two copies the same (a counter may change between them)
+# The copies must also fill this many characters at the end: a drafted 16 by 16 grid of zeros (about 780) is one row 16
+# times, and no loop. The check runs every 2000 characters, so with 2000 a real loop is found at its first or second
+# check, and with more only at a later one. A grid from about 24 by 24 on is still taken for a loop.
+LOOP_CHARS = 2000
+# What two copies are compared by: words, or single characters in scripts written without spaces (Thai, Lao, Myanmar,
+# Khmer, Chinese and Japanese with their punctuation), where a word would be a whole sentence.
+NO_SPACES = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3001-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff9f\U00020000-\U0003ffff"
+UNIT = re.compile(rf"[{NO_SPACES}]|[^\s{NO_SPACES}]+")
 STOP_WAIT = 5.0        # seconds pi gets to obey a SIGTERM before SIGKILL, and its output to end once it has exited
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
@@ -50,17 +58,21 @@ def repeats(text: str, words: int = LOOP_WORDS) -> int:
 
 
 def looping(text: str, words: int = LOOP_WORDS, copies: int = LOOP_REPEATS) -> bool:
-    """True when the text ends in `copies` copies of one passage, back to back. A run of words that only comes back
+    """True when the text ends in `copies` copies of one passage or more, back to back over LOOP_CHARS characters. A run of words that only comes back
     here and there (an idiom of the code the model drafts in its reasoning) is not a loop: counting those stopped a
     run that was working (docs/WHAT_DID_NOT_WORK.md)."""
-    w = text.split()
+    if len(text) < LOOP_CHARS:
+        return False
+    units = list(UNIT.finditer(text))[:-1]            # without the last word: the stream may stop inside it
+    w = [u[0] for u in units]
     n = len(w)
+    least = sum(len(text) - u.start() <= LOOP_CHARS for u in units)
     key = w[n - words:]
     for j in range(n - words - 1, -1, -1):            # earlier places of the last run, the nearest first
         if w[j:j + words] != key:
             continue
         period = n - words - j
-        span = (copies - 1) * max(period, words)
+        span = max((copies - 1) * max(period, words), least - period)
         if span + period > n:
             return False
         if sum(w[i] == w[i - period] for i in range(n - span, n)) >= LOOP_MATCH * span:

@@ -50,11 +50,14 @@ class WorkerTests(unittest.TestCase):
 
     def test_a_loop_is_one_passage_back_to_back_not_an_idiom_that_comes_back(self):
         loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
-        self.assertTrue(worker.looping("start of the reasoning " + loop * 7))
+        self.assertTrue(worker.looping("start of the reasoning " + loop * 30))
         self.assertFalse(worker.looping("start of the reasoning " + loop * 4))
-        self.assertTrue(worker.looping("so " + "no " * 80))
+        passage = "".join(f"point {i} of the plan needs a look at file {i * 7} before I go on. " for i in range(12))
+        self.assertTrue(worker.looping("start of the reasoning " + passage * 7))
+        self.assertFalse(worker.looping("start of the reasoning " + passage * 4))   # long enough, too few copies
+        self.assertTrue(worker.looping("so " + "no " * 800))
         counted = "".join(f"attempt {i}: the parser still fails on the third line of the fixture, so try it again. "
-                          for i in range(8))
+                          for i in range(30))
         self.assertTrue(worker.looping(counted))
         # the stop this replaces: a model that drafts code in its reasoning writes the same guard in every branch
         idiom = 'if len(p) != 3: return "ERR args" try: q = int(p[2]) except ValueError: return "ERR parse" '
@@ -62,9 +65,43 @@ class WorkerTests(unittest.TestCase):
                         + idiom + f"then it calls handler number {i} and formats the answer as the old code did. "
                         for i in range(9))
         self.assertGreaterEqual(worker.repeats(draft), 6)
+        self.assertGreater(len(draft), worker.LOOP_CHARS)
         self.assertFalse(worker.looping(draft))
         self.assertFalse(worker.looping("too short"))
-        self.assertFalse(worker.looping(" ".join(f"w{i}" for i in range(400))))
+        self.assertFalse(worker.looping(" ".join(f"w{i}" for i in range(4000))))
+
+    def test_a_drafted_grid_is_not_a_loop_wherever_the_check_falls(self):
+        before = "".join(f"Step {i}: I place piece {i * 7} and look at row {i * 3} of the board again. " for i in range(30))
+        for n in (16, 9):
+            grid = "The board starts as:\n" + "\n".join("[" + ", ".join(["0"] * n) + "]," for _ in range(n)) + "\n"
+            self.assertFalse(worker.looping(grid), n)
+            text = before + grid + "Now I write the code that moves the pieces.\n"
+            for end in range(len(before), len(text) + 1, 7):
+                self.assertFalse(worker.looping(text[:end]), (n, end))
+
+    def test_a_loop_in_text_without_spaces_is_found(self):
+        for loop in ("\u7b49\u4e00\u4e0b\uff0c\u6211\u518d\u68c0\u67e5\u4e00\u904d\u8fd9\u4e2a\u51fd\u6570\uff0c\u5b83\u53ef\u80fd\u662f\u9519\u7684\u3002",
+                     "\u7b49\u4e00\u4e0b\uff0c\u6211\u518d\u68c0\u67e5\u4e00\u904d parser \u8fd9\u4e2a\u51fd\u6570\u3002"):
+            self.assertTrue(worker.looping((loop * 2000)[:20000]))
+            self.assertTrue(worker.looping("start " + loop * 150))
+            self.assertFalse(worker.looping("start " + loop * 5))
+        honest = "".join(chr(0x4e00 + i * 7919 % 20000) for i in range(6000))   # no two alike
+        self.assertFalse(worker.looping(honest))
+
+    def test_a_refrain_in_a_long_text_is_not_a_loop(self):
+        refrain = "So this case is covered, and I go on with the next one on the list of the task. "
+        text = "".join(f"Case {i}: input {i * 13} goes to branch {i % 5}, which returns {i * i} after {i + 2} steps because "
+                       f"table {i * 3} holds row {i * 11}. " + refrain for i in range(120))
+        self.assertGreater(worker.repeats(text), 100)
+        for end in range(2000, len(text), 501):
+            self.assertFalse(worker.looping(text[:end][-20000:]), end)
+
+    def test_a_loop_is_found_at_the_first_or_second_check(self):
+        loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+        honest = " ".join(f"w{i}" for i in range(3000))
+        for into in range(0, 2000, 250):   # how far into the 2000 characters between two checks the loop began
+            text = honest[:4000 + into] + " " + loop * 60
+            self.assertTrue(any(worker.looping(text[:end]) for end in (6000, 8000)), into)
 
     def test_events_are_summed_and_the_last_text_is_the_report(self):
         text = "\n".join([

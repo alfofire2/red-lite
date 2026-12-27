@@ -376,6 +376,11 @@ per setting is not enough to rank anything on pass rate.
 characters it looks at the last 20,000: when they end in 6 copies of one passage back to back, it stops the run
 (exit 125) and the files stay as they are. The passage is found by its last 12 words, and two copies are the same
 when 90 % of their words are equal, so a counter may change between them. `--no-loop-guard` turns it off.
+Since dev88 the copies must also fill the last 2000 characters: a grid of zeros the model drafts is one row many times,
+and one of 16 by 16 (about 780 characters) used to stop the run when a check fell inside it. A real loop is still found
+at the first or second check after it begins; a grid from about 24 by 24 on is still taken for one. Chinese,
+Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never found
+before). A loop in one long run of Latin characters or digits without any space is not found.
 
 The first rule counted any run of 12 words that occurred 6 times in those 20,000 characters. Measured on the event
 logs kept from the evaluation runs (47 reasoning blocks of 4000 characters or more: xhard r1 of three files and the
