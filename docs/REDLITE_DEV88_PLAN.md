@@ -93,8 +93,8 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | C0 | Probe: what a Metal buffer costs; the memory runner in the repository | GPU | M | | `dev88/state-growth` | merged, pull request 116 |
 | C1 | Four small memory fixes in the Qwen4 Metal state | GPU | H | C0 | same | merged, pull request 116 |
 | C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (off by default there; on since C2b) |
-| C2b | The growing state on by default (decided on 2026-12-26, after speed pairs on a healthy GPU) | GPU | M | C2 | `dev88/memory-c3` | merged, pull request PR_OF_TRACK_C |
-| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/memory-c3` | merged, pull request PR_OF_TRACK_C (the default context stays 131072) |
+| C2b | The growing state on by default (decided on 2026-12-26, after speed pairs on a healthy GPU) | GPU | M | C2 | `dev88/memory-c3` | merged, pull request 131 |
+| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/memory-c3` | merged, pull request 131 (the default context stays 131072) |
 | D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | measured 2026-12-26: neither the concurrent encoder nor the fusion explains it, pull request 130 |
 | D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | the kill test passed (1.0 ms per three-token pass, the same bits); the code is not merged, the page comes with pull request 130 |
 | D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | not kept alone: +2.58 % and +1.58 % on requests in two series, the bar is more than +2.0 %; the branch stays unmerged as the record, the bench and the page are pull request 130 |
