@@ -35,7 +35,8 @@ typedef struct {
     int enable_gpu;        /* create the Metal backend */
     int cpu_threads;       /* worker threads for the CPU oracle (0 -> hardware count) */
     uint32_t prefill_batch; /* tokens per batched Metal prefill chunk (0 -> 2048, dev34; 1 -> token-by-token); larger
-                             * chunks amortize the per-layer expert union and reload fewer experts with a bounded cache */
+                             * chunks amortize the per-layer expert union and reload fewer experts with a bounded
+                             * cache. rl_engine_open refuses more than 32768 / top-k with the Metal backend (dev88) */
     const char *mtp_path;   /* dev45: a GGUF holding the Qwen3-Next MTP block (blk.N with nextn.* tensors), NULL = none */
 } rl_engine_config;
 

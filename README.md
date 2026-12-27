@@ -91,7 +91,9 @@ shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
 tar -xzf redlite-0.11.0-macos-arm64.tar.gz
 xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
 export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
+alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -I -c 'import sys; \
+sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
+$PWD/redlite-0.11.0-macos-arm64/python"   # the launcher
 redlite doctor
 ```
 
@@ -252,10 +254,12 @@ model's own summary, the files it changed and the run's numbers.
   is told, and `--state-dir DIR` for its checkpoints.
 - **API key.** Up to 0.10.1 `delegate` sends none, so it cannot use a server started with `--api-key-file`.
   From 0.11.0: `redlite delegate --api-key-file FILE` gives the path to a server it starts and to pi, which reads the
-  key at request time; `delegate` never opens the file (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
+  key at request time; `delegate` keeps and sends no key itself (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 123 an answer cut at the output
   limit, 1 nothing could start (pi missing,
-  no server) or another server holds the port, 130 or 143 interrupted (after 0.11.0);
+  no server) or another server holds the port, 2 a wrong option, a missing key file or an unknown build to start
+  (nothing started, no report),
+  129, 130 or 143 interrupted (after 0.11.0);
   `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**
@@ -352,8 +356,8 @@ the native binaries is built by `scripts/package_release.sh`.
   sized from the file's expert payload (17,316 MiB for IQ2_XXS, 28,800 MiB for IQ3_XXS since dev37;
   `--cache-mib full` in the binaries); tokens are then routed on the GPU in one command
   buffer. Otherwise 4096 MiB.
-- Prompts are ingested by a batched prefill in chunks of 2048 tokens (`--batch`); with a
-  bounded cache a larger chunk means fewer expert reloads (dev34).
+- Prompts are ingested by a batched prefill in chunks of 2048 tokens (`--batch`, at most
+  3276 = 32768 / top-k); with a bounded cache a larger chunk means fewer expert reloads (dev34).
 
 **Sampler.** It follows llama.cpp's chain (top-k → top-p → min-p → temperature) with the
 same arithmetic. min-p is off by default here and 0.05 in llama.cpp.

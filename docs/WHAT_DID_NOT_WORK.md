@@ -591,15 +591,158 @@ them.
 - **A count of log lines anchored at the start of the line (dev88, trap)** missed 5 of 8: standard output, buffered, and
   standard error went to one file, so a line of the second started in the middle of one of the first (M4 Max,
   2026-12-25).
+- **Speed measured on a GPU that macOS's thermal manager held back (dev88, trap; why the fans stayed off is not
+  found).** From 12:23 on 2026-12-25 every GPU job on the M4 Max 48 GiB (macOS 27.3.1) ran at a third to a half of its
+  speed: plain Qwen4 decode 20 to 45 tok/s against about 74, a token's command buffer 44.7 ms of GPU time against
+  about 12, GPU power 3.4 to 7.6 W against 38 to 40. A whole afternoon of timings (chain C's speed pairs, the
+  real-client times) was taken before anyone read the GPU's state, and eleven hours passed before the mechanism was
+  read off the system's own counters. IOReport's group "GPU Stats", during a load: the GPU sat in P1 and P2 of 15
+  states while its boost controller asked for P10; the power zone was `SLOWCLTM` (the slow loop of the thermal
+  manager), the peak-power target stayed at 100 % and every throttle counter at 0. The kernel logs a thermal power
+  budget (`setDetailedThermalPowerBudget`): 10 to 14 W, once a second, all that afternoon; under the same load the
+  evening before it went 76, 88, 102, 255 W in steps and back, which reads like the fans coming up. Both fans read 0
+  rpm with a target of 0 in every sample of the night, also under thirteen busy threads for 90 s (the cores stayed
+  near 70 C) and through six minutes of a fixed GPU job that took the airflow sensors from 28 to 49 C and the GPU to
+  72 C. Room 21 C. The CPU was not shown to be held back: read the next night on the rested machine (IOReport, "CPU
+  Stats"), one busy thread reached the top state (V19P0) and ten sat at V13 to V14 of 20, which may be the normal
+  level with every core busy; there is no baseline from a healthy day. What rest does: with the machine idle (1.2 to
+  1.9 W) the budget stopped moving after five minutes, at 18 W, and the sensors fell from 45 to 27 C in 35 minutes; a
+  load then ran at P15 for 0.3 s and was taken to about P7 (16.75 ms per fixed job against 23 to 35 when hot), and
+  after two to three minutes lower: so not even a short measurement is clean. It began at 12:23:15 (the thermal
+  daemon's first level change in the log) while a heavy GPU job ran in a wake that a notification, not the owner, had
+  caused: the Mac had idle-slept at 04:04, because nothing held a sleep assertion between jobs, and went through 48
+  sleeps and 43 dark wakes by 12:30. Fourteen seconds later the system went back to a dark wake with the job still
+  running, slept, and was woken by the owner at 12:27:19; the state survived that. The assertion each job held did not
+  help: `caffeinate -s` counts only on AC power, and this Mac's charger drops to battery for seconds many times an
+  hour. Whether the fans turned in that notification wake is not known. A restart cleared it (2026-12-26, 10:03, after
+  almost 22 hours; a night of rest had not): thirteen minutes later the same fixed job ran at P15 for all of its 30 s,
+  11.59 ms each against 16.34 two hours before, with no power zone and the fans asked to turn (targets 1350 and 1458
+  rpm). Not found: why the fans were not asked to turn in that state, and whether a sleep and wake by the owner would
+  have cleared it too. Ruled out by test: page cache and memory pressure, display on or off, task policy, Screen
+  Sharing, the lid, low power mode, the 100 W adapter, the peak-power manager. What stays: `scripts/dev/gpu_clamp.sh`
+  reads those counters during a fixed GPU job of ten seconds (held back: more than one state below what the boost
+  controller asked) and `bench_m4.sh` and `xhard_run.sh` run it first; a speed that is off by more than a tenth is
+  checked against the GPU's state before the code; one sleep assertion (`caffeinate -is`; `-i` holds on battery too)
+  is held from the start of a session of jobs, before the first idle sleep. An earlier line of this file ("that run's
+  GPU was slow", dev87) and the `--cool 90` of `bench_m4.sh` (dense GPU time times three after four runs, 2026-09-30)
+  are probably the same manager at work.
 - **A job limit four minutes above the job's own time (dev88, trap).** The hosted macOS job runs
   `scripts/dev/local_ci.sh` and, on `main`, packages the release. On GitHub's `macos-latest` runner the script took 56
   minutes at 55ebca0 (`make native` 30, `make sanitize` 19, `make test` 7; run 51897883563, 2026-12-26) and the whole
   job 50 to 58 minutes in three runs of that day, under a limit of 60. Three more, of two pull requests without native
   changes, were cancelled at the limit in the middle of the script (run 51898104845 twice, run 51898341926). GitHub
   shows such a job as cancelled, the word it uses for a job no runner took, and the script that waited for them
-  reran one without looking at which step had stopped. The limit is 90 minutes now. The job was not made shorter:
-  where the 30 minutes of `make native` go on that runner (its builds, one tool after the other, or its Metal
-  self-tests) was not measured.
+  reran one without looking at which step had stopped. The limit is 90 minutes now. Where the time goes was
+  measured two pull requests later (122, the same day): the Qwen4 Metal test runs its suite of about 25 checks
+  eight times (three runs in `make native` and one under the sanitizers, each in two K/V precisions), and a suite
+  takes about five minutes on GitHub's GPU against 16 s on the M4 Max, spread over all its checks. On a pull
+  request the hosted job now does only the default run (`REDLITE_QWEN4_METAL_RUNS=default`); a push to `main` and
+  every local build still do all three.
+- **A silence in a piped log belongs to the whole buffer, not to the line after it (2026-12-26).** With every line of
+  `local_ci.sh` stamped, the hosted macOS job showed eight silences of 281 to 333 s, each before "redlite-qwen4 Metal
+  block choice test: OK", and that check was taken for the slow one. The test wrote to a pipe through stdio's buffer:
+  every line of a suite came out together at its end, and the first one got the suite's whole time. On the M4 Max,
+  through a pseudo-terminal, a suite takes 16.3 s in some 25 checks: block choice 0.1 s, long context 2.6 s, none of
+  the others above 1.7 s. The test now sets stdout to line buffering. Which checks are slow on the hosted runner's
+  paravirtual GPU is still not known: its next run says so. `redlite-engine kernel-selftest` still prints its report
+  in one piece at the end, so the silence before "rows/rows2 vs CPU row dot" is that whole self-test.
+- **`RL_QWEN4_LONG_TEST=4100` fails, and nothing is wrong (2026-12-26).** From 4096 on the test expects block scores
+  sized for 16384 positions, and a context of 4180 caps them (8,568,832 bytes). 2100 and 16500 pass. Not changed.
+- **A random marker reached too few places to test anything (dev88, trap).** The server fuzz checks that request
+  text is never control text by a marker in its dictionary. With a tool result marked as control on purpose and the
+  marker left to chance, the default run of 2,000 iterations found it with one of five seeds (M4 Max, 2026-12-26). It
+  now puts the marker in every string of every seed first, and finds it always.
+- **`data[rng()] ^= 1 << rng()` is not deterministic (dev88, trap).** C does not order the two calls, so two
+  compilers may flip different bits from one seed. Draw the numbers in separate statements in a fuzz. (Seen in
+  review, before a run differed.)
+- **A test client that half-closes gets no answer (dev88, trap).** A client that sends its request and then shuts
+  down its sending side looks to the native servers like one that left, and its generation is dropped: with a client
+  that always did it, the very first request of the fuzz got no answer (2026-12-26). It now does it only when its
+  request is cut short.
+- **A fuzz of a local server fills the machine with closed connections (dev88, trap).** Twelve runs of about 5,000
+  requests left 39,000 entries in TIME_WAIT, half a minute each, many of them on ports every program on the Mac
+  shares. The client now closes with `SO_LINGER` 0 after it has read the end of the answer: 17 were left after
+  20,000 cases (M4 Max, 2026-12-26).
+- **The GPU job lock was lost twice in a day (dev88; the cause of the first loss is not established).** On the Apple
+  M4 Max 48 GiB (macOS 27.3.1) on 2026-12-26 a job ran while the owner file of `scripts/dev/gpu_job.sh` named another
+  one (one job's owner line at 14:36:05, another's at 14:36:23), and at 14:53 a job ran with no lock directory at all.
+  The script kept no record, so what took the first lock away cannot be said. An agent had also repaired the lock by
+  hand, which the lock's rules now forbid. Three weaknesses could be shown in the script. A signal went only to the
+  job's first process: when that was a shell its children lived on while the lock was released (`bash -c 'sleep 41;
+  echo never' &` and `kill -TERM $!`: the bash is gone, its sleep survives with parent 1). The exit of a job removed
+  the lock directory whoever held it by then, so one loss became two. The check for a dead owner read the owner and
+  removed the directory in two steps, and the lock could change hands between them (found by reading; the first two
+  were reproduced). Now the job is a process group of its own and the lock stays until that group is empty; the holder
+  is a file whose name carries its pid, and whoever cannot remove that file removes nothing; every take, release,
+  take-over and loss is a line in `gpu.lock.log`. Checked on that Mac the same day with short shell jobs: three storms
+  of 60 scripts with ten of them killed, no two jobs at once and the lock free at the end. A review the same
+  day still found two ways to run two jobs at once. The script wrote the job's group into the lock after starting the
+  job: killed in between, it left a job nobody could see (24 of 146 kills in the first 4 ms); now the job renames the
+  lock's file itself before it starts, and does not start when it cannot. And two scripts that clear a lock without a
+  holder at nearly the same moment could end up in one directory, after a stall of half a second and not of 45 s as
+  this page said (shown with a slowed `mkdir`); now a script that finds another one's file next to its own steps back.
+  The same 150 kills on the new script left no unseen job, and six more storms of 50 to 60 scripts no overlap.
+  A second review, the same day on the same Mac, found three more faults. The check for a restart of the Mac, added
+  after the first review, made a waiting script take a live job's lock when the disk was full: bash 3.2 keeps the text
+  of a failed `echo` in its buffer, and the next `$(cat file)` returned it with the boot id, which then looked like
+  another one (two jobs at once, 2 of 2 on a full 4 MB disk image). Now every write is done in a subshell, and only
+  text shaped like an id counts as another boot. A script that could create its own file but not write to it waited
+  for itself; now it removes the file. And a TERM in the first milliseconds around the start of the job was lost in 9
+  of 150 tries, so the job ran to its end with the lock held; now the script looks twice a second instead of blocking
+  in `wait`, and passes the signal on once the job has renamed the lock's file (160 of 160 stopped).
+  A third review passed with small findings, fixed too: a lock path that ended in a slash put the log inside the lock
+  directory, which then never went away, and a stopped job now gets a CONT with its TERM. The new script also respects
+  a lock made by the old one while that script lives, because both versions ran side by side on the day of the change.
+  Still open: a process that a job moves to a session of its own is not seen.
+- **The GPU job lock was not first come, first served (dev88).** A script that found the lock held looked again
+  every 15 seconds, and whoever looked first after a release had it. A sequence of short jobs that asked again within
+  milliseconds of its own release therefore always won. On the Apple M4 Max 48 GiB (macOS 27.3.1), from 23:54 on
+  2026-12-26 to 01:25 the next morning, one agent's sequence of builds and checks took the lock 20 times in a row
+  over 91 minutes while three, then five, other jobs waited: one of them since 22:34, and an agent run of ten tasks
+  that was meant to use the night. When the sequence ended the lock went to a job that had waited since 23:40, not
+  to the oldest, which was still waiting after 3 hours 16 minutes. Now every waiting script has a file in
+  `gpu.lock.queue` and only the oldest may try; a script that asks again goes to the back. A sequence that must not
+  be interrupted (two timings to compare) is one job: `gpu_job.sh bash sequence.sh`. Tested without a GPU
+  (`tests/test_gpu_job.py`): the order of arrival, a script that asks three times in a row, a waiting script that was
+  killed and one that is stopped. The scripts that already waited that night kept the old rule until they ended.
+  A review of the first version of the queue, the same night, found two faults of its own. A waiting script whose
+  queue file was lost (a removed directory, a full disk) went behind every later script for as long as they kept
+  coming: `new1 ... new8 OLDER` in a stream of one job per second. And a script behind a stopped one counted its
+  looks at the free lock as looks at a lock without a holder, and at the fourth removed whatever directory was there:
+  with a script from before dev88, which keeps no file of its own in the lock, two jobs ran at once in 1 of 54
+  trials (12 of 18 with a `pmset` slowed by half a second). Now a lost file is written again under the same name,
+  a script that cannot write one tries whenever it looks, and only a lock directory that exists is counted. Seven
+  changed copies of the script (no turn check, order by pid, no refresh, no rewrite, the old counter, no five-minute
+  rule, one slash) each fail the test meant for them. Known and left: the order and the five minutes follow the
+  wall clock.
+- **Seven traps met in the second and third review rounds and in their fixes (dev88).** (1) `python3 -m redlite.cli`
+  puts the current folder first on `sys.path`: started inside a project that has its own `random.py` or `calendar.py`,
+  the launcher imported it, and ran it or stopped on it. `python3 -I -c`, with the root as an argument, imports
+  nothing from there. (2) `str.splitlines()` also splits at U+2028, U+2029 and U+0085, which a JSON string may hold
+  unescaped: `redlite delegate` cut pi's events at them, dropped both halves as unparsable, and with them the event
+  that said an answer was cut at the output limit, so the run was reported as done. Split at `"\n"`. (3) `urllib`'s
+  default opener asks the proxy of the environment, and on macOS the one of System Settings, also for 127.0.0.1: with
+  `http_proxy` set, `redlite service install` would wait its 600 s for a server that is up (seen with a fake
+  `launchctl` and the wait cut to 5 s). And `urlopen` keeps its opener for the life of the process: a test that set
+  the proxy variables after an earlier `urlopen` passed without the fix, until it cleared the kept opener. (4) A test
+  helper that stops its server and does not look at the exit status hides a crash or a sanitizer report of the
+  shutdown path: of the protocol tests only the few about shutdown looked. The helper now fails the test; the
+  sanitized run showed nothing that had been hidden. (5) A helper that looks for a sanitizer report by its words must
+  skip the server's own log lines, which can quote a client: its first version failed the test of a healthy server
+  whose log quoted a client's `ERROR: AddressSanitizer`. (6) A shell script is a poor stand-in
+  for a server that has to act on SIGINT. A job that a script starts with `&` inherits an ignored SIGINT, which a
+  shell cannot trap: five tests of the helper, whose stand-in server was a shell script with a trap, failed in such
+  a job and passed in the foreground. And bash 3.2, which is `/bin/sh` on macOS, now and then does not run the trap
+  when the signal reaches the shell alone: on a hosted macOS runner (3 cores, bash 3.2.57) 2 of 1100 such signals
+  were missed, with dash none of 800, and on the M4 Max none of about 1300. One of the five tests failed in the
+  first hosted macOS run of the pull request, after it had passed in the same job's sanitized run: two errors of
+  the helper where one was expected. The job's log does not show their text, so that a missed signal was the
+  cause is an inference from these counts. The stand-in is now a Python script that sets its own handler, so no
+  shell trap is involved (600 stops on the same runner, none missed; at a miss rate that low the count alone
+  would prove little). (7) On Python 3.12.3,
+  after a signal handler raises inside `Thread.join()`, `is_alive()` returns False while the thread still runs (3.14.8
+  says True; six lines show it): a `finally` that asked `is_alive()` after such a join skipped its cleanup, and a
+  process pi had left behind outlived the Ctrl-C. `delegate` keeps a flag of its own.
 
 ## Not reached, blocked or not attempted
 

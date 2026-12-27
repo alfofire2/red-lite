@@ -61,9 +61,19 @@ done
 
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$ROOT/VERSION" "$STAGE/"
 # dev57: the Python launcher (pure stdlib) travels with the binaries, for Homebrew and tarball users
-mkdir -p "$STAGE/python" && cp -R "$ROOT/redlite" "$STAGE/python/" && find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
-# the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package
-mkdir -p "$STAGE/python/integrations/claude-code" && cp -R "$ROOT/integrations/claude-code/redlite-worker" "$STAGE/python/integrations/claude-code/"
+# (the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package)
+SKILL=integrations/claude-code/redlite-worker
+mkdir -p "$STAGE/python/$(dirname "$SKILL")"
+if [[ -e "$ROOT/.git" ]]; then
+  # tracked files only, as they are in the working tree: an ignored one (.DS_Store, a log) must not be published
+  (cd "$ROOT" && git ls-files -z -- redlite "$SKILL" | tar --null -T - -cf -) | tar -xf - -C "$STAGE/python"
+else
+  # a source tree without git has no list of its files. No caller needs this today: release.sh and ci.yml run in a
+  # checkout, and Homebrew installs the finished tarball.
+  cp -R "$ROOT/redlite" "$STAGE/python/"
+  cp -R "$ROOT/$SKILL" "$STAGE/python/$(dirname "$SKILL")/"
+  find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
+fi
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 git -C "$ROOT" diff --quiet 2>/dev/null || COMMIT="$COMMIT+dirty"
 {
@@ -111,14 +121,14 @@ them); for Qwen4 on the native server: \`redlite download qwen4-ista-iq3s\` and 
 
 \`redlite-generate --help\`, \`redlite-server --help\` and \`redlite-qwen4-server --help\` list every option. The
 Python launcher (\`redlite chat\`, \`redlite serve --native\`, \`redlite serve --qwen4 --native\`, \`redlite delegate\`,
-\`redlite setup-claude-code\`; Python 3.10 or later) is in \`python/\`; with the binaries on PATH:
-
-    PYTHONPATH=$NAME/python python3 -m redlite.cli chat     # models in ~/.redlite/models (REDLITE_MODELS)
-
-or, from the folder that holds $NAME (put both lines in ~/.zshrc with the full path to keep them):
+\`redlite setup-claude-code\`; Python 3.10 or later) is in \`python/\` and keeps its models in ~/.redlite/models
+(\`REDLITE_MODELS\` changes it). From the folder that holds $NAME (put the \`export\` and the \`alias\` in
+~/.zshrc with the full path to keep them):
 
     export PATH="\$PWD/$NAME/bin:\$PATH"
-    alias redlite="PYTHONPATH=\$PWD/$NAME/python python3 -m redlite.cli"
+    alias redlite="PYTHONPATH=\$PWD/$NAME/python python3 -I -c 'import sys; \\
+    sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \\
+    \$PWD/$NAME/python"
     redlite doctor
 
 \`redlite serve --qwen4\` without \`--native\` runs llama.cpp, which is not included: build llama-server at the

@@ -53,7 +53,9 @@ TASK
   has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
   started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
-  call, 123 answer cut at the output limit, 1 nothing could start.
+  call, 123 answer cut at the output limit, 1 nothing could start (the report says why), 2 a wrong option, a missing
+  key file or an unknown build to start (nothing ran and there is no report: read stderr and correct the command;
+  with a `DELEGATE FAILED` report the 2 is pi's own).
 
 ## The brief
 
@@ -79,6 +81,10 @@ The worker's summary is a claim. Before accepting:
 
 The report lists the worker's last commands with their exit status: a claim that something passes with no such command
 there is unverified. `(no closing report: ...)` means the run ended without a final message.
+
+With `--review N` a second conversation of the same model reviews the work first. Look in each `## Review` section for
+`(the review did not finish: REASON; ...)`: that review was stopped or failed, the work is not reviewed, and the exit
+code is 0 all the same.
 
 Send corrections with the same `--session`: name the file, quote the wrong lines, state what is expected, one point
 per line. Up to three rounds per piece of work. If a point survives two corrections, fix that point yourself and say

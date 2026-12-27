@@ -10,11 +10,13 @@
    the reference byte for byte and end with finish_reason and [DONE]; stream=false must give the same content
 3. state reuse: turn 2' replaces turn 1's answer with another one (right after turn 1: the state must go back to the
    mark after turn 1's prompt), turn 2 extends turn 1 (its answer, then a new user message; after turn 1 again); both report cached tokens, and their greedy answers
-   must equal those of a server started with --no-reuse (cached 0), which runs after this one stops
+   must equal those of a server started with --no-reuse (cached 0), which runs after this one stops; that server also has
+   --api-key-file (dev88: a temporary file with a random key): a chat without the key gets 401, with it 200, /health without it 200
 4. a tool call round trip with thinking on: the model calls get_weather (finish_reason tool_calls, reasoning_content
    present), the result goes back as a tool message, the final answer uses it
    then (dev88) POST /v1/messages/count_tokens must report the input tokens the same body reports as a message with max_tokens 1
-5. SIGINT during a long streamed answer: the stream ends, the server exits 0 ("shut down cleanly")
+5. SIGINT during a long streamed answer: the stream ends with the error event "server is shutting down", without a finish_reason or
+   [DONE] (dev88), and the server exits 0 ("shut down cleanly")
 --state (dev87, instead of 1 to 5): conversations A (a system prompt of about 5000 tokens, a tool, a question of about 1000 more), B (another system
    prompt) on servers with --state-dir DIR, greedy and thinking off. Server 1: A, B, A again (the third request restores A's
    end-of-prompt checkpoint from disk, same text as the first); the server stops. Server 2 on the same DIR: A (restored from
@@ -25,7 +27,7 @@
 --unload (dev88, instead of 1 to 5; needs --ple): --idle-unload 5 with --state-dir and a context of 131072. A two-turn conversation
    on a server that never unloads gives the texts; a second server, on a link to MODEL, answers turn 1, then three times unloads
    and answers turn 2 from the checkpoint on disk, with the same text; the footprint is printed loaded and unloaded. Then the link
-   points at another file: turn 2 is a 500 that says so; pointed back, it answers. Last a SIGINT while unloaded. It loads the
+   points at another file: turn 2 is a 500, the log says why; pointed back, it answers. Last a SIGINT while unloaded. It loads the
    model six times: run it once, never in a loop (docs/WHAT_DID_NOT_WORK.md, "Kernel panics in the GPU driver").
    Prints "QWEN4 UNLOAD CHECK: YES".
 --reserve (dev88, instead of 1 to 5): a state that may not grow past 512 positions (RL_QWEN4_GROW=256, RL_QWEN4_GROW_MAX=512, set
@@ -55,7 +57,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from server_check import count_check, post, stream_chat  # noqa: E402
+from server_check import count_check, key_check, post, random_key, stream_chat  # noqa: E402
 
 BIN = ROOT / ".deps" / "redmetal"
 GROW = int(os.environ.get("RL_QWEN4_GROW") or 0)   # dev88: the step of the state; the run must then see it grow
@@ -243,7 +245,7 @@ def unload_check(args) -> bool:
             link.unlink()
             link.symlink_to(Path(args.model).resolve())
             text, _, _ = stream_chat(port, turn2)
-            results["a replaced model file is refused, then the right one loads"] = status == 500 and b"changed on disk" in data and text == a2
+            results["a replaced model file is refused, then the right one loads"] = status == 500 and b"could not be loaded" in data and text == a2
             wait_unloaded()
         finally:
             rc, err = stop(srv)
@@ -252,6 +254,7 @@ def unload_check(args) -> bool:
                     print("  server:", line)
             if not args.state_dir:
                 shutil.rmtree(state_dir, ignore_errors=True)
+    results["the log says why the replaced file was refused"] = "changed on disk" in err
     results["SIGINT while unloaded"] = rc == 0 and "shut down cleanly" in err
     results["four reloads, each restored from disk"] = err.count("restored from disk") == 4 and err.count("model loaded again in") == 4 \
         and "not stored" not in err and "create failed" not in err
@@ -442,12 +445,12 @@ def main() -> int:
         results["tool round trip"] = ok_tool
         results["count_tokens"] = count_check(port)
         # 5. SIGINT during a long answer
-        got = {}
+        got, events = {}, []
 
         def long_stream():
             try:
                 got["text"], got["usage"], _ = stream_chat(port, {"temperature": 0, "max_tokens": 4000, "reasoning_effort": "off",
-                                                                 "messages": [{"role": "user", "content": COUNT}]})
+                                                                 "messages": [{"role": "user", "content": COUNT}]}, events)
             except Exception as e:  # noqa: BLE001 - reported below
                 got["error"] = repr(e)
         th = threading.Thread(target=long_stream)
@@ -456,19 +459,24 @@ def main() -> int:
     finally:
         rc, err = stop(srv)
     th.join(timeout=60)
-    results["sigint"] = rc == 0 and "shut down cleanly" in err and not th.is_alive() and "error" not in got
-    print(f"SIGINT: rc {rc}, stream ended with {len(got.get('text', ''))} bytes {got.get('error', '')}")
+    last = events[-1] if events else ""
+    cut = "[DONE]" not in events and json.loads(last or "{}").get("error", {}).get("message") == "server is shutting down" and \
+        not any(c["finish_reason"] for e in events for c in json.loads(e).get("choices", []))
+    results["sigint"] = rc == 0 and "shut down cleanly" in err and not th.is_alive() and "error" not in got and bool(got.get("text")) and cut
+    print(f"SIGINT: rc {rc}, stream ended with {len(got.get('text', ''))} bytes {got.get('error', '')}, last event {last}")
     for line in err.splitlines():
         if "prefill" in line or "MTP" in line or "unparsed" in line or "failed" in line:
             print("  server:", line)
 
-    # 3, cold side: the same second turns from a reset state
-    cold, cport = start(args.model, args, "--no-reuse")
-    try:
-        cold2, c2, _ = stream_chat(cport, {**base, "messages": second})
-        cold3, c3, _ = stream_chat(cport, {**base, "messages": other})
-    finally:
-        crc, _ = stop(cold)
+    # 3, cold side: the same second turns from a reset state, on a server that asks for a key
+    with random_key() as (key_file, auth):
+        cold, cport = start(args.model, args, "--no-reuse", "--api-key-file", key_file)
+        try:
+            cold2, c2, _ = stream_chat(cport, {**base, "messages": second}, headers=auth)
+            cold3, c3, _ = stream_chat(cport, {**base, "messages": other}, headers=auth)
+            results["api key"] = key_check(cport, auth)
+        finally:
+            crc, _ = stop(cold)
     cached = lambda u: u.get("prompt_tokens_details", {}).get("cached_tokens", -1)  # noqa: E731
     print(f"turn 2 (extends turn 1): warm cached {cached(u2)}/{u2.get('prompt_tokens')} ttft {t2 * 1000:.0f} ms, cold cached {cached(c2)}: "
           f"{'identical' if warm2 == cold2 else 'DIFFERENT'} {warm2!r}")

@@ -12,6 +12,9 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   temporary repository with a bare origin, a fake `gh`, a fake `package_release.sh` and a fake `vtool`
   (`tests/test_release_script.py`, 21 tests). The line that reads `vtool -show-build` was also run once with the real
   `vtool` on throwaway binaries built for macOS 14.0 and 15.0, and on a missing file.
+- After the final review, on 2026-12-26 on the same Mac: 5 more tests in that file, two of them on the real
+  `package_release.sh --no-build` with stub binaries. On a clean clone with the same stubs, the list, the modes and
+  the checksums of the staged `python/` files are the same as before the change to tracked files.
 - F2, on the same Mac and day: `tests/test_workflows.py` (4 tests, the workflow read as text), a YAML load with
   PyYAML 6.0.1 and `make test` with jinja2 3.1.6 and markdown-it-py 4.2.0 installed (CI installs 3.0.0).
 - Not checked: the new `ci.yml` had not run on GitHub when this was written (it has since: see "First runs on GitHub"), so its expressions, the Linux job's skip guard, the tests on
@@ -37,12 +40,26 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
 A release is refused, with one sentence saying why, from a branch other than `main`, a dirty checkout, a checkout that
 is not `origin/main` after a fetch, versions that disagree, a missing changelog heading, a tag on another commit, an
 existing `dist/` file (`check`, `build`) or a missing one (`publish`), and without a successful hosted Linux and macOS
-job for that commit. `--allow-no-macos-ci` lets a dropped macOS job through with a note. `build` and `publish` then
-check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum macOS of the five binaries.
-`publish` prints its commands and runs them only with `--yes`.
+job for that commit. `--allow-no-macos-ci` lets a macOS job that gave no result through (cancelled, still running, or
+none), with a note that names which. A macOS job that ran and failed is refused with the flag too, unless another run
+or a rerun for the same commit succeeded.
+
+`build` and `publish` then check the tarball: its `.sha256`, the version and commit in `BUILDINFO`, and the minimum
+macOS of the five binaries. The commit is the one the checks were made on, and `HEAD` must still be there: a pull or a
+commit during the build makes `build` fail and remove its tarball. `publish` prints its commands and runs them only
+with `--yes`, and the tag it makes names that commit, not `HEAD`.
+
+The Python part of the tarball (`python/redlite` and the `redlite-worker` skill) holds only files git tracks, with the
+content of the working tree. Ignored and untracked files, which the clean-tree check does not all see, stay out. When
+`scripts/package_release.sh` is run by hand with a tracked file deleted, it fails until the deletion is staged. In a
+source tree without `.git` it copies the two folders whole, without `__pycache__`; nothing runs it that way today.
 
 Limits and traps:
 
+- `HEAD` that moves to another commit and back while `build` runs is not seen, if it is back before `BUILDINFO` is
+  written: the binaries compiled in between are of the other commit. Leave the checkout alone during a build.
+- `gh run view` shows the last attempt of a run. A macOS job that failed and was then rerun, with the rerun cancelled
+  or not finished, counts as cancelled or still running: the flag lets it through.
 - A local tag that differs from the tag of the same name on origin makes `git fetch --quiet --tags` fail without a
   word, and the script says `cannot fetch from origin`. `git fetch --tags origin` without `--quiet` names the tag.
 - A `publish --yes` that fails after `gh release create` succeeded (the download or its checksum) is not resumed: a
@@ -62,8 +79,9 @@ What changed in `.github/workflows/ci.yml`, checked by reading and a YAML load o
 - Both jobs install `markdown-it-py==3.0.0` and `jinja2`, so the three tests that were skipped run. The Linux job fails
   if a test reports one of the two as missing.
 - A manual run takes the macOS runner label (`macos_runner`, default `macos-latest`).
-- On `main` and on a manual run the macOS job also runs `scripts/package_release.sh`; its limit is 60 minutes (45
-  before). The time packaging adds on a hosted runner has not been measured.
+- On `main` and on a manual run the macOS job also runs `scripts/package_release.sh`; its limit is 90 minutes (45
+  before the track, 60 until 2026-12-26, when a run was cancelled at 60). The time packaging adds on a hosted runner
+  has not been measured.
 - A macOS job cancelled with "The job was not acquired by Runner" never ran: rerun it, change nothing.
 
 Trap: `tests/test_site.py` renders every `docs/*.md`, so a broken link in a plan or result page turns the run red.
@@ -80,12 +98,12 @@ track A's result page, which does not exist yet (A page). The quotes are now cod
   replaces, and says so when it drops one.
 - The formula and its template say `depends_on macos: :sonoma` in place of `depends_on :macos`.
 - No bottle is published until the workflow has run with `dry_run=false`: `brew install` is still a source build.
-- Not yet done, after the merge to `main`: the dry run (`gh workflow run bottle.yml -f version=0.11.0 -f
-  dry_run=true`). The workflow can be dispatched only once it is on the default branch.
+- The dry run (`gh workflow run bottle.yml -f version=0.11.0 -f dry_run=true`) passed on 2026-12-25 at the third
+  try (see "First runs on GitHub"); the publish job has never run.
 - After the first published bottle, the README paragraph and the sentence in `scripts/package_release.sh` that say
   there is no bottle change (the texts are in the track page, "After the first published bottle").
-- The runner label `xcode-27` was looked up on 2026-12-25 (GitHub's changelog announces it, arm64 only); no run has
-  used it.
+- The runner label `xcode-27` was looked up on 2026-12-25 (GitHub's changelog announces it, arm64 only); the third
+  dry run poured on it.
 
 ## Start-time checks
 

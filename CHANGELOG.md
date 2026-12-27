@@ -109,6 +109,15 @@ published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.m
 - **The hosted macOS job may take 90 minutes (60 before):** it takes 50 to 58 on GitHub's runner, and three runs of
   two pull requests without native changes were cancelled at the limit on 2026-12-26
   (`docs/WHAT_DID_NOT_WORK.md`). The job was not made shorter.
+- **`scripts/dev/local_ci.sh` stamps every line of its logs with the time,** and the hosted macOS job prints the
+  silences of 5 s or more in the logs of `make native` and `make sanitize`: where that job's time goes.
+- **`redlite-qwen4-metal-test` writes its lines as they come, in a pipe too:** its output was buffered, so the hosted
+  job showed each of its eight suites (281 to 333 s) as one silence before "Metal block choice test", a check that
+  takes 0.1 s of a suite's 16 s on the M4 Max (`docs/WHAT_DID_NOT_WORK.md`). No check changed.
+- **On a pull request the hosted macOS job runs the Qwen4 Metal test once, not three times**
+  (`REDLITE_QWEN4_METAL_RUNS=default`, read by `scripts/build_qwen4_metal.sh`): a suite takes about five minutes on
+  GitHub's GPU and `make native` ran six. The runs on the other kernels and with a state that grows in steps of 8
+  are still done by a push to `main` and by every local build, `scripts/dev/local_ci.sh` included.
 - **`main`'s macOS job was red at 1fc2525:** two tests waited 30 s for a fake server that Python's `HTTPServer` binds
   slowly on GitHub's macOS runner (it looks up the name of its address). The tests' fake servers bind without the
   lookup (`tests/quick_http.py`): `make test` on that runner went from 411 s to 188 s and passes.
@@ -156,6 +165,55 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   in memory (6.4 GiB at 131072 positions).
 - **`redlite serve MODEL`** (llama.cpp) beyond loopback without a key prints the warning the other servers print.
 
+**A fuzz of the server core (dev88 track H).** `redlite-server-fuzz` feeds inputs made to break it to the HTTP core of
+both native servers, without a model (`docs/REDLITE_DEV88_FUZZ.md`). Run on the M4 Max 48 GiB (macOS 27.3.1,
+2026-12-26); it was not run on Linux locally, where the hosted Linux job builds and runs it.
+
+- **What it is:** mutated key files and OpenAI and Anthropic bodies for the parsers and the prompt renderers, bodies
+  at and one past every limit, and raw requests to the whole server with a model output of the request's choice. The
+  same seed gives the same cases; a failure names a file for `--replay`. It runs in `make sanitize` and `make native`
+  with 2,000 iterations: 200 key files, 4,000 bodies, 30 limits and 1,005 requests.
+- **What ran:** 10,000,000 mutated bodies and 603,000 mutated requests under ASan and UBSan, without a report.
+- **Overlapping stop sequences:** with two stop sequences that overlap (`"abc"` and `"b"`), or one that overlaps the
+  opening of a tool call, the answer depended on how the text fell into tokens. The one that is complete first now
+  ends it. No request with overlapping stops has run against a real model.
+- **`Content-Length` is digits only:** `+5` was read as 5 and `-0` as 0. Anything but digits, an empty value too, is
+  now a 400.
+
+**A review of everything since 0.11.0, and its fixes (dev88).** Fifteen defects found by reading and confirmed by a
+second reader (`docs/REDLITE_DEV88_REVIEW.md`); fourteen fixed, each with a test that failed first. Tested without a
+model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-26).
+
+- **An answer cut by a stop of the server is an error (both native servers).** Ctrl-C or SIGTERM during an answer
+  sent the text so far as a finished answer (`finish_reason` `stop`, `stop_reason` `end_turn`); release 0.11.0 does.
+  It is now a 503 `server is shutting down`, or an `error` event on a stream that has started, with no finish chunk,
+  `[DONE]` or `message_stop` after it. A half-written tool call is not sent.
+- **Without an API key, a request sent by a web page is refused (both native servers).** A page open in a browser on
+  the same Mac could post to a local server without a key. A request whose `Origin` is `null`, or `http(s)://` with a
+  host other than `localhost`, `127.0.0.1` or `[::1]`, is now a 403. Clients without `Origin`, installed apps
+  (`app://` and the like), `GET /health` and every server with `--api-key-file` are not affected.
+- **Clients that have left do not fill the queue (both native servers).** Their requests kept their places, so a live
+  request could get `503 server busy` behind nobody. A full queue is now swept of them first.
+- **Less in the log and in an error than before:** client, model and loader text is escaped on every log line of the
+  server core (the opt-in debug line of `RL_SERVER_DEBUG_REUSE` in `redlite-server` still prints token text as it
+  comes); when the model cannot be loaded again after an idle unload, the client gets a fixed sentence, not the
+  loader's message with the file's path.
+- **`redlite delegate`:** a task that starts with `-` or `@` reaches pi as text (pi took it as an option or a file
+  and ended before any request; 0.11.0 too); a `--cwd` that is not a directory is refused before a server is
+  started; a closed terminal or a dropped ssh session (SIGHUP) stops pi, its commands and a server still loading,
+  exit code 129, while a run under `nohup` goes on and a further signal does not cut the clean-up short; the report
+  says when a `--review` conversation did not finish (`the work is NOT reviewed`; the exit code stays 0,
+  `reviews[].ok` is false in `--json`); `~/.cache/redlite` is set to mode 0700, an event log in a folder the caller
+  names to 0600.
+- **`redlite serve --qwen4`** without `--native` accepts llama-server's comma-separated `--host` lists and UNIX socket
+  paths again (0.11.0 did), and a host name that cannot be looked up is one line, not a traceback.
+- **Release tools:** `scripts/release.sh --allow-no-macos-ci` does not waive a macOS CI job that ran and failed;
+  `build` refuses and removes its tarball when `HEAD` moved since the checks, and `publish` tags the checked commit;
+  `scripts/package_release.sh` copies only tracked files of the launcher and the skill, so an ignored file cannot
+  enter the tarball (the packaged Python files are the same as before).
+- **Not fixed here:** without `--ple`, an n-gram table replaced on disk is not noticed by the reload after an idle
+  unload nor by a checkpoint's tag. It goes with the growing state's pull request.
+
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 
 - **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
@@ -164,6 +222,104 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   marked as dated observations of a machine that is no longer available.
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
   or an M4 Pro speed it knows about loses its mark.
+
+**Two more review rounds, and their fixes (dev88).** A second round read the branch of the first fixes through five
+other lenses, and a third read the login service, the options of the servers, how `redlite delegate` reads pi, and the
+commands the pages give: 24 and 19 findings, every one confirmed by a second reader, nine of them important
+(`docs/REDLITE_DEV88_REVIEW.md`). Nine of the second round's were corrected with the first round; its launcher and
+test findings and all nineteen of the third are fixed here: each defect in the code with a test that failed first,
+each gap in the tests with a test that fails on a defect planted for it; two of the nineteen were lines of
+`CLAUDE.md`. Four about the files in `--state-dir` stay open for the pull request that changes the same code. Tested
+without a model; the merged branch (`982c19b`) then ran `scripts/dev/local_ci.sh` and both real-model server checks on
+the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27), and two xhard tasks through `redlite delegate` and the native server:
+both runs ended normally, one solution passed its hidden check (16/16), the other did not (20/30).
+
+- **The launcher imports nothing from the folder it is started in.** Started with `python3 -m redlite.cli`, a
+  project's own `random.py` or `calendar.py` ran inside `redlite` and could stop it; release 0.11.0 does. The
+  checkout's `bin/redlite`, the tarball's alias, the server `redlite delegate` starts and the Homebrew wrapper (from
+  the next formula on) now start it with `python3 -I -c`.
+- **Launcher messages.** `--coder` without a Coder file names `redlite download coder` (and `coder-48gb`), not the
+  Instruct download. `serve`, `run`, `bench` and `sweep` without the llama.cpp engines end in one line and exit 2
+  instead of a traceback: `redlite bootstrap` in a source checkout, `redlite chat MODEL` and `redlite serve --native
+  MODEL` in an installed copy, where `redlite bootstrap` itself now says that it needs a checkout. A model path
+  (except with `serve --qwen4`, which lists the builds it finds) or a `--task-file` path that cannot be found gets one
+  sentence with the full path, `redlite doctor` reports `redlite-server`, and a `REDLITE_PORT` or
+  `REDLITE_DELEGATE_IDLE_UNLOAD` that is not a number is named in one line.
+- **An empty `--host` no longer opens a server.** `--host "$HOST"` with `HOST` unset is every interface, and on `main`
+  after 0.11.0 `redlite serve --qwen4 --native` started it without a key (the release refuses it). The launcher now
+  treats it as `0.0.0.0` (without a key `serve --qwen4 --native` is refused, the others warn), and both native servers
+  refuse an empty host with one line. A `--host` that is not given stays 127.0.0.1.
+- **`redlite-server` refuses before it loads.** A busy port, a host that cannot be resolved and a `--state-dir` it
+  cannot use end it before the model is read, as in `redlite-qwen4-server`. An unusable `--state-dir` was a warning
+  and is now exit code 1. `redlite serve --native` looks at the port before it starts the server.
+- **`--batch` has a stated limit for Qwen3-Next.** Above 3276 tokens (32768 / top-k) a prompt chunk of that length
+  failed with `invalid batched top-k pair layout` whenever the expert cache had 1024 slots or more, which the 4096 MiB
+  default has (seen on the M4 Max with the binary of 2026-12-26 on a 5596-token prompt, with every expert resident and
+  with the 4096 MiB cache); release 0.11.0 has the same code. `redlite-server` and `redlite-generate` now refuse the
+  value at the start (Metal backend).
+- **A refused option value is named.** `redlite-server` and `redlite-generate` print `invalid value for --port: 70000`
+  where they ended with exit code 2 and no output. The banner of `redlite serve --qwen4 --native` no longer says "two
+  drafts" when `--engine-args` sets the MTP options.
+- **`redlite service status` does not take another program for the service.** When `/health` answers but the job is
+  not loaded or not running, it says that something else answers on HOST:PORT, gives launchd's state and exits 1 (it
+  exited 0). `redlite service` and `redlite delegate` ask their own server directly: with `http_proxy` set they asked
+  the proxy and took a running server for absent, and `urllib` reads a proxy from System Settings the same way (that
+  one was not run). The note of `service install` about a folder macOS protects is printed also when a link leads
+  there. Tested with a fake `launchctl`, a local stand-in server and dry runs; the service has not been installed on a
+  Mac.
+- **`redlite delegate` reads pi's stream whole and always ends.** An event of pi that holds U+2028, U+2029 or U+0085
+  was split and dropped, so a cut answer with one in it was reported as done; a byte that is not UTF-8 lost the report
+  and the event log; much output on pi's stderr blocked the run; a pi that did not end on SIGTERM kept `delegate`
+  waiting for ever. Release 0.11.0 has all four. The stream is now split at line feeds only, such bytes are replaced,
+  stderr goes to a file, and pi is killed 5 s after the SIGTERM; a Ctrl-C or SIGTERM to `delegate` during those waits
+  leaves nothing of pi's process group behind. The event log keeps only the newest update of each tool call. With
+  `--review`, the commit range starts before the task, and the report names the files the reviewer changed and its
+  event logs. The loop guard wants the copies to fill 2000 characters, so a drafted 16 by 16 grid of zeros passes (one
+  from about 24 by 24 on can still stop the run), and it compares text without spaces by character. Exit code 2 (a
+  wrong option, a key or task file that is not there, an unknown build to start: nothing started, no report) is
+  documented.
+- **Five things that could break without a test noticing now have one.** Every helper that stops the echo server in
+  `tests/test_native_server*.py` checks its exit status, and `FakeServer.stop()`, which all but one test use, also
+  looks for a sanitizer report on its stderr, so a report or a crash during the shutdown fails `make sanitize`; a
+  server that has to be killed 10 s after SIGINT fails too. One test checks that all four `redlite serve` paths hand
+  `--api-key-file` to their engine. The lock that keeps `redlite delegate` at one server per port is checked while the
+  server loads. The `count_tokens` limit is checked where it grows with the context (`redlite-server-fake --context
+  N`). `scripts/dev/server_check.py` and `scripts/dev/qwen4_server_check.py` start one server with a key file and
+  check that it asks for the key.
+- `CLAUDE.md` gave 512 as `redlite-generate`'s default `--batch` (2048 since dev34) and two runs of the Qwen4 Metal
+  test (three).
+
+**A check of the GPU before a measurement (dev88).** `scripts/dev/gpu_clamp.sh` runs a fixed GPU job for ten seconds
+and reads what macOS's controllers did during it (the GPU's performance states, the state its boost controller asked
+for, the states the thermal manager imposed, the peak-power target, the fans, the kernel's thermal power budget):
+exit 0 when the GPU ran at what was asked, 1 when it ran more than one state below it. `scripts/dev/bench_m4.sh` and
+`scripts/dev/xhard_run.sh` run it first and stop on a held-back GPU (`REDLITE_ANY_GPU=1` measures anyway);
+`xhard_run.sh` also writes its verdict before and after a run. Written after a day of timings on a GPU the thermal
+manager held at a third of its speed with the fans at 0 rpm (M4 Max, 2026-12-25, `docs/WHAT_DID_NOT_WORK.md`).
+Both verdicts were seen on that Mac on 2026-12-26: held back at 08:30 (16.34 ms per job, mean state P6.7 against
+P10 asked, fans at 0 rpm) and full at 10:15, thirteen minutes after a restart (11.59 ms per job, state P15, the
+fans asked to turn).
+
+**The GPU job lock follows the whole job (dev88).** Development tooling;
+tested without a GPU or a model (`tests/test_gpu_job.py`).
+
+- **`scripts/dev/gpu_job.sh` keeps the lock until the job's process group is empty** (a process the job moves to its
+  own session is not seen). A TERM, INT or HUP to it goes to the job's whole process group, not only to its first
+  process; what a job leaves running gets two seconds and a TERM; the job of a killed script is waited for. The lock
+  names its holder and the job's group in a file name (`pid.PID.GROUP`), which the job itself writes before it starts,
+  and a script removes the lock only by removing that file first, so it cannot take away a lock that has changed
+  hands. A lock from before a restart of the Mac is taken over (tested with a made-up boot id, not a restart). Waits,
+  takes, releases, take-overs and losses are logged next to the lock (`gpu.lock.log`). Written after a job ran twice
+  without the lock on the M4 Max on 2026-12-26 (`docs/WHAT_DID_NOT_WORK.md`). A job started from a terminal now gets
+  `/dev/null` as its input, and one started with any other input gets that input. A lock made by the script before
+  this change is respected while that script lives, so the two versions can run side by side.
+- **Scripts that wait for the lock are served in the order they came** (`gpu.lock.queue`, one file per waiting
+  script; the lock directory alone still decides who runs). A script that asks again goes to the back, so a sequence
+  of short jobs no longer keeps the others out: on the M4 Max in the night of 2026-12-26 one such sequence took the
+  lock 20 times in a row over 91 minutes while up to five jobs waited, one for more than three hours
+  (`docs/WHAT_DID_NOT_WORK.md`). A sequence that must not be interrupted is one job (`gpu_job.sh bash sequence.sh`).
+  A waiting script that is gone, or that has not looked for five minutes, is passed over; one whose queue file is
+  lost writes it again and keeps its place.
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per

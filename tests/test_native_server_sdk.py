@@ -37,20 +37,18 @@ class SdkCase(unittest.TestCase):
         clean["NO_PROXY"] = "127.0.0.1"   # also keeps macOS's system proxy out
         cls.env = mock.patch.dict(os.environ, clean, clear=True)
         cls.env.start()
+        cls.addClassCleanup(cls.env.stop)
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.binary = fake_binary(Path(cls.tmp.name))
         key = Path(cls.tmp.name) / "key"
         key.write_text(KEY + "\n")
         cls.json_srv = FakeServer(cls.binary, "--tool-format", "json", "--api-key-file", str(key))
+        cls.addClassCleanup(cls.json_srv.stop)
         cls.qwen4_srv = FakeServer(cls.binary, "--tool-format", "qwen4", "--api-key-file", str(key))
+        cls.addClassCleanup(cls.qwen4_srv.stop)
         cls.slow_srv = FakeServer(cls.binary, "--token-delay-ms", "20", "--ping-ms", "100")
-
-    @classmethod
-    def tearDownClass(cls):
-        for srv in (cls.json_srv, cls.qwen4_srv, cls.slow_srv):
-            srv.stop()
-        cls.tmp.cleanup()
-        cls.env.stop()
+        cls.addClassCleanup(cls.slow_srv.stop)
 
 
 def ask(content, **extra) -> dict:

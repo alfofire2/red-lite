@@ -494,9 +494,12 @@ after it, and the runs are steady but well below run `c1b` of the same morning (
 What was seen after the runs ended (M4 Max 48 GiB, 2026-12-25): from a full wake at 12:27 the GPU of this Mac stayed in
 its lowest performance states during decode (P1 to P4 of 15, 3.4 to 7.6 W where normal decode draws about 38 to 40 W; a
 token's command buffer took 44.7 ms of GPU time instead of about 12), with the die at 41 C, no thermal pressure reported,
-low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause, not known
-that day, was macOS's thermal manager, which held the GPU back until a restart on 2026-12-26. So every time on this page
-taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the footprints (GiB) and the bit-identity results are not affected.
+low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause was
+found the night after: macOS's thermal manager held the GPU back while both fans stood at 0 rpm, and its first sign
+in the system log is at 12:23:15, four minutes before that wake (`docs/WHAT_DID_NOT_WORK.md`, "Speed measured on a
+GPU that macOS's thermal manager held back"; `scripts/dev/gpu_clamp.sh` tells it in ten seconds). So every time on this
+page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the footprints (GiB) and the
+bit-identity results are not affected.
 
 ## Entries for shared files
 

@@ -241,6 +241,12 @@ rl_engine *rl_engine_open(const char *model_path, const rl_engine_config *cfg_in
     if (in->top_k == 0 || in->top_k > RL_ENGINE_MAX_TOPK || in->top_k > in->n_expert) {
         set_error(error, cap, "top-k out of range"); rl_engine_close(e); return NULL;
     }
+    /* dev88: redmetal_topk_pool_encode_batched takes 512 * 64 (expert, token) pairs, and the prefill can put a whole chunk
+     * into one plan: refused here, before a weight is read, not at the first long prompt */
+    if (e->cfg.enable_gpu && (uint64_t)e->cfg.prefill_batch * in->top_k > 32768u) {
+        if (error && cap) snprintf(error, cap, "--batch %u: at most %u (32768 / top-k)", e->cfg.prefill_batch, 32768u / in->top_k);
+        rl_engine_close(e); return NULL;
+    }
     if (in->rope_dims > in->head_dim || in->rope_dims % 2u) { set_error(error, cap, "unsupported RoPE dims"); rl_engine_close(e); return NULL; }
 
     if (!rl_native_layer_map_audit(model_path, &e->layer_map, error, cap)) { rl_engine_close(e); return NULL; }

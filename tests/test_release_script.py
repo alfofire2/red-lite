@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,8 +43,10 @@ set -euo pipefail
 if [[ $# -ne 0 ]]; then echo "package_release.sh was given $*" >&2; exit 1; fi   # build never passes --no-build
 cd "$(dirname "$0")/.."
 mkdir -p .deps/{NAME}/bin dist
+if [[ "${{FAKE_MOVE:-}}" == before ]]; then git commit -q --allow-empty -m moved; git push -q origin main; fi
 for b in {BINARIES}; do echo x > .deps/{NAME}/bin/$b; done
 printf 'version  %s\\ncommit   %s\\nminos    14.0\\n' "${{FAKE_VERSION:-{V}}}" "${{FAKE_COMMIT:-$(git rev-parse --short HEAD)}}" > .deps/{NAME}/BUILDINFO
+if [[ "${{FAKE_MOVE:-}}" == after ]]; then git commit -q --allow-empty -m moved; fi
 if [[ -n "${{FAKE_NO_BUILDINFO:-}}" ]]; then rm .deps/{NAME}/BUILDINFO; fi
 tar -czf dist/{NAME}.tar.gz -C .deps {NAME}
 (cd dist && shasum -a 256 {NAME}.tar.gz > {NAME}.tar.gz.sha256)
@@ -136,7 +139,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.write("VERSION", V + "\n\n")
         self.refused("the tree is not clean")
         self.git("checkout", "-q", "VERSION")
-        self.write("redlite/stray.py", "x = 1\n")   # untracked: package_release.sh would ship it
+        self.write("redlite/stray.py", "x = 1\n")   # untracked
         self.refused("the tree is not clean")
         self.git("config", "status.showUntrackedFiles", "no")
         self.refused("the tree is not clean")
@@ -196,6 +199,21 @@ class ReleaseScriptTests(unittest.TestCase):
         for jobs in ("linux=failure,macos=success", ""):
             self.refused("no successful Linux CI job", "check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
 
+    def test_a_macos_job_that_failed_is_not_waived(self):
+        for flag in (("--allow-no-macos-ci",), ()):
+            for jobs in ("macos=failure", "macos=failure,macos=cancelled"):
+                err = self.refused("the macOS CI job for ", "check", V, *flag, FAKE_GH_JOBS="linux=success," + jobs)
+                self.assertIn(" failed", err)
+        self.assertEqual(self.release("check", V, FAKE_GH_JOBS="linux=success,macos=failure,macos=success").returncode, 0)
+
+    def test_the_macos_refusal_and_the_note_name_what_was_found(self):
+        for jobs, found in ((",macos=cancelled", "cancelled"), (",macos=", "still running"), ("", "none")):
+            jobs = "linux=success" + jobs
+            self.assertIn(f"(found: {found})", self.refused("no successful macOS CI job", FAKE_GH_JOBS=jobs))
+            r = self.release("check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"(found: {found})", r.stdout)
+
     def test_refuses_when_origin_or_gh_cannot_be_read(self):
         self.refused("cannot read the CI runs with gh", FAKE_GH_JOBS="error")
         self.git("remote", "set-url", "origin", str(self.repo / "nowhere"))
@@ -216,6 +234,14 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(list((self.repo / "dist").iterdir()), [])
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+    def test_build_refuses_when_head_moves_during_the_build(self):
+        for when in ("before", "after"):   # BUILDINFO is written: "before" gives it the new commit
+            self.git("push", "-q", "origin", "main")
+            proven = self.git("rev-parse", "--short", "HEAD")
+            err = self.refused("HEAD moved to ", "build", V, FAKE_MOVE=when)
+            self.assertIn(f"the checks were made on {proven}", err)
+            self.assertEqual(list((self.repo / "dist").iterdir()), [], when)
+
     def test_publish_refuses_before_build_and_without_its_notes(self):
         self.refused(f"dist/{NAME}.tar.gz is missing; run build first", "publish", V, "--notes", self.notes())
         r = self.release("publish", V, "--notes", "nowhere.md")
@@ -233,6 +259,8 @@ class ReleaseScriptTests(unittest.TestCase):
         notes = self.notes()
         r = self.release("publish", V, "--notes", notes)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # the tag names the commit the checks were made on, not whatever HEAD is by then
+        self.assertIn(f"git tag -a v{V} -m Red\\ Lite\\ {V} {self.git('rev-parse', 'HEAD')}\n", r.stdout)
         self.assertIn(f"git push origin v{V}", r.stdout)
         self.assertIn(f"gh release create v{V} dist/{NAME}.tar.gz", r.stdout)
         self.assertIn(f"bottle.yml -f version={V} -f dry_run=false", r.stdout)
@@ -269,6 +297,68 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(self.release("build", V).returncode, 0)
         self.commit_and_push()
         self.refused("BUILDINFO names commit", "publish", V, "--notes", self.notes(), "--yes")
+
+
+class PackageCopyTests(unittest.TestCase):
+    """The real package_release.sh --no-build in a temporary repository, with stub binaries: what it takes as Python."""
+    SKILL = "integrations/claude-code/redlite-worker"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo, tools = Path(tmp.name) / "work", Path(tmp.name) / "tools"
+        # stand-ins, so that the test also runs on Linux
+        for path, text in ((tools / "uname", 'if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi'), (tools / "xcrun", "echo clang"),
+                           *((self.repo / ".deps/package/build" / b, "exit 0") for b in BINARIES.split())):
+            self.write(path, "#!/bin/sh\n" + text + "\n")
+            path.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        (self.repo / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts" / "package_release.sh", self.repo / "scripts")
+        for rel in ("LICENSE", "NOTICE.md", "redlite/__init__.py", "redlite/sub/a b.py", self.SKILL + "/SKILL.md"):
+            self.write(self.repo / rel, "committed\n")
+        self.write(self.repo / "VERSION", V + "\n")
+        self.write(self.repo / ".gitignore", ".deps/\ndist/\n*.log\n")
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def packaged(self):
+        """The files under python/ in the tarball, with their text."""
+        r = subprocess.run(["bash", str(self.repo / "scripts" / "package_release.sh"), "--no-build"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prefix = f"{NAME}/python/"
+        with tarfile.open(self.repo / "dist" / f"{NAME}.tar.gz") as t:
+            return {m.name[len(prefix):]: t.extractfile(m).read().decode() for m in t if m.isfile() and m.name.startswith(prefix)}
+
+    def test_only_tracked_files_as_they_are_in_the_working_tree(self):
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True, env=self.env)
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True, env=self.env)
+        self.write(self.repo / "redlite/__init__.py", "edited\n")
+        for rel in ("redlite/run.log", "redlite/.DS_Store", self.SKILL + "/a.log"):   # ignored, untracked, ignored
+            self.write(self.repo / rel, "private\n")
+        self.assertEqual(self.packaged(), {"redlite/__init__.py": "edited\n", "redlite/sub/a b.py": "committed\n",
+                                           self.SKILL + "/SKILL.md": "committed\n"})
+
+    def test_the_install_alias_imports_nothing_from_the_current_folder(self):
+        from shadow_cwd import run_in_shadow
+        self.packaged()
+        with tarfile.open(self.repo / "dist" / f"{NAME}.tar.gz") as t:
+            text = t.extractfile(f"{NAME}/INSTALL.md").read().decode()
+        self.assertNotIn("-m redlite", text)
+        alias = re.search(r'^    alias redlite="[^"]*"', text, re.M).group(0)
+        r, imported = run_in_shadow(alias.replace(f"$PWD/{NAME}/python", str(ROOT)) + "\nredlite delegate --help\n")
+        self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
+        self.assertIn("usage: redlite delegate", r.stdout)
+
+    def test_without_git_the_folders_are_copied_whole(self):
+        self.write(self.repo / "redlite/more.txt", "x\n")
+        self.write(self.repo / "redlite/__pycache__/a.pyc", "x\n")
+        self.assertEqual(sorted(self.packaged()), [self.SKILL + "/SKILL.md", "redlite/__init__.py", "redlite/more.txt",
+                                                   "redlite/sub/a b.py"])
 
 
 class RepositoryVersionTests(unittest.TestCase):
