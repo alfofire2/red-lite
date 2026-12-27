@@ -715,6 +715,22 @@ them.
   changed copies of the script (no turn check, order by pid, no refresh, no rewrite, the old counter, no five-minute
   rule, one slash) each fail the test meant for them. Known and left: the order and the five minutes follow the
   wall clock.
+- **Six traps the second and third review rounds found (dev88).** (1) `python3 -m redlite.cli` puts the current folder
+  first on `sys.path`: started inside a project that has its own `random.py` or `calendar.py`, the launcher imported
+  it, and ran it or stopped on it. `python3 -I -c`, with the root as an argument, imports nothing from there. (2)
+  `str.splitlines()` also splits at U+2028, U+2029 and U+0085, which a JSON string may hold unescaped: `redlite
+  delegate` cut pi's events at them, dropped both halves as unparsable, and with them the event that said an answer
+  was cut at the output limit, so the run was reported as done. Split at `"\n"`. (3) `urllib`'s default opener asks
+  the proxy of the environment, and on macOS the one of System Settings, also for 127.0.0.1: with `http_proxy` set,
+  `redlite service install` waited its 600 s for a server that was up. And `urlopen` keeps its opener for the life of
+  the process: a test that set the proxy variables after an earlier `urlopen` passed without the fix, until it cleared
+  the kept opener. (4) A test helper that stops its server and does not look at the exit status hides a crash or a
+  sanitizer report of the shutdown path: of the protocol tests only the few about shutdown looked. The helper now
+  fails the test; the sanitized run showed nothing that had been hidden. (5) A helper that looks for a sanitizer
+  report by its words must skip the server's own log lines, which can quote a client: its first version failed a
+  request whose text held `AddressSanitizer`. (6) A job that a script starts with `&` inherits an ignored SIGINT: nine
+  tests that stop the echo server with SIGINT failed in such a job and passed in the foreground, until the tests set
+  the signal back themselves.
 
 ## Not reached, blocked or not attempted
 

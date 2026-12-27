@@ -12,6 +12,9 @@ engines and a fake pi, the release scripts in temporary repositories with a fake
 against a stand-in server on localhost. The fixed server core then ran once against a real model (section *How the
 fixes were checked*).
 
+Two more rounds followed, on the evening of 2026-12-26 and on 2026-12-27 (sections *A second round* and *A third
+round*): 24 and 19 more findings, every one confirmed, all fixed but four that wait for track C3.
+
 ## What was read
 
 | Review | What it read | Findings |
@@ -160,21 +163,66 @@ Corrected in this pull request, because they are about the fixes above or about 
   changelog on "no real model", the release page on the bottle's dry run and on the CI limit, the README's exit codes
   of `delegate`, the sub-agent page on the skill's advice.
 
-Open, each for a pull request of its own:
+Fixed on 2026-12-27 (pull request 127), each with a test that failed first:
+
+| What was wrong | What happens now |
+| --- | --- |
+| Started with `python3 -m` (the checkout's `bin/redlite`, the tarball's alias, the Homebrew wrapper, the server `delegate` starts), the launcher imported Python files from the current folder: a project's own `random.py` broke it or ran inside it. Important; release 0.11.0 does | It starts with `python3 -I -c '...' ROOT ARGS` and imports nothing from that folder. The Homebrew wrapper that 0.11.0 installed keeps the old form until the next formula |
+| `serve --native --coder` and `chat --coder` without a Coder file named the download of the Instruct model. Important | They name `redlite download coder` and `coder-48gb` |
+| Launcher commands that need the llama.cpp engines ended in a traceback when they were missing, and the advice `redlite bootstrap` cannot work in an installed copy. Important | One line that fits the installation, exit 2; `redlite bootstrap` outside a checkout says that it needs one |
+| A mistyped model or brief path gave a bare path or a traceback; `redlite doctor` did not report `redlite-server`; a bad `REDLITE_PORT` made every command a traceback | One sentence with the full path, exit 2; `native_redlite_server` in `doctor`; the variable and its value in one line, exit 2 |
+| No test noticed a sanitizer report, a crash or a hang of the echo server while it shut down | `FakeServer.stop()`: any status but 0, a report on stderr or a kill after 10 s fails the test or its class |
+| No test noticed a `redlite serve` path that does not hand `--api-key-file` to its engine, nor a real server that reads the key file and does not hand the key to the core | One test over all four paths; `server_check.py` and `qwen4_server_check.py` check 401 without the key, 200 with it and an open `/health` (they need a model) |
+| No test noticed the one-server-per-port lock released before the server had loaded, nor a `count_tokens` limit that no longer grows with the context | `test_the_lock_is_held_while_the_server_loads`; `test_the_count_limit_grows_with_the_context`, at a context of 262144 |
+
+The sanitized protocol tests, run with the stricter helper, showed no report that had been hidden until then.
+
+Still open, for the pull request of track C3, which changes the same code:
 
 | What | Where | Weight |
 | --- | --- | --- |
 | After an upgrade, or a change of `--mtp` or `--batch`, an old checkpoint in `--state-dir` is neither restored nor replaced: its prompt is read cold every time until the size limit evicts the file | `native/redlite_native_qwen4_server_cli.c` | important |
-| Started with `python3 -m` (the checkout's `bin/redlite`, the tarball's alias, the Homebrew wrapper, the server `delegate` starts), the launcher imports Python files from the current folder: a project's own `random.py` breaks it or runs inside it | `bin/redlite`, `redlite/worker.py` | important |
-| `serve --native --coder` and `chat --coder` without a Coder file name the download of the Instruct model | `redlite/cli.py` | important |
-| Launcher commands that need the llama.cpp engines end in a traceback when they are missing, and the advice `redlite bootstrap` cannot work in an installed copy | `redlite/runner.py`, `redlite/cli.py` | important |
 | `redlite-server` and `redlite-generate`: a checkpoint larger than `--state-max-mib` removes every other checkpoint and then itself; Qwen3 checkpoints have no checksum; a checkpoint write that is killed leaves a `.tmp` file for good | `native/redlite_native_statecache.c` | minor |
-| A mistyped model or brief path gives a bare path or a traceback; `redlite doctor` does not report `redlite-server`; a bad `REDLITE_PORT` makes every command a traceback | `redlite/cli.py`, `redlite/runner.py` | minor |
-| Five gaps in the tests: a sanitizer report while the echo server shuts down is not seen; nothing checks that the key reaches llama-server, nor that the two real servers hand it to the core; the one-server-per-port lock is not checked while a server loads; the `count_tokens` limit that grows with the context has no test | `tests/` | minor |
 
 What that round ran and found sound: the Anthropic event stream on twelve kinds of ending, and a storm of SIGTERMs
 with requests running, queued, half sent and counting, on ASan and ThreadSanitizer builds of the echo server: every
 process exited, every live client got an answer or an error, no report.
+
+## A third round, on 2026-12-27
+
+A third round read what the second had not: the login service against launchd's states, every option of the two native
+servers and of the launcher's `serve`, how `redlite delegate` reads pi's event stream and stops pi, and the command
+lines the pages give. Nineteen findings, each confirmed by a second reviewer who ran it or showed it in the code; five
+are important. All are fixed in pull request 127, each with a test that failed first (the two about `CLAUDE.md` are
+corrections of its text). The last column says whether release 0.11.0 has the defect, where that was read in its code.
+
+| | What was wrong | What happens now | In 0.11.0 |
+| --- | --- | --- | --- |
+| S0, important | `redlite service status` printed another program's `/health` as the service's own and exited 0 while the job was not loaded or kept failing; with a key file it advised `uninstall`, which does not stop the other program | It says that something else answers on HOST:PORT, gives launchd's state and the next step, and exits 1 | no: the service is new |
+| S1 | The launcher's probes of its own server used the proxy of the environment or of macOS: `service install` waited 600 s, `service status` and `delegate` saw no server | One opener without proxies for every probe of a local server | `delegate`'s probe: yes |
+| S2 | `service install` printed no note about a folder macOS protects when a link leads there | The path is compared as given and resolved; the plist keeps the link | no |
+| O0, important | An empty `--host` (`--host "$HOST"` with `HOST` unset) is every interface, and `redlite serve --qwen4 --native` started it without a key | The launcher treats it as 0.0.0.0: refused without a key, or a warning. Both native servers refuse an empty host | the start without a key: no |
+| O1, important | Qwen3-Next: a `--batch` above 3276 was accepted, then every prompt chunk above 3276 tokens failed with `invalid batched top-k pair layout` | Refused at the start with the Metal backend: `--batch N: at most 3276 (32768 / top-k)` | yes |
+| O2 | `redlite-server` and `redlite-generate` ended with exit code 2 and no line for a bad option value | `invalid value for OPTION: VALUE`, exit code 2 | not read |
+| O3 | `redlite-server` loaded the model before it found its port busy, its host wrong or its `--state-dir` unusable | Port and `--state-dir` come before the model; an unusable `--state-dir` is exit code 1 (it was a warning); `serve --native` checks the port first | yes |
+| W0, important | `redlite delegate` split pi's event stream with `splitlines()`: an event that held U+2028, U+2029 or U+0085 was dropped, and a cut answer became `DELEGATE DONE` | The stream is split at line feeds only | yes |
+| W1, important | A pi that does not end on SIGTERM, or a process it left on its output, kept `delegate` waiting for ever | SIGKILL 5 s after the SIGTERM; a few seconds for the rest of the output once pi has exited | yes |
+| W2 | More than a pipe's worth on pi's stderr blocked the run until the time limit | stderr goes to a temporary file, its end is read afterwards | not read |
+| W3 | One byte that is not UTF-8 in pi's stream gave a traceback, no report and no event log | Such bytes are replaced | yes |
+| W4 | Every update of a printing command was kept in the event log, about 1 MB/s | Only the newest update of each tool call | not read |
+| W5 | With `--review`, the files the reviewer changed were only in `--json`, its event logs nowhere | Both are in the report | not read |
+| W6 | After a fix round the report's commit range left out the task's commits | From the HEAD before the task to the HEAD after the last fix | not read |
+| W7 | The loop guard stopped a drafted grid of equal values and missed a loop in text without spaces | The copies must fill 2000 characters; text without spaces is compared by character | not read |
+| C0 | `delegate`'s exit code 2 (a wrong option or argument, nothing started) was in no list | In `--help`, the guide, the README and the skill | not read |
+| C1 | The banner of `serve --qwen4 --native` said "two drafts, first-draft gate 0.7" whatever `--engine-args` set | `MTP as given in --engine-args` | yes |
+| C2 | `CLAUDE.md` gave 512 as `redlite-generate`'s default `--batch`; it is 2048 since dev34 | Corrected | |
+| C3 | `CLAUDE.md` said the Qwen4 Metal test runs twice; it runs three times | Corrected | |
+
+Limits that stay, and are named in the pages: the loop guard can still take a grid from about 24 by 24 on, or a long
+table or log whose lines differ in one word, for a loop, and does not find a loop in one long run of Latin characters
+without a space; a process that a command of pi moved to a session of its own goes on after the run; `--batch` is
+refused only with the Metal backend, so not on Linux; with a bounded expert cache a chunk above 3276 tokens could work
+while its tokens kept to few experts, and is refused now as well.
 
 ## Scope boundary
 
@@ -182,7 +230,10 @@ process exited, every live client got an answer or an error, no report.
   fake `gh`.
 - **Validated on a real model:** only the server core's fixes, once, by the Qwen4 server check on ISTA IQ3_S with MTP
   depth 2 on the Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-26). `redlite-server` (Qwen3-Next) shares the core and
-  was not run with a model after the fixes.
+  was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the merged fixes
+  (`00c6459`) ran `scripts/dev/local_ci.sh` and three checks with a model on the same Mac, all passing: the Qwen4
+  server check with MTP depth 2, the idle unload check, and `scripts/dev/server_check.py` on Qwen3-Next IQ2_XXS.
+SEQUENCE_OF_THIS_PULL_REQUEST
 - **Not run:** a browser against a server without a key (the rule for `Origin` was tested with hand-made requests); a
   restart of the login service under a running request (the service has never been installed on a Mac); the real
   llama-server with a list or a socket path as host; a real release, the real `gh` or `origin`; a Mac with 24 GiB;
