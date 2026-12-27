@@ -958,7 +958,7 @@ typedef struct {
      * the two- / three-row pass runs; vrows: the rows of the pass being encoded (0 outside one). The pipelines' [k]
      * take k + 2 vectors. */
     int verify, verify3;
-    int vconc;                          /* dev88: verify passes on a concurrent encoder (default; RL_QWEN4_VERIFY_CONC=0: serial) */
+    int vconc;                          /* dev88: RL_QWEN4_VERIFY_CONC: verify passes on a concurrent encoder */
     uint32_t vgroups;                   /* RL_QWEN4_VERIFY_GROUPS: the groups of dispatches that may overlap (Q4G_*) */
     int enc_conc;                       /* the open encoder is concurrent (a verify pass with vconc) */
     uint32_t grp_open;                  /* the groups open now; 0: a barrier follows every dispatch */
@@ -1783,7 +1783,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 if (!ok) { if (k) g->verify3 = 0; else g->verify = 0; }
             }
             g->verify3 = g->verify3 && g->verify;
-            const char *vc = getenv("RL_QWEN4_VERIFY_CONC"); g->vconc = !vc || atoi(vc) != 0;
+            const char *vc = getenv("RL_QWEN4_VERIFY_CONC"); g->vconc = vc && atoi(vc) != 0;
             const char *vg = getenv("RL_QWEN4_VERIFY_GROUPS"); g->vgroups = vg ? (uint32_t)strtoul(vg, NULL, 0) : Q4G_EXPERTS;
             g->stats.verify = g->verify ? 1u : 0u;
             g->stats.verify3 = g->verify3 ? 1u : 0u;
@@ -2171,7 +2171,7 @@ static id<MTLComputeCommandEncoder> q4m_encoder(Q4Metal *g, id<MTLCommandBuffer>
 }
 
 /* dev88: every dispatch of these encoders goes through the two functions below. On a concurrent encoder (a verify pass with
- * vconc) a barrier follows each one, unless a group of independent dispatches is open. */
+ * RL_QWEN4_VERIFY_CONC) a barrier follows each one, unless a group of independent dispatches is open. */
 static void q4m_after(Q4Metal *g) {
     g->n_disp++;
     if (g->enc_conc && !g->grp_open) [g->enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
