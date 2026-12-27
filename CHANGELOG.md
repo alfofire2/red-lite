@@ -355,9 +355,10 @@ without a real `hf` and without the network (fakes, sparse files, the echo backe
 - **Native servers: typed tool arguments for the schemas pydantic and MCP tools write.** An argument whose schema
   leaves no room for text reaches the client as a JSON value also when the schema is not a plain `"type": "..."`: a
   list of types, `anyOf` / `oneOf` / `allOf`, `enum`, `const`, a `$ref` into `$defs` or `definitions`, or an object or
-  array schema without a type. The value arrived as a string and the client's validation refused the call. Both
-  routes, the Qwen4 and the Qwen3-Coder formats. Where text has no room, `True`, `False` or `None` alone is read as
-  `true`, `false` or `null` (`docs/REDLITE_DEV87_SERVER.md`, section 4).
+  array schema without a type. The value arrived as a string, and the client's validation could refuse the call
+  (pydantic refuses a list or an object given as text). Both routes, the Qwen4 and the Qwen3-Coder formats. Where text
+  has no room, `True`, `False` or `None` alone is read as `true`, `false` or `null` (`docs/REDLITE_DEV87_SERVER.md`,
+  section 4).
 - **An interrupted `redlite download` no longer promises to resume.** `hf` (huggingface_hub 1.29.0) starts an
   interrupted file from the beginning. The launcher says that it may, and waits for `hf` after Ctrl-C: before, it
   killed `hf` after 0.25 s, which could leave a partial file of many GB that nothing reuses. When partial files are
@@ -372,7 +373,8 @@ without a real `hf` and without the network (fakes, sparse files, the echo backe
 - **A cut model file is refused** by `chat`, `serve --native`, `serve --qwen4` and `service install`: a file of the
   catalog (a split build: all its parts together) that is more than 0.01 GB smaller than the catalog says. A larger
   file passes, and `REDLITE_SKIP_SIZE_CHECK=1` starts a file as it is. Files that are not in the catalog are not
-  checked. The catalog's size of Q4_K_M is 48.41 GB (it said 48.40).
+  checked, nor are MTP heads, nor an Unsloth Qwen4 build whose own second part is missing. The catalog's size of
+  Q4_K_M is 48.41 GB (it said 48.40).
 - **`plan`, `run`, `serve`, `bench`, `sweep`:** a folder is an error, a split model counts all its parts and a missing
   one is named. A Qwen4 file given to these commands, to `chat` or to `serve --native` ends in
   `this is a Qwen4 file: redlite serve --qwen4 PATH [--native]`.

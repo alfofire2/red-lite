@@ -95,11 +95,15 @@ without `string` (a list of types too), `enum` or `const` without a string, `any
 be text, `allOf` with a branch that is not, or no `type` but `properties`, `items`, `required` or
 `additionalProperties`; a `$ref` to `#/$defs/NAME` or `#/definitions/NAME` is followed, up to 16 in a row. It stays a
 string when text is allowed (an integer or a string: `5` is `"5"`), when it is not JSON, and when the schema says
-nothing: empty, only a description, or a `$ref` that is circular, missing or of another form. llama.cpp reads an empty
-schema as JSON. `True`, `False` or `None` alone, where text has no room, is read as `true`, `false` or `null`. Until
-dev89 only a plain `"type": "..."` gave a typed value. A list or an object the model wrote with other spacing than
-`["a", "b"]`, a `True`, `False` or `None`, and in the Qwen4 format a number such as `1e5` (`100000.0`) are written
-back in JSON's usual form in the next prompt, so the server then reads that turn again instead of reusing its state.
+nothing: empty, only a description, or a `$ref` that is circular, missing or of another form. llama.cpp at the Qwen4
+pin differs in two of these cases (read in its source, not run): with an empty schema, and with one that allows text
+beside other types, it tries JSON first and keeps the string only when that fails. `True`, `False` or `None` alone,
+where text has no room, is read as `true`, `false` or `null`. Until dev89 only a plain `"type": "..."` gave a typed
+value. A list or an object the model wrote with other spacing than `["a", "b"]`, a `True`, `False` or `None`, and in
+the Qwen4 format a number such as `1e5` (`100000.0`) are written back in JSON's usual form in the next prompt, so the
+server then goes back to the end of the previous prompt and reads that turn again instead of reusing its state
+(`redlite serve --native --parallel 2` keeps no such mark and reads the whole prompt again, unless a stored prefix
+matches).
 
 Not mapped: `signature` (empty on the way out, ignored on the way in), `cache_control`, `metadata`, `betas`,
 `context_management`, `tool_choice` other than none, `is_error` of a tool result, prefill (a last assistant message is

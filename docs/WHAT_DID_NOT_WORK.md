@@ -230,7 +230,8 @@ them.
   decimal-comma locale (also `vm.loadavg`, `ps -o %cpu`, and macOS's `awk`, which prints `1,50` and reads "2.5" as 2).
   The launcher's parser had been made permissive (`ed2f720`: the unit optional, no unit = bytes) and read 2116 bytes
   instead of failing; five minutes after that commit the M4 Pro sweep of 2026-09-02 began, and was published as "zero
-  swap growth" with about 16.6 GiB in use (`docs/FIELD_VALIDATION_M4PRO_24GB.md`). Start such a tool with `LC_ALL=C`,
+  swap growth"; read again as MiB, its record gives about 16.6 GiB in use (an inference,
+  `docs/FIELD_VALIDATION_M4PRO_24GB.md`). Start such a tool with `LC_ALL=C`,
   and do not let a missing unit mean bytes in silence.
 
 - **A test that replaced a command by its real name started a real download (dev89, trap).** The disk space tests of

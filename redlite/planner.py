@@ -140,7 +140,7 @@ def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = Non
                 f"Model fits by only {headroom:.2f} GiB. This M4 Pro 24 GiB class has "
                 "completed a 2K/4K/8K Metal sweep, with about 16.6 GiB of swap already in "
                 "use, at most about 0.17 GiB of swap growth per context and very likely a "
-                "GPU limit raised to 20 GiB (inferred from its record); policy remains "
+                "GPU limit raised to 20 GiB (both inferred from that day's records); policy remains "
                 "CRITICAL because estimated margin is still small."
             )
         elif status == "CRITICAL":

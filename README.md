@@ -62,7 +62,7 @@ MacBook Pro.
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 <p align="center">
-  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4">
+  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4, GPU limit very likely raised to 20 GiB">
 </p>
 
 ## Install
@@ -102,8 +102,9 @@ To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's
 go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
 `redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
 huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
-`redlite chat`, `serve --native` and `serve --qwen4` refuse a file of the catalog that is smaller than the catalog
-says (a copy that was cut); a cut of a few MB may pass, and `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
+`redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
+catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may pass, and
+`REDLITE_SKIP_SIZE_CHECK=1` skips the check.
 
 **From source:**
 

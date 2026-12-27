@@ -18,7 +18,7 @@ macOS prints `vm.swapusage` in the user's locale: `used = 2116,50M` in Italian. 
 | `redlite pressure`, `doctor` and `sweep` said 0.00 GiB of swap, and `sweep --max-swap-delta` could not stop | the launcher asks macOS's tools for the C locale, and the parser takes a comma too | `test_parse_decimal_comma`, `test_run_asks_for_the_c_locale` | yes |
 | `scripts/dev/qwen4_ctx_mem.py` ended in an error there | the same two changes | `ContextMemoryToolTests` | no, the script is newer |
 | the M4 Pro sweep of 2026-09-02 was published as "zero swap growth" | about 16.6 GiB in use at its start, growth of about 0.17, 0.02 and 0.01 GiB at 2K, 4K and 8K, marked as inferred from the record | none (text) | yes |
-| no page said that the GPU limit was very likely raised to 20 GiB that day | said beside the launcher's 36 to 38 tok/s in the README, the findings, the dev51 page and the chart, and explained on the field page and in `MEMORY.md` | `tests/test_charts.py` for the chart; the rest is text | yes |
+| no page said that the GPU limit was very likely raised to 20 GiB that day | said beside the launcher's 36 to 38 tok/s in the README, the findings, the dev18 and dev51 pages and the chart, and explained on the field page and in `MEMORY.md`; two benchmark records (`m4pro-24gb-native-dev18.json`, `m4pro-24gb-dev51-full-residency.json`) quote it without the note | `tests/test_charts.py` for the chart; the rest is text | yes |
 
 [FIELD_VALIDATION_M4PRO_24GB.md](FIELD_VALIDATION_M4PRO_24GB.md) has the arithmetic. No throughput number changed, and
 40 plans (five memory sizes, two chips, four model sizes) are the same before and after, but for the reason's text.
@@ -30,7 +30,7 @@ the client gets a string or a JSON value.
 
 | What was wrong | What happens now | Test (`tests/test_native_server_qwen4.py`) | 0.11.0 |
 | --- | --- | --- | --- |
-| only a plain `"type": "..."` was read, so an optional integer, a list or a nested object of a pydantic or MCP tool arrived as a string and failed the client's validation | `$ref`, `anyOf`, `oneOf`, `allOf`, `enum`, `const`, lists of types and schemas without a type are read; where they leave no room for text the value is JSON | `test_schemas_that_are_not_text_give_typed_arguments`, `test_schemas_that_may_be_text_or_say_nothing_give_strings` | yes |
+| only a plain `"type": "..."` was read, so an optional integer, an optional list or a nested object of a pydantic or MCP tool arrived as a string; pydantic refuses the list and the object (it accepts `"5"` for an integer, a strict client does not) | `$ref`, `anyOf`, `oneOf`, `allOf`, `enum`, `const`, lists of types and schemas without a type are read; where they leave no room for text the value is JSON | `test_schemas_that_are_not_text_give_typed_arguments`, `test_schemas_that_may_be_text_or_say_nothing_give_strings` | yes |
 | `True`, `False` and `None`, as Python writes them, were strings too | alone, and where text has no room, they are `true`, `false` and `null` | `test_python_words_are_json_only_as_the_whole_value_of_a_typed_parameter` | yes |
 
 A `$ref` is followed 16 times in a row at most, and one parameter may cost 2^20 schema members
@@ -66,8 +66,11 @@ nothing was left on disk. The tests now name a command that cannot exist
 - **A closed terminal during a download (SIGHUP)** ends the launcher at once, without a message, and the partial file
   stays. Not changed.
 - **MTP heads are not size-checked,** so a cut one is not refused by this check.
-- **A cut first part with a borrowed table passes.** The catalog has one size per build, not per part, so a Qwen4
-  build whose own second part is missing is not checked.
+- **A cut first part of an Unsloth build with a borrowed table passes.** The catalog has one size for both parts of
+  these builds, so one whose own second part is missing is not checked. The ISTA-DASLab and Swift builds, which come
+  without a table, are checked: their catalog size is the first part's.
+- **Should `redlite download` stop needing `hf` and resume by itself (curl)?** With `hf`, an interrupted file may
+  still start from the beginning.
 
 ## Not run
 
@@ -83,4 +86,6 @@ nothing was left on disk. The tests now name a command that cannot exist
 - **Not claimed:** that the swap and the GPU limit of 2026-09-02 were measured (they are inferred); that every form of
   JSON Schema is understood (a `$ref` with an escape or a deeper path leaves the string); that a file of the right
   size is intact (its content is not checked, and a cut of a few MB may pass).
-- **Still open:** the other items of the study.
+- **Still open:** the other items of the study; a file larger than the catalog says is counted as missing by
+  `redlite download` (it asks for the whole free space again, or `--force`); the source of "no swap" for the 251K
+  run of UD-Q4_K_XL (dev86) and in the dev87 MTP page was not found.

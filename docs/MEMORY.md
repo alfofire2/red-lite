@@ -33,7 +33,8 @@ v0.2 distinguishes a model that merely fits from one with comfortable room:
 
 A `CRITICAL` plan is allowed because the 17.97 GiB IQ2_XXS profile was observed
 running on a 24 GiB M4 Pro (2026-09; that test machine is no longer available since 2026-12-20), but the warning is
-intentional. Two things about the controlled sweep of that Mac, both derived from its record:
+intentional. Two things about that Mac on the day of its controlled sweep (2026-09-02), both derived from that day's
+records (which do not say which run printed the working set):
 
 - **Swap was in use.** About 16.6 GiB when the sweep began, then growth of about 0.17, 0.02 and 0.01 GiB at 2K, 4K and
   8K, under the sweep's own limit of 0.5 GiB. The launcher of that day read `16961,xxM`, with a decimal comma, as
