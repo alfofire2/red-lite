@@ -339,8 +339,8 @@ never started, so the `claude` and `alone` drivers are tested against fake scrip
 **First fixes from a study of the whole project (dev89).** On 2026-12-27 eight readers, one per area, wrote down 90
 items for the next plan, and a second reader checked each one; the items are not in the repository. The first eight
 are closed here, each defect in the code with a test that failed first (`docs/REDLITE_DEV89_FIRST_FIXES.md`). Release
-0.11.0 has these defects. Tested without a model, without a real `hf` and without the network (fakes, sparse files,
-the echo backend).
+0.11.0 has these defects, but for the one of `scripts/dev/qwen4_ctx_mem.py`, which is newer. Tested without a model,
+without a real `hf` and without the network (fakes, sparse files, the echo backend).
 
 - **Swap is read right where the locale writes a decimal comma.** Under an Italian, German or French locale macOS
   prints `used = 2116,50M`; `redlite pressure`, `doctor` and `sweep` read it as 2116 bytes and said 0.00 GiB, and the

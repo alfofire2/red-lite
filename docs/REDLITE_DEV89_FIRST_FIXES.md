@@ -82,5 +82,5 @@ nothing was left on disk. The tests now name a command that cannot exist
   Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-27).
 - **Not claimed:** that the swap and the GPU limit of 2026-09-02 were measured (they are inferred); that every form of
   JSON Schema is understood (a `$ref` with an escape or a deeper path leaves the string); that a file of the right
-  size is intact (its content is not checked, and a cut of less than 10 MB passes).
+  size is intact (its content is not checked, and a cut of a few MB may pass).
 - **Still open:** the other items of the study.

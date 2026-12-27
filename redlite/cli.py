@@ -397,8 +397,9 @@ def _is_whole(v, size: int | None) -> bool:
 
 def _check_catalog_size(model: Path) -> None:
     """dev89: exits when a file the catalog knows by name is smaller than it says, all parts together: a copy that was cut
-    keeps its whole header and used to be announced as fully resident. A cut of less than 10 MB passes, and so does a
-    larger file (a new upload). REDLITE_SKIP_SIZE_CHECK=1 skips the check."""
+    keeps its whole header and used to be announced as fully resident. A cut of a few MB may pass (the limit is 0.01 GB
+    under the catalog's rounded size), and so does a larger file (a new upload). REDLITE_SKIP_SIZE_CHECK=1 skips the
+    check."""
     if os.environ.get("REDLITE_SKIP_SIZE_CHECK") == "1":
         return
     v = next((v for v in VARIANTS.values() if Path(v.filename).name == model.name), None)

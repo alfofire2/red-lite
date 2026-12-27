@@ -188,7 +188,8 @@ traffic per token; 2 GiB → 70 %, 105 MiB; 4 GiB (default) → 79 %, 71 MiB;
 the bounded cache.
 
 For reference, the pinned llama.cpp with the whole model resident in Metal
-memory generates at 36–38 tok/s on this machine (`docs/FIELD_VALIDATION_M4PRO_24GB.md`).
+memory generates at 36–38 tok/s on this machine (`docs/FIELD_VALIDATION_M4PRO_24GB.md`; added 2026-12-27: with the
+GPU limit very likely raised to 20 GiB that day, derived from the record, `docs/REDLITE_DEV89_FIRST_FIXES.md`).
 Red Lite keeps only the ~1.06 GiB of dense weights plus the bounded expert cache
 resident.
 
