@@ -116,10 +116,15 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--no-context-files` | | do not load the directory's `AGENTS.md` / `CLAUDE.md` |
 | `--json` / `--quiet` | | the report as JSON / no progress lines on stderr |
 
+`--cwd` is usually the folder `redlite` is started in: since 2026-12-26 (dev88) the launcher does not import Python
+files from the folder it is started in.
+
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
-reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
-exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
+reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). 2: a wrong option, a key or task
+file that is not there, or an unknown build for a server it would start: nothing started, the reason is on stderr
+and there is no report. Any other code is pi's own exit code (pi itself can exit 2 too), or 1 when no run could
+start (pi missing, no server, a `--cwd` that is not a directory); the report then begins `DELEGATE FAILED`. A stop
 leaves the files the model changed in place. 130 after Ctrl-C, 143 after SIGTERM and 129 after SIGHUP (a closed
 terminal, a dropped ssh session): no report; pi, the commands it runs and a server that was still loading for this
 call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
@@ -136,7 +141,8 @@ call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
   killed by the timeout, retries and why, and the session name to continue.
 
 `--json` prints the whole record, which also holds pi's input and cached token counts, the longest repetition seen
-in the reasoning (`max_repeat`) and the paths of the event logs.
+in the reasoning (`max_repeat`) and the paths of the event logs (the reviews' too; the last is the run
+that wrote the final text).
 
 **Sessions.** `--session NAME` stores pi's conversation in `~/.cache/redlite/delegate-sessions` (`REDLITE_STATE_DIR`
 moves `~/.cache/redlite`). A follow-up with the same name continues it: the model remembers what it read and wrote,
@@ -146,15 +152,17 @@ and llama-server re-reads only the new tokens. Without a name every task starts 
 conversation of the same model with no memory of the first, reasoning `high`, no context files and without pi's
 `edit` and `write` tools, checks the result against the task and answers `LGTM` or a numbered list of verified
 defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
-changed anyway are recorded. A review that was stopped (time limit, loop guard, output limit) or whose request failed
-reviewed nothing: its section then begins `(the review did not finish: REASON; the work is NOT reviewed; its last text
-follows)`. The exit code stays 0, since the task itself ended normally; with `--json`, `reviews[].ok` is false
-(dev88).
+changed anyway are listed in its section, after its verdict (dev88; before, only with `--json`). A review that was
+stopped (time limit, loop guard, output limit) or whose request failed reviewed nothing: its section then begins
+`(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`. The exit code stays 0, since
+the task itself ended normally; with `--json`, `reviews[].ok` is false (dev88).
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
-50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
-was left to say why. Logs, sessions and the server log quote tasks, source files and command output, so `delegate`
-sets `~/.cache/redlite` to mode 0700, also when it is there already: no other user of the Mac reads them (dev88).
+50 are kept) and the report lists the files. Of the updates pi sends while a command prints, up to ten a second with
+the last 50 KB of its output, only the newest of each tool call is kept (dev88). The reason for the logs: in an xhard
+run the loop guard stopped a task and nothing was left to say why. Logs, sessions and the server log quote tasks,
+source files and command output, so `delegate` sets `~/.cache/redlite` to mode 0700, also when it is there already: no
+other user of the Mac reads them (dev88).
 
 ### dev87 (2026-12-23): the native server and an API key
 
@@ -371,6 +379,16 @@ per setting is not enough to rank anything on pass rate.
 characters it looks at the last 20,000: when they end in 6 copies of one passage back to back, it stops the run
 (exit 125) and the files stay as they are. The passage is found by its last 12 words, and two copies are the same
 when 90 % of their words are equal, so a counter may change between them. `--no-loop-guard` turns it off.
+Since dev88 the copies must also fill the last 2000 characters: a grid of zeros the model drafts is one row many
+times, and one of 16 by 16 (about 780 characters) used to stop the run when a check fell inside it. A real loop is
+found at the first check after six copies of its passage are written and fill 2000 characters: the second check
+at the latest when the passage is up to about 330 characters long. A grid from about 24 by 24 on, and a table or
+log of more than
+about 2000 characters whose lines differ in one word, can still be taken for one.
+Chinese, Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never
+found before). A loop in one long run of Latin characters or digits without any space is not found.
+The 12 words a passage is found by must match exactly: a loop with a counter that is new in every copy is found only
+at a check where the counter is not among them, and never when its passage is 12 words or shorter.
 
 The first rule counted any run of 12 words that occurred 6 times in those 20,000 characters. Measured on the event
 logs kept from the evaluation runs (47 reasoning blocks of 4000 characters or more: xhard r1 of three files and the
@@ -393,8 +411,13 @@ limit after a single tool call whose command never returned. The worker follows 
 `tool_execution_end` events: a call still open after `--tool-timeout` seconds (default 600) has every process below
 pi killed with its process group (pi starts each command in a group of its own), so the call returns an error and
 the model goes on; the report counts it. If the call has not ended 30 s after the kill, the run stops with exit 126.
-Known limit: the kill takes every process below pi, not only the timed-out call's. Tested with fake pi scripts
-only.
+Known limit: the kill takes every process below pi, not only the timed-out call's.
+
+**A stop that pi does not obey (dev88).** Every stop (time limit, hung tool call, loop guard, a signal to `delegate`)
+is a SIGTERM to pi; when pi is still there 5 s later, the processes below it and pi itself are killed. pi 1.3.0 cannot
+end on SIGTERM while its `read` tool waits on a FIFO, and `delegate` used to wait for it without limit. Once pi has
+exited, `delegate` waits at most a few seconds for the end of its output: a process pi left behind can hold it open.
+One in pi's own process group is killed then; one in a session of its own goes on.
 
 **An answer cut at the output limit (dev87).** pi asks the server for at most 32,768 tokens per answer (a quarter of
 the context, at most that) and ends the run when an answer reaches it, with whatever tool call was being written left
@@ -824,9 +847,11 @@ behind it); the native server is the choice when the run should not depend on a 
   retries and self review (section 9) ran once per setting on one build and rank no setting either, and the seven
   `low` runs on four builds (section 10) do not rank `low` against `high`: two runs of one setting on one build
   differed by four tasks.
-- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The retries have not
-  acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
-  a real loop: in the second xhard run and in sections 9 and 10 it stopped nothing in 150 tasks.
+- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts, and the first two also once
+  with pi 1.3.0 against a scripted stand-in for the server (2026-12-27: a FIFO read ended by the time limit and by
+  the tool timeout, a written loop in English and in Chinese stopped, a drafted 16 by 16 grid let through). The
+  retries have not acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's
+  rule has not met a real loop: in the second xhard run and in sections 9 and 10 it stopped nothing in 150 tasks.
 - The `claude` driver was smoke-tested on one task; its full xhard run is invalid (the supervisor's account had
   reached its usage limit), and a later run of three xhard tasks passed 3 of 3 (section 9). That is one run of three
   tasks, each of which plain `delegate` also passed in some run: the supervised comparison is not measured. The `delegate` driver ran the xhard suite

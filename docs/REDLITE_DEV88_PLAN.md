@@ -86,25 +86,25 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | A6 | `POST /v1/messages/count_tokens` | CPU | M | A5 | same | merged, pull request 114 (token counts moved to the reader threads in 115) |
 | A7 | Send timeout and disconnect detection | CPU | H | A6 | same | merged, pull request 114 |
 | A8 | SDK conformance suite, Claude Code recipe | CPU | M | A7 | same | merged, pull request 114 |
-| B1 | Idle unload in `redlite-qwen4-server` | GPU | H | A8, B3, C2 | `dev88/idle-unload` | implemented, pull request 117 (open, in review) |
-| B2 | Launcher: idle unload for `--native`, port check, native default build, process handling | CPU | M | B1, B3, E1 | `dev88/idle-unload` | implemented, pull request 117 (open, in review) |
+| B1 | Idle unload in `redlite-qwen4-server` | GPU | H | A8, B3, C2 | `dev88/idle-unload` | merged, pull request 117 |
+| B2 | Launcher: idle unload for `--native`, port check, native default build, process handling | CPU | M | B1, B3, E1 | `dev88/idle-unload` | merged, pull request 117 |
 | B3 | `redlite service` (a login service) | CPU | M | | `dev88/service` | merged, pull requests 104 and 108 |
 | B4 | `setup-pi --base-url`, the Tailscale Serve recipe | CPU | M | B3 | same | merged, pull requests 104 and 108 |
 | C0 | Probe: what a Metal buffer costs; the memory runner in the repository | GPU | M | | `dev88/state-growth` | merged, pull request 116 |
 | C1 | Four small memory fixes in the Qwen4 Metal state | GPU | H | C0 | same | merged, pull request 116 |
 | C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (opt-in, `RL_QWEN4_GROW`, off by default) |
-| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | not started: waits for the decision on the growing state's default, which waits for speed pairs on a GPU that is not held back |
-| D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
-| D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
-| D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
-| D3 | Attention rows and the Q5_K split in the same encoder | GPU | H | D2's verdict | same | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
-| D4 | Second-draft experiment (no runtime change) | GPU | M | D0 | none | not started: a speed measurement, and the test Mac's GPU has been held back by macOS's thermal manager since 2026-12-25 12:23 |
+| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | in work since 2026-12-26: the speed pairs were measured on a GPU at full speed, the growing state becomes the default |
+| D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
+| D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
+| D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
+| D3 | Attention rows and the Q5_K split in the same encoder | GPU | H | D2's verdict | same | cancelled by D0's measurement (the track's pull request says why) |
+| D4 | Second-draft experiment (no runtime change) | GPU | M | D0 | none | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
 | E0 | Agent-suite runner scripts in the repository | CPU | M | | `dev88/eval` | merged, pull request 107 |
 | E1 | Delegate report and skill fixes | CPU | M | E0 | same | merged, pull request 107 |
 | E2 | A clean, restartable `claude` driver | CPU | M | E1 | same | merged, pull request 107 |
 | E3 | Driver `alone`: the planner without the worker | CPU | M | E2 | same | merged, pull request 107 |
 | E4 | The three-arm measurement | GPU | M | E3, owner | none | waits for the owner |
-| E5 | More suite runs per engine | GPU | M | E0 | none | not started: ten to twelve hours of a GPU that is not held back |
+| E5 | More suite runs per engine | GPU | M | E0 | none | running since 2026-12-27 03:13 on the M4 Max: three runs per engine first, at `8c480c0` |
 | F1 | `scripts/release.sh check / build / publish` | CPU | M | | `dev88/release-tools` | merged, pull request 103 |
 | F2 | Hosted CI: one macOS job per change, the three skipped tests run, packaging exercised | CPU | M | F1 | same | merged, pull request 103 |
 | F3 | Homebrew bottle workflow | CPU | M | F2 | same | merged, pull request 103 (the bottle's pour test fixed in 106) |
@@ -118,6 +118,8 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | H1 | A fuzz of the server core: the harness, the key, parse and limits stages | CPU | M | | `dev88/server-fuzz` | merged, pull request 124 |
 | H2 | The live stage: mutated requests against the whole server | CPU | H | H1 | same | merged, pull request 124 |
 | R1 | A review of everything merged since 0.11.0, and the fixes of fourteen of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request 125 (Q0 goes with C3) |
+| R2 | A second review round (24 findings): nine corrected with R1, the launcher's six and the tests' five here, the four about state files with C3 | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
+| R3 | A third review round (19 findings: the login service, the servers' options, `delegate` and pi, the pages' commands) and its fixes | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
 
 Order. First wave, in parallel, one implementer per branch: A1 to A8; B3 and B4; C0 to C2; E0 to E3; F1 to F4; G1
 and G2; D0 and D4 when the machine is quiet. Second wave, after the first is merged: B1, then B2; C3; D1 to D3 only

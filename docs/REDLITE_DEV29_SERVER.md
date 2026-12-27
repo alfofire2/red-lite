@@ -55,6 +55,16 @@ requests get `503 server is shutting down`.
 Since dev88 (2026-12-26) the running request gets the same 503, or an `error` event when its stream has started, and
 no longer a cut answer labelled `stop` (`docs/REDLITE_DEV88_CLIENTS.md`, A7).
 
+### Start
+
+Since dev88 (2026-12-27) `redlite-server` takes its port before it loads the model, as `redlite-qwen4-server` does: a
+busy port, a host that cannot be resolved or an empty `--host` ends it at once with `server failed: ...` and exit code
+1. A `--state-dir` that is not a directory of yours which group and others cannot write ends it with exit code 1
+too, with a line that begins `--state-dir`; until then that was a warning after the load, and the server ran
+without storing anything. `/health` answers once the model is loaded.
+`redlite serve --native` looks at the port before it starts the server, as `redlite serve --qwen4` does (exit code 2).
+A refused option value is named, and `--batch` is at most 32768 / top-k (3276 for Qwen3-Next).
+
 ## Tests
 
 - **Model-free** (`tests/test_native_server.py`, fake echo backend, which simulates the

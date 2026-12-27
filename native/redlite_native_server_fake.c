@@ -181,6 +181,7 @@ int main(int argc, char **argv) {
     fake_ctx ctx = {.loaded = 1};
     int no_count = 0, no_unload = 0;
     unsigned start_ms = 0;
+    uint32_t context = 32768u;
     const char *count_ms = getenv("REDLITE_FAKE_COUNT_MS");
     if (count_ms) ctx.count_ms = (unsigned)strtoul(count_ms, NULL, 10);
     const char *deadlines = getenv("REDLITE_FAKE_DEADLINES_MS");   /* header,body grace,drain without a key,drain */
@@ -198,7 +199,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--readers N] [--reader-wait-ms N] [--idle-unload S] [--load-ms N] [--fail-loads N] [--start-ms N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--no-unload] [--hold-unload] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--readers N] [--reader-wait-ms N] [--idle-unload S] [--context N] [--load-ms N] [--fail-loads N] [--start-ms N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--no-unload] [--hold-unload] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
         if (strcmp(argv[i], "--no-unload") == 0) { no_unload = 1; continue; }   /* dev88: a backend that cannot unload */
@@ -219,6 +220,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--reader-wait-ms") == 0) cfg.reader_wait_ms = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
         else if (strcmp(argv[i], "--readers") == 0) cfg.readers = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
         else if (strcmp(argv[i], "--idle-unload") == 0) cfg.idle_unload_s = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
+        else if (strcmp(argv[i], "--context") == 0) context = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88: only a number the core sees */
         else if (strcmp(argv[i], "--load-ms") == 0) ctx.load_ms = (unsigned)strtoul(argv[++i], NULL, 10);   /* dev88: how long a load takes, and an unload */
         else if (strcmp(argv[i], "--fail-loads") == 0) ctx.fail_loads = (unsigned)strtoul(argv[++i], NULL, 10);   /* dev88: the first N loads fail */
         else if (strcmp(argv[i], "--start-ms") == 0) start_ms = (unsigned)strtoul(argv[++i], NULL, 10);   /* dev88: between bind and serving, a real server's first load */
@@ -236,7 +238,7 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .count_tokens = fake_count_tokens, .load = fake_load, .unload = fake_unload, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
+    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .count_tokens = fake_count_tokens, .load = fake_load, .unload = fake_unload, .tool_format = ctx.tool_format, .context = context, .version = REDLITE_VERSION};
     if (no_count) backend.count_tokens = NULL;
     if (no_unload) backend.unload = NULL;
     char error[512] = {0};

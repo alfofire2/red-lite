@@ -50,11 +50,14 @@ class WorkerTests(unittest.TestCase):
 
     def test_a_loop_is_one_passage_back_to_back_not_an_idiom_that_comes_back(self):
         loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
-        self.assertTrue(worker.looping("start of the reasoning " + loop * 7))
+        self.assertTrue(worker.looping("start of the reasoning " + loop * 30))
         self.assertFalse(worker.looping("start of the reasoning " + loop * 4))
-        self.assertTrue(worker.looping("so " + "no " * 80))
+        passage = "".join(f"point {i} of the plan needs a look at file {i * 7} before I go on. " for i in range(12))
+        self.assertTrue(worker.looping("start of the reasoning " + passage * 7))
+        self.assertFalse(worker.looping("start of the reasoning " + passage * 4))   # long enough, too few copies
+        self.assertTrue(worker.looping("so " + "no " * 800))
         counted = "".join(f"attempt {i}: the parser still fails on the third line of the fixture, so try it again. "
-                          for i in range(8))
+                          for i in range(30))
         self.assertTrue(worker.looping(counted))
         # the stop this replaces: a model that drafts code in its reasoning writes the same guard in every branch
         idiom = 'if len(p) != 3: return "ERR args" try: q = int(p[2]) except ValueError: return "ERR parse" '
@@ -62,9 +65,43 @@ class WorkerTests(unittest.TestCase):
                         + idiom + f"then it calls handler number {i} and formats the answer as the old code did. "
                         for i in range(9))
         self.assertGreaterEqual(worker.repeats(draft), 6)
+        self.assertGreater(len(draft), worker.LOOP_CHARS)
         self.assertFalse(worker.looping(draft))
         self.assertFalse(worker.looping("too short"))
-        self.assertFalse(worker.looping(" ".join(f"w{i}" for i in range(400))))
+        self.assertFalse(worker.looping(" ".join(f"w{i}" for i in range(4000))))
+
+    def test_a_drafted_grid_is_not_a_loop_wherever_the_check_falls(self):
+        before = "".join(f"Step {i}: I place piece {i * 7} and look at row {i * 3} of the board again. " for i in range(30))
+        for n in (16, 9):
+            grid = "The board starts as:\n" + "\n".join("[" + ", ".join(["0"] * n) + "]," for _ in range(n)) + "\n"
+            self.assertFalse(worker.looping(grid), n)
+            text = before + grid + "Now I write the code that moves the pieces.\n"
+            for end in range(len(before), len(text) + 1, 7):
+                self.assertFalse(worker.looping(text[:end]), (n, end))
+
+    def test_a_loop_in_text_without_spaces_is_found(self):
+        for loop in ("\u7b49\u4e00\u4e0b\uff0c\u6211\u518d\u68c0\u67e5\u4e00\u904d\u8fd9\u4e2a\u51fd\u6570\uff0c\u5b83\u53ef\u80fd\u662f\u9519\u7684\u3002",
+                     "\u7b49\u4e00\u4e0b\uff0c\u6211\u518d\u68c0\u67e5\u4e00\u904d parser \u8fd9\u4e2a\u51fd\u6570\u3002"):
+            self.assertTrue(worker.looping((loop * 2000)[:20000]))
+            self.assertTrue(worker.looping("start " + loop * 150))
+            self.assertFalse(worker.looping("start " + loop * 5))
+        honest = "".join(chr(0x4e00 + i * 7919 % 20000) for i in range(6000))   # no two alike
+        self.assertFalse(worker.looping(honest))
+
+    def test_a_refrain_in_a_long_text_is_not_a_loop(self):
+        refrain = "So this case is covered, and I go on with the next one on the list of the task. "
+        text = "".join(f"Case {i}: input {i * 13} goes to branch {i % 5}, which returns {i * i} after {i + 2} steps because "
+                       f"table {i * 3} holds row {i * 11}. " + refrain for i in range(120))
+        self.assertGreater(worker.repeats(text), 100)
+        for end in range(2000, len(text), 501):
+            self.assertFalse(worker.looping(text[:end][-20000:]), end)
+
+    def test_a_loop_is_found_at_the_first_or_second_check(self):
+        loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+        honest = " ".join(f"w{i}" for i in range(3000))
+        for into in range(0, 2000, 250):   # how far into the 2000 characters between two checks the loop began
+            text = honest[:4000 + into] + " " + loop * 60
+            self.assertTrue(any(worker.looping(text[:end]) for end in (6000, 8000)), into)
 
     def test_events_are_summed_and_the_last_text_is_the_report(self):
         text = "\n".join([
@@ -319,6 +356,18 @@ class WorkerTests(unittest.TestCase):
     def test_the_help_lists_the_exit_codes_of_an_interruption(self):
         from redlite.cli import DELEGATE_EPILOG
         self.assertIn("129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM)", DELEGATE_EPILOG)
+
+    def test_a_wrong_option_exits_2_and_the_help_says_so(self):
+        from redlite import cli
+        self.assertIn("\n  2    a wrong option, a key or task file that is not there, an unknown build to start: nothing "
+                      "started, the\n       reason on stderr, no report\n", cli.DELEGATE_EPILOG)
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch.object(worker, "delegate", side_effect=AssertionError("started")), \
+                self.assertRaises(SystemExit) as stop:
+            cli.main(["delegate", "--no-start", "--port", "1", "--api-key-file", "/no/such/key", "x"])
+        self.assertEqual((stop.exception.code, out.getvalue()), (2, ""))
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
 
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
@@ -581,7 +630,7 @@ class StartedServerTests(unittest.TestCase):
     """The server `redlite delegate` starts by itself: its command line, checked without starting anything."""
 
     def test_server_command(self):
-        base = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"]
+        base = [sys.executable, "-I", "-c", worker.LAUNCH, str(Path(worker.__file__).resolve().parents[1]), "serve", "--qwen4"]
         self.assertEqual(worker.server_command(8080, 131072), base + ["--port", "8080", "--context", "131072"])
         self.assertEqual(worker.server_command(8090, None, "/m/ISTA.gguf", 600),
                          base + ["/m/ISTA.gguf", "--port", "8090", "--idle-unload", "600"])
@@ -613,11 +662,11 @@ class StartedServerTests(unittest.TestCase):
     def test_build_and_idle_unload_reach_the_started_server(self):
         r, started, err = self.delegate_with_fake_server()
         self.assertTrue(r["ok"])
-        self.assertEqual(started[0][4:], ["--qwen4", "--port", "8099", "--context", "131072"])   # defaults unchanged
+        self.assertEqual(started[0][5:], ["serve", "--qwen4", "--port", "8099", "--context", "131072"])   # defaults unchanged
         self.assertIn("waiting up to 600 s", err)
         r, started, _ = self.delegate_with_fake_server(build="/m/ISTA.gguf", idle_unload=900, context=65536)
         self.assertEqual((r["ok"], r["final"]), (True, "done"))
-        self.assertEqual(started[0][4:], ["--qwen4", "/m/ISTA.gguf", "--port", "8099", "--context", "65536",
+        self.assertEqual(started[0][5:], ["serve", "--qwen4", "/m/ISTA.gguf", "--port", "8099", "--context", "65536",
                                           "--idle-unload", "900"])
 
     def test_a_server_that_exits_fails_at_once(self):
@@ -717,6 +766,24 @@ class StartedServerTests(unittest.TestCase):
             fcntl.flock(first, fcntl.LOCK_EX)
             self.assertTrue(worker.ensure_server(8099, 1024))
 
+    def test_the_lock_is_held_while_the_server_loads(self):
+        from redlite import service
+        seconds = []   # what a second caller got at each wait of the first one
+
+        def second_caller(_):
+            seconds.append(worker.ensure_server(8099, 1024, wait=0))
+
+        proc = mock.Mock(pid=4242, returncode=None, poll=lambda: None, wait=mock.Mock(return_value=0))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker, "server_ok", side_effect=lambda port: len(seconds) == 2), \
+                mock.patch.object(service, "port_busy", return_value=None), \
+                mock.patch.object(worker.subprocess, "Popen", return_value=proc) as start, \
+                mock.patch.object(worker.time, "sleep", side_effect=second_caller), \
+                mock.patch.object(worker.os, "killpg"), mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertTrue(worker.ensure_server(8099, 1024))
+        self.assertEqual(seconds, [False, False])
+        self.assertEqual(start.call_count, 1, "a second server was started while the first one loaded")
+
     def test_a_server_somebody_else_loads_is_waited_for(self):
         from redlite import service
         with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
@@ -810,7 +877,7 @@ class StartedServerTests(unittest.TestCase):
                 self.assertIsNone(seen["build"])
 
     def test_native_and_key_file_reach_the_started_server(self):
-        base = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"]
+        base = [sys.executable, "-I", "-c", worker.LAUNCH, str(Path(worker.__file__).resolve().parents[1]), "serve", "--qwen4"]
         self.assertEqual(worker.server_command(8080, 65536, "/m/a.gguf", native=True, state_dir="/s", api_key_file="/k"),
                          base + ["/m/a.gguf", "--port", "8080", "--context", "65536", "--native", "--state-dir", "/s",
                                  "--api-key-file", "/k"])
@@ -819,7 +886,7 @@ class StartedServerTests(unittest.TestCase):
             keyfile.write_text(FAKE_KEY + "\n")
             r, started, err = self.delegate_with_fake_server(native=True, context=65536, api_key_file=str(keyfile))
         self.assertTrue(r["ok"])
-        self.assertEqual(started[0][4:], ["--qwen4", "--port", "8099", "--context", "65536", "--native",
+        self.assertEqual(started[0][5:], ["serve", "--qwen4", "--port", "8099", "--context", "65536", "--native",
                                           "--api-key-file", str(keyfile)])
         self.assertNotIn(FAKE_KEY, " ".join(started[0]) + err + json.dumps(r))
 
@@ -981,6 +1048,220 @@ class ForeignServerTests(unittest.TestCase):
             self.assertEqual(ensure.call_count, waited)
 
 
+class PiStreamTests(unittest.TestCase):
+    """Whole `delegate` runs with fake pi scripts that write what a real pi can: raw Unicode, broken bytes, floods, and
+    processes that do not end when they are told to."""
+    HEAD = """#!/usr/bin/env python3
+import json, os, signal, subprocess, sys, time
+def raw(b): sys.stdout.buffer.write(b), sys.stdout.buffer.flush()
+def say(**e): raw(json.dumps(e, ensure_ascii=False).encode() + b"\\n")   # as JSON.stringify: U+2028 is not escaped
+def answer(text, stop="stop"): say(type="message_end", message={"role": "assistant", "stopReason": stop,
+                                   "content": [{"type": "text", "text": text}]})
+def note(pid):
+    with open(os.path.join(os.path.dirname(sys.argv[0]), "pids"), "a") as f: f.write(f"{pid}\\n")
+note(os.getpid())
+"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+        self.bin, self.work = self.top / "bin", self.top / "work"
+        self.bin.mkdir(), self.work.mkdir()
+
+    def pids(self):
+        f = self.bin / "pids"
+        return [int(x) for x in f.read_text().split()] if f.is_file() else []
+
+    def alive(self, pid):
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] \
+            not in ("", "Z")
+
+    def kill_all(self):
+        for pid in self.pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def run_fake(self, body, limit=60, call=worker.delegate, stays=0, **kw):
+        """The report of one call with this fake pi. A call still running after `limit` seconds fails the test, and
+        no process the fake noted outlives it: `left` are those delegate let live (`stays` of them are expected)."""
+        (self.bin / "pi").write_text(self.HEAD + body)
+        (self.bin / "pi").chmod(0o755)
+        got = []
+
+        def target():
+            try:
+                got.append(call("task", self.work, **{"port": 8099, "timeout": 50, "log_dir": self.top / "logs", **kw}))
+            except BaseException as e:   # shown by the test, not by the thread
+                got.append(e)
+
+        with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(worker, "STATE_DIR", self.top / "state"), \
+                mock.patch.object(worker, "STOP_WAIT", 2.0), \
+                mock.patch.object(worker, "foreign_server", return_value=None), \
+                mock.patch.object(worker, "server_ok", return_value=True):
+            t = threading.Thread(target=target, daemon=True)
+            t.start()
+            t.join(limit)
+            late = t.is_alive()
+            end = time.monotonic() + 10   # a killed process may take a moment to go
+            while len(left := [p for p in self.pids() if self.alive(p)]) > stays and time.monotonic() < end:
+                time.sleep(0.05)
+            self.left = left
+            self.kill_all()
+            t.join(30)
+        self.assertFalse(late, f"delegate was still running after {limit} s")
+        if isinstance(got[0], BaseException):
+            raise got[0]
+        return got[0]
+
+    def test_line_separators_inside_an_event_do_not_split_it(self):
+        for c in "\u2028\u2029\u0085":
+            with self.subTest(c=ascii(c)):
+                r = self.run_fake(f"answer('Now I write{c}and then', 'length')")
+                self.assertEqual((r["exit"], r["stopped"], r["turns"]), (123, "answer cut", 1))
+                r = self.run_fake(f"""
+say(type="tool_execution_start", toolCallId="1", toolName="bash", args={{"command": "printf x"}})
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=False,
+    result={{"content": [{{"type": "text", "text": "a{c}b"}}]}})
+answer("Done: it breaks at {c} too.")""")
+                self.assertEqual((r["exit"], r["final"], r["closed"]), (0, f"Done: it breaks at {c} too.", True))
+                self.assertEqual((r["tool_calls"], r["commands"]), (1, [{"command": "printf x", "status": "ok"}]))
+
+    def test_bytes_that_are_not_utf8_do_not_lose_the_report(self):
+        dies = "raw('{\"type\": \"message_update\", \"x\": \"perch\\u00e9'.encode()[:-1]); os.kill(os.getpid(), signal.SIGKILL)"
+        for last, code in ((dies, -9), ("raw(b'{\"type\": \"odd \\xff\"}\\n')", 0)):
+            with self.subTest(code=code):
+                shutil.rmtree(self.top / "logs", ignore_errors=True)
+                r = self.run_fake("open('made.py', 'a').write('1')\nanswer('Perch\\u00e9 no')\n" + last)
+                self.assertEqual((r["exit"], r["final"]), (code, "Perch\u00e9 no"))
+                self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
+                log = Path(r["logs"][0]).read_bytes().decode("utf-8")
+                self.assertIn("Perch\u00e9 no", log)
+                self.assertIn("\ufffd", log)
+
+    def test_a_flood_on_stderr_does_not_block_pi(self):
+        t0 = time.monotonic()
+        r = self.run_fake("sys.stderr.write('w' * 200_000); sys.stderr.flush()\nanswer('finished')", timeout=40)
+        self.assertEqual((r["exit"], r["final"]), (0, "finished"))
+        self.assertLess(time.monotonic() - t0, 30)
+        r = self.run_fake("raw(b''); sys.stderr.buffer.write(b'w' * 200_000 + b'\\xff the cause\\n'); sys.exit(3)", timeout=40)
+        self.assertEqual((r["exit"], r["error"][-12:]), (3, "\ufffd the cause\n"))
+        self.assertLessEqual(len(r["error"]), 400)
+
+    # ignores SIGTERM, and starts another command a second after one was killed
+    STUBBORN = """
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+while True:
+    child = subprocess.Popen(["sleep", "701"], start_new_session=True)
+    note(child.pid)
+    child.wait()
+    time.sleep(1)
+"""
+
+    def test_a_pi_that_ignores_sigterm_is_killed_at_the_time_limit(self):
+        r = self.run_fake("open('made.py', 'w').close()\nanswer('half way')" + self.STUBBORN, timeout=3)
+        self.assertEqual((r["exit"], r["stopped"], r["final"]), (124, "timeout", "half way"))
+        self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
+        self.assertEqual(self.left, [])
+
+    def test_a_pi_that_ignores_sigterm_is_killed_after_a_hung_tool_call(self):
+        with mock.patch.object(worker, "TOOL_GRACE", 1.0):
+            r = self.run_fake("say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'x'})"
+                              + self.STUBBORN, tool_timeout=0.5)
+        self.assertEqual((r["exit"], r["stopped"], r["tool_timeouts"]), (126, "tool call hung", 1))
+        self.assertEqual(self.left, [])
+
+    def test_a_pi_that_ignores_sigterm_is_killed_after_a_loop(self):
+        r = self.run_fake("""signal.signal(signal.SIGTERM, signal.SIG_IGN)
+loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+for _ in range(120): say(type="message_update", assistantMessageEvent={"type": "thinking_delta", "delta": loop})
+""" + self.STUBBORN)
+        self.assertEqual((r["exit"], r["stopped"]), (125, "loop"))
+        self.assertEqual(self.left, [])
+
+    def test_a_process_pi_left_behind_does_not_hold_the_report(self):
+        for own_session in (False, True):   # one in a session of its own is not pi's any more: it is let be
+            with self.subTest(own_session=own_session):
+                r = self.run_fake(f"note(subprocess.Popen(['sleep', '702'], start_new_session={own_session}).pid)\n"
+                                  "answer('all done')", limit=40, stays=int(own_session))
+                self.assertEqual((r["exit"], r["final"]), (0, "all done"))
+                self.assertEqual(len(self.left), int(own_session))
+
+    def test_only_the_last_update_of_a_tool_call_is_kept(self):
+        r = self.run_fake("""
+def update(i, call): say(type="tool_execution_update", toolCallId=call, toolName="bash", partialResult=f"{call}#{i} " + "x" * 50_000)
+say(type="tool_execution_start", toolCallId="1", toolName="bash", args={"command": "make"})
+update(0, "other")
+for i in range(1000): update(i, "1")
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=False, result={"content": []})
+answer("built")""")
+        self.assertEqual((r["exit"], r["final"], r["tool_calls"], r["commands"]),
+                         (0, "built", 1, [{"command": "make", "status": "ok"}]))
+        log = Path(r["logs"][0])
+        self.assertLess(log.stat().st_size, 200_000)
+        events = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([e["type"] for e in events], ["tool_execution_start", "tool_execution_update", "tool_execution_update",
+                                                       "tool_execution_end", "message_end"])
+        self.assertEqual([e["partialResult"].split()[0] for e in events[1:3]], ["other#0", "1#999"])
+
+    # commits a file per turn as the worker; `REVIEW` is what the reviewer does, and the first review finds a defect
+    TURNS = """
+prompt, work = sys.argv[-1], os.getcwd()
+def commit(name):
+    open(name, "w").close()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["add", name], check=True), subprocess.run(git + ["commit", "-qm", name], check=True)
+if prompt.startswith("You are reviewing"):
+    REVIEW
+elif prompt.startswith("A reviewer"):
+    commit("fix.py"), answer("fixed")
+else:
+    commit("task.py"), answer("did it")
+"""
+
+    def head(self):
+        return subprocess.run(["git", "-C", str(self.work), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout[:7]
+
+    def repository(self):
+        git(self.work, "init", "-q")
+        (self.work / "keep.py").write_text("1\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "one")
+        return self.head()
+
+    def test_the_commit_range_covers_the_task_and_its_fixes(self):
+        before = self.repository()
+        r = self.run_fake(self.TURNS.replace("REVIEW", "answer('1. task.py: wrong')"), call=worker.delegate_reviewed)
+        self.assertEqual((r["ok"], r["final"], r["changed"]), (True, "fixed", ["A  fix.py", "A  task.py"]))
+        self.assertIn(f"HEAD moved during the run: {before}..{self.head()}\n", worker.format_report(r))
+
+    def test_files_the_reviewer_changed_are_reported_and_its_logs_kept(self):
+        for verdict, final, prompts in (("LGTM", "did it", ["task", "You are"]),
+                                        ("1. task.py: wrong", "fixed", ["task", "You are", "A review"])):
+            with self.subTest(verdict=verdict):
+                shutil.rmtree(self.work), self.work.mkdir()
+                self.repository()
+                r = self.run_fake("say(type='prompt', text=sys.argv[-1])" + self.TURNS.replace(
+                    "REVIEW", f"open('keep.py', 'w').write('22\\n'), answer({verdict!r})"), call=worker.delegate_reviewed)
+                self.assertEqual(r["reviews"][0]["changed"], [" M keep.py"])
+                self.assertIn(f"{verdict}\n(the reviewer changed 1 file(s) itself)\n M keep.py\n", worker.format_report(r))
+                logs = [Path(p).read_text() for p in r["logs"]]
+                self.assertEqual(sorted(json.loads(t.split("\n")[0])["text"][:8].strip() for t in logs), sorted(prompts))
+                self.assertIn(f'"text": "{final}"', logs[-1])   # the file a capped report names
+
+    def test_the_reviewers_files_are_capped_as_the_main_list_is(self):
+        review = {"verdict": "LGTM", "ok": True, "changed": [f" M f{i:02}.py" for i in range(70)]}
+        text = worker.format_report({**REPORT_BASE, "final": "f", "reviews": [review]})
+        self.assertIn("LGTM\n(the reviewer changed 70 file(s) itself)\n M f00.py\n", text)
+        self.assertIn(" M f59.py\n... and 10 more\n", text)
+        self.assertNotIn("f60.py", text)
+        self.assertNotIn("itself", worker.format_report({**REPORT_BASE, "final": "f", "reviews": [{**review, "changed": []}]}))
+
+
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
 import os, subprocess, time
@@ -1006,15 +1287,16 @@ time.sleep(1000)
         return False
 
     @contextlib.contextmanager
-    def running_delegate(self, pi: str, server: str | None = None, hangup=signal.SIG_DFL):
+    def running_delegate(self, pi: str, server: str | None = None, hangup=signal.SIG_DFL, setup: str = ""):
         """`redlite delegate` in a process of its own with this fake pi, once it (or `server`, the program it starts as
-        its server) has written `pids`. Yields the process, the pids and the working directory; leaves nothing behind."""
+        its server) has written `pids`. `setup` is Python that runs in it first. Yields the process, the pids and the
+        working directory; leaves nothing behind."""
         with tempfile.TemporaryDirectory() as d:
             bin_dir, work = Path(d) / "bin", Path(d) / "work"
             bin_dir.mkdir(), work.mkdir()
             (bin_dir / "pi").write_text(pi)
             (bin_dir / "pi").chmod(0o755)
-            code = "import sys\nfrom redlite import cli, worker\n"
+            code = f"import sys\nfrom redlite import cli, worker\n{setup}\n"
             if server is None:
                 port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
             else:
@@ -1085,6 +1367,43 @@ child =""")
                     time.sleep(0.1)
                 self.assertEqual(proc.wait(60), code)
                 self.assertTrue(self.gone(pids[0]), "delegate did not wait for pi")
+
+    def test_a_signal_while_delegate_waits_for_a_stopped_pi_leaves_nothing(self):
+        # stopped for a loop, which needs no waiting; it notes the SIGTERM and goes on
+        stuck = self.FAKE_PI_THAT_HANGS.replace("import os,", "import json, os, signal,").replace(
+            "child =", 'signal.signal(signal.SIGTERM, lambda *_: open("asked", "w").close())\nchild =').replace(
+            "time.sleep(1000)", """
+loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+for _ in range(120):
+    print(json.dumps({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": loop}}))
+sys.stdout.flush()
+while True:
+    time.sleep(1)""").replace("subprocess, time", "subprocess, sys, time")
+        for sig, code in self.STOPS:   # a long STOP_WAIT: a slow runner still sends the signal inside it
+            with self.subTest(sig=sig), self.running_delegate(stuck, setup="worker.STOP_WAIT = 20") as (proc, pids, work):
+                self.wait_for((work / "asked").is_file, 60, "pi was not stopped")
+                time.sleep(0.5)   # delegate looks every 50 ms whether it stopped pi, and only then waits for it
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                for pid in pids:
+                    self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
+
+    def test_a_signal_while_delegate_waits_for_the_output_of_an_ended_pi_leaves_nothing(self):
+        # pi answers and exits; what it left in its own process group still holds its output open
+        ended = self.FAKE_PI_THAT_HANGS.replace("import os,", "import json, os,").replace(
+            '"1000"], start_new_session=True', '"703"]').replace("time.sleep(1000)", """
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                  "content": [{"type": "text", "text": "all done"}]}}))""")
+        for sig, code in self.STOPS:   # a long STOP_WAIT: a slow runner still sends the signal inside it
+            with self.subTest(sig=sig), self.running_delegate(ended, setup="worker.STOP_WAIT = 20") as (proc, pids, _):
+                pi, left = pids
+                self.wait_for(lambda: self.gone(pi), 60, "pi did not exit")   # so delegate has seen its exit
+                time.sleep(0.5)   # and gets to the wait for the output
+                self.assertFalse(self.gone(left), "nothing held the output open")
+                self.assertIsNone(proc.poll(), "delegate did not wait for the output")
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                self.wait_for(lambda: self.gone(left), 30, f"process {left} was left behind")
 
     def test_a_hangup_ignored_at_the_start_stays_ignored(self):
         waits = """#!/usr/bin/env python3

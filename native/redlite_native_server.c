@@ -3046,6 +3046,10 @@ void rl_server_config_default(rl_server_config *cfg) {
 }
 
 int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap) {
+    if (!cfg->host || !*cfg->host) {   /* getaddrinfo would give the wildcard address: an unset shell variable must not open the server */
+        set_error(error, error_cap, "--host is empty: name an address (0.0.0.0 means every interface)");
+        return -1;
+    }
     char port_text[16];
     snprintf(port_text, sizeof(port_text), "%u", (unsigned)cfg->port);
     struct addrinfo hints, *res = NULL;

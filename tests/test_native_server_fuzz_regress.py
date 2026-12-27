@@ -20,12 +20,9 @@ class FuzzRegressTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.server = FakeServer(fake_binary(Path(cls.tmp.name)))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.server.stop)
 
     def chat(self, output: str, stop: list[str], **fields) -> dict:
         resp, data = self.server.request("POST", "/v1/chat/completions", {

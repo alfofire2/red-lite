@@ -113,9 +113,8 @@ class IdleUnloadTests(unittest.TestCase):
 
     def test_a_stream_that_arrives_while_unloaded_is_pinged_and_answered(self):
         srv = self.server("--load-ms", "2000")   # a ping goes out after 100 to 350 ms, the rest is margin
-        for path in (CHAT, MESSAGES):
-            while "model unloaded" not in srv.proc.stderr.readline():
-                pass
+        for unloads, path in enumerate((CHAT, MESSAGES), 1):
+            srv.wait_for("model unloaded", unloads)
             sock = self.open(srv, path, "hi", stream=True)
             early = b""
             while PINGS[path].encode() not in early:
@@ -172,11 +171,9 @@ class IdleUnloadTests(unittest.TestCase):
     def test_a_sweep_of_the_full_queue_leaves_the_request_that_waits_for_the_load(self):
         """The worker holds that request without the lock: under the sanitizers a sweep that frees it is a report."""
         srv = self.server("--load-ms", "2000", "--queue", "1")
-        while "model unloaded" not in srv.proc.stderr.readline():
-            pass
+        srv.wait_for("model unloaded")
         first = self.open(srv, CHAT, "first")
-        while "[fake] load 1" not in srv.proc.stderr.readline():
-            pass
+        srv.wait_for("[fake] load 1")
         self.open(srv, CHAT, "second").close()
         first.close()
         self.assertEqual(self.health(srv)["queued"], 2)   # full: nothing runs during a load, so one more than --queue
@@ -191,7 +188,7 @@ class IdleUnloadTests(unittest.TestCase):
             self.wait_unloaded(srv)
             srv.proc.send_signal(sig)
             self.assertEqual(srv.proc.wait(timeout=10), 0)
-            self.assertIn("shut down cleanly", srv.proc.stderr.read())
+            self.assertIn("shut down cleanly", srv.err())
 
     def test_a_stop_during_the_unload_loads_nothing_for_a_waiting_request(self):
         srv = self.server("--hold-unload")   # the unload ends when the server is told to stop
@@ -222,8 +219,16 @@ class IdleUnloadTests(unittest.TestCase):
             port = s.getsockname()[1]
         cmd = [str(self.binary), "--port", str(port), "--start-ms", "4000"]
         first = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(first.communicate)
-        self.addCleanup(first.kill)   # runs before communicate
+
+        def stop_first():
+            first.send_signal(signal.SIGINT)
+            try:
+                err = first.communicate(timeout=30)[1]
+            finally:
+                first.kill()
+            self.assertEqual(first.returncode, 0, err)
+
+        self.addCleanup(stop_first)
         self.assertEqual(first.stderr.readline(), "[fake] port taken\n")   # bound, not listening yet
         if sys.platform != "darwin":
             first.stdout.readline()   # Linux lets a second SO_REUSEADDR socket bind until the first one listens

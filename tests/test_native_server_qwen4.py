@@ -103,11 +103,7 @@ class Qwen4FormatTests(unittest.TestCase):
     def setUpClass(cls):
         tools_tests.ToolCallTests.setUpClass.__func__(cls)   # builds the fake (json_srv, xml_srv)
         cls.srv = FakeServer(cls.binary, "--tool-format", "qwen4")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.stop()
-        tools_tests.ToolCallTests.tearDownClass.__func__(cls)
+        cls.addClassCleanup(cls.srv.stop)
 
     def chat(self, messages, tools=None, **extra):
         body = {"model": "redlite", "messages": messages, **extra}

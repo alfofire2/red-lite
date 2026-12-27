@@ -343,6 +343,17 @@ class PackageCopyTests(unittest.TestCase):
         self.assertEqual(self.packaged(), {"redlite/__init__.py": "edited\n", "redlite/sub/a b.py": "committed\n",
                                            self.SKILL + "/SKILL.md": "committed\n"})
 
+    def test_the_install_alias_imports_nothing_from_the_current_folder(self):
+        from shadow_cwd import run_in_shadow
+        self.packaged()
+        with tarfile.open(self.repo / "dist" / f"{NAME}.tar.gz") as t:
+            text = t.extractfile(f"{NAME}/INSTALL.md").read().decode()
+        self.assertNotIn("-m redlite", text)
+        alias = re.search(r'^    alias redlite="[^"]*"', text, re.M).group(0)
+        r, imported = run_in_shadow(alias.replace(f"$PWD/{NAME}/python", str(ROOT)) + "\nredlite delegate --help\n")
+        self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
+        self.assertIn("usage: redlite delegate", r.stdout)
+
     def test_without_git_the_folders_are_copied_whole(self):
         self.write(self.repo / "redlite/more.txt", "x\n")
         self.write(self.repo / "redlite/__pycache__/a.pyc", "x\n")

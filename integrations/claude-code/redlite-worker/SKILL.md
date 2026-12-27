@@ -53,7 +53,9 @@ TASK
   has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
   started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
-  call, 123 answer cut at the output limit, 1 nothing could start.
+  call, 123 answer cut at the output limit, 1 nothing could start (the report says why), 2 a wrong option, a missing
+  key file or an unknown build to start (nothing ran and there is no report: read stderr and correct the command;
+  with a `DELEGATE FAILED` report the 2 is pi's own).
 
 ## The brief
 
