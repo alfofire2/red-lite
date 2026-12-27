@@ -1189,6 +1189,34 @@ time.sleep(60)""", timeout=3)
         self.assertGreaterEqual(r["last_write"]["run_s"], 3)
         self.assertIn("The last write or edit was port.c, ", worker.format_report(r))
 
+    # the task writes a file, the review finds a defect, and FIX is what the fix does before it is done or stopped
+    REVIEWED = """
+def wrote(path):
+    say(type="tool_execution_start", toolCallId=path, toolName="write", args={"path": path})
+    say(type="tool_execution_end", toolCallId=path, toolName="write", isError=False)
+if sys.argv[-1].startswith("You are reviewing"):
+    answer("1. task.py: wrong")
+elif sys.argv[-1].startswith("A reviewer"):
+    FIX
+else:
+    wrote("task.py"), answer("did it")
+"""
+
+    def test_a_fix_that_wrote_nothing_keeps_the_write_from_before_the_review(self):
+        r = self.run_fake(self.REVIEWED.replace("FIX", "time.sleep(60)"), call=worker.delegate_reviewed, timeout=3)
+        self.assertEqual((r["exit"], r["stopped"]), (124, "timeout"))
+        self.assertEqual((r["last_write"]["path"], r["last_write"]["before_review"]), ("task.py", True))
+        text = worker.format_report(r)
+        self.assertRegex(text, r"\nThe last write or edit before the last review was task\.py, \d+ s into a run of "
+                               r"\d+ s; the fix after that review made none \(changes made by shell")
+        self.assertNotIn("changed no file", text)
+
+    def test_the_last_write_of_a_fix_replaces_the_tasks(self):
+        r = self.run_fake(self.REVIEWED.replace("FIX", "wrote('fix.py'), time.sleep(60)"),
+                          call=worker.delegate_reviewed, timeout=3)
+        self.assertEqual((r["last_write"]["path"], "before_review" in r["last_write"]), ("fix.py", False))
+        self.assertIn("The last write or edit was fix.py, ", worker.format_report(r))
+
     def test_a_pi_that_ignores_sigterm_is_killed_after_a_hung_tool_call(self):
         with mock.patch.object(worker, "TOOL_GRACE", 1.0):
             r = self.run_fake("say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'x'})"

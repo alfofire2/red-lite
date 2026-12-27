@@ -39,7 +39,8 @@ TASK
   `--timeout`); a `DELEGATE STOPPED` you see is what was left after that. Then the worker's own summary, the files
   changed, and the run's numbers. A run stopped by the time limit also says, under the files changed, when the
   worker's write or edit tool last changed a file, or that those tools changed none (what its shell commands changed
-  is not seen).
+  is not seen; with `--review`, when the fix that hit the limit wrote nothing, the line names the last write from before
+  that review).
 - If no server answers on the port, the command starts one (`redlite serve --qwen4`, detached; it keeps running
   after the task). It prints one line on stderr, `no server on port P: starting one, waiting up to 600 s`, with the
   server's log path, then nothing until the model is loaded: 3 to 17 s in 39 starts on the M4 Max 48 GiB during

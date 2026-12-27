@@ -799,6 +799,7 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["logs"] = logs[:-1] + review.get("logs", []) + logs[-1:]
         if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
             break
+        written = report.get("last_write")
         fix = delegate("A reviewer checked your work against the task and found these defects. Fix each one, run the "
                        "verification again, and report what you changed.\n\n" + verdict, cwd, session=session, **kw)
         total += fix.get("wall_s", 0.0)
@@ -810,6 +811,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
             report[k] = report.get(k, []) + fix.get(k, [])
         report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "last_write")
                        if k in fix})
+        if written and "last_write" in fix and not fix["last_write"]:   # else the report would say no file was changed
+            report["last_write"] = {**written, "before_review": True}
         report["commits"] = head_range(cwd, head) or ""   # the task's commits too, not only the fix's
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
@@ -861,8 +864,12 @@ def format_report(r: dict) -> str:
         if w := r["last_write"]:
             at, run = round(w["at_s"]), round(w["run_s"])
             path = w["path"].replace("\n", " ")
-            lines.append(f"The last write or edit was {path}, {at} s into a run of {run} s: none in the last {run - at} s "
-                         f"{unseen}")
+            if w.get("before_review"):   # its times are those of the run before that review
+                lines.append(f"The last write or edit before the last review was {path}, {at} s into a run of {run} s; "
+                             f"the fix after that review made none {unseen}")
+            else:
+                lines.append(f"The last write or edit was {path}, {at} s into a run of {run} s: none in the last "
+                             f"{run - at} s {unseen}")
         else:
             lines.append(f"The worker's write and edit tools changed no file {unseen}")
     if "commands" in r:
