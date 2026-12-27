@@ -705,6 +705,16 @@ them.
   be interrupted (two timings to compare) is one job: `gpu_job.sh bash sequence.sh`. Tested without a GPU
   (`tests/test_gpu_job.py`): the order of arrival, a script that asks three times in a row, a waiting script that was
   killed and one that is stopped. The scripts that already waited that night kept the old rule until they ended.
+  A review of the first version of the queue, the same night, found two faults of its own. A waiting script whose
+  queue file was lost (a removed directory, a full disk) went behind every later script for as long as they kept
+  coming: `new1 ... new8 OLDER` in a stream of one job per second. And a script behind a stopped one counted its
+  looks at the free lock as looks at a lock without a holder, and at the fourth removed whatever directory was there:
+  with a script from before dev88, which keeps no file of its own in the lock, two jobs ran at once in 1 of 54
+  trials (12 of 18 with a `pmset` slowed by half a second). Now a lost file is written again under the same name,
+  a script that cannot write one tries whenever it looks, and only a lock directory that exists is counted. Seven
+  changed copies of the script (no turn check, order by pid, no refresh, no rewrite, the old counter, no five-minute
+  rule, one slash) each fail the test meant for them. Known and left: the order and the five minutes follow the
+  wall clock.
 
 ## Not reached, blocked or not attempted
 

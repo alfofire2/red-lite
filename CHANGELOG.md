@@ -252,7 +252,8 @@ tested without a GPU or a model (`tests/test_gpu_job.py`).
   of short jobs no longer keeps the others out: on the M4 Max in the night of 2026-12-26 one such sequence took the
   lock 20 times in a row over 91 minutes while up to five jobs waited, one for more than three hours
   (`docs/WHAT_DID_NOT_WORK.md`). A sequence that must not be interrupted is one job (`gpu_job.sh bash sequence.sh`).
-  A waiting script that is gone, or that has not looked for five minutes, is passed over.
+  A waiting script that is gone, or that has not looked for five minutes, is passed over; one whose queue file is
+  lost writes it again and keeps its place.
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
