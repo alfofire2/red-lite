@@ -98,6 +98,8 @@ redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on
 redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME [--native] --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs (never installed on a Mac yet: only dry runs and fakes)
 redlite serve --qwen4 [NAME] [--native] [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S, dev88: with --native the server's own; no NAME with --native: the first build on disk, ISTA IQ3_S before the others; a busy port is exit 2 before the engine starts
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
+redlite download NAME [--dry-run] [--force]   # dev89: refused with exit 2 below size + 2 GiB of free disk, and for an ssd-cpu file in an installed copy (--force downloads anyway); --dry-run prints URLs, folder and space, also without `hf`. Run tests/test_cli_download.py with PATH=/usr/bin:/bin: no `hf` there, whatever a mutation does
+REDLITE_SKIP_SIZE_CHECK=1 redlite chat|serve ...   # dev89: skips `_check_catalog_size`: a catalog file (a split build: the sum of its parts) more than 0.01 GB smaller than `nominal_gb` is refused by chat, serve --native, serve --qwen4 and service install
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87), dev88: 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM, 2 a wrong option, a key or task file that is not there or an unknown build to start (nothing started, no report); 0 also when a --review did not finish (the report says so) (docs/REDLITE_DEV86_SUBAGENT.md)
 redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload (dev88: with --native too) of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
 redlite delegate --native [--state-dir DIR] [--api-key-file FILE] ...   # dev87: the server delegate starts is redlite-qwen4-server (its default context unless --context; REDLITE_DELEGATE_NATIVE=1); --api-key-file: the path goes to a started server and to pi ("!head -n 1 FILE"), delegate checks the file and keeps no key, /health is probed without it
@@ -207,7 +209,8 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    the field-validated M4 Pro 24 GiB + ~18 GiB model profile is special-cased to
    default to 4K context, everything else tight stays at 2K. `runner.py` builds the
    engine command lines; `--dry-run` prints them. Engine args after the redlite args
-   are passed through as a remainder. The launcher is started with `python3 -I -c '...' ROOT ARGS`
+   are passed through as a remainder. dev89: `telemetry._run` asks macOS's tools for the C locale (`LC_ALL=C`): they
+   print numbers in the user's one, `2116,50M`. The launcher is started with `python3 -I -c '...' ROOT ARGS`
    (`bin/redlite`, the tarball's alias, the server `delegate` starts, the Homebrew wrapper from the next formula
    on), never with `-m redlite.cli`: nothing is imported from the current folder. Its probes of its own server
    (`/health`, `/v1/models`) use `service.LOCAL`, an opener without proxies.
@@ -275,6 +278,11 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    only through `log_text`.
    Fuzz (`docs/REDLITE_DEV88_FUZZ.md`): `native/redlite_native_server_fuzz.c` runs in `make sanitize` and `make native`,
    on the core's public header only; a change to the server core must keep it green.
+   Tool arguments of the two XML formats (dev89): `param_may_be_text` decides whether a value stays a string or is
+   parsed as JSON. `schema_text` reads `type` (a list too), `const`, `enum`, `anyOf`, `oneOf`, `allOf` and `$ref` into
+   `$defs` or `definitions`, at most 16 references in a row (`SCHEMA_MAX_HOPS`) and 2^20 schema members per parameter
+   (`SCHEMA_MAX_LOOKS`: keep it, circular references multiply through `anyOf`); a schema that says nothing leaves the
+   string.
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
    agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches
