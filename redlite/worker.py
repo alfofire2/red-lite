@@ -508,6 +508,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
 
     def read() -> None:
         thinking = ""
+        updates: dict[str, int] = {}   # toolCallId -> where its newest update is in `lines`
         try:
             for line in proc.stdout:
                 lines.append(line)
@@ -524,6 +525,11 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
                 elif kind == "tool_execution_end":
                     with lock:
                         running.pop(str(e.get("toolCallId")), None)
+                elif kind == "tool_execution_update":   # up to ten a second, each with the last 50 KB of output
+                    call = str(e.get("toolCallId"))
+                    if call in updates:
+                        lines[updates[call]] = ""
+                    updates[call] = len(lines) - 1
                 if kind == "tool_execution_start" and progress:
                     progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
                 elif kind == "message_start":

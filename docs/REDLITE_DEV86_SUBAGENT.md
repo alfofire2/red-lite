@@ -155,7 +155,8 @@ follows)`. The exit code stays 0, since the task itself ended normally; with `--
 (dev88).
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
-50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
+50 are kept) and the report lists the files. Of the updates pi sends while a command prints, up to ten a second with
+the last 50 KB of its output, only the newest of each tool call is kept (dev88). The reason for the logs: in an xhard run the loop guard stopped a task and nothing
 was left to say why. Logs, sessions and the server log quote tasks, source files and command output, so `delegate`
 sets `~/.cache/redlite` to mode 0700, also when it is there already: no other user of the Mac reads them (dev88).
 

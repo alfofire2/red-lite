@@ -1120,6 +1120,23 @@ for _ in range(120): say(type="message_update", assistantMessageEvent={"type": "
                 self.assertEqual((r["exit"], r["final"]), (0, "all done"))
                 self.assertEqual(len(self.left), int(own_session))
 
+    def test_only_the_last_update_of_a_tool_call_is_kept(self):
+        r = self.run_fake("""
+def update(i, call): say(type="tool_execution_update", toolCallId=call, toolName="bash", partialResult=f"{call}#{i} " + "x" * 50_000)
+say(type="tool_execution_start", toolCallId="1", toolName="bash", args={"command": "make"})
+update(0, "other")
+for i in range(1000): update(i, "1")
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=False, result={"content": []})
+answer("built")""")
+        self.assertEqual((r["exit"], r["final"], r["tool_calls"], r["commands"]),
+                         (0, "built", 1, [{"command": "make", "status": "ok"}]))
+        log = Path(r["logs"][0])
+        self.assertLess(log.stat().st_size, 200_000)
+        events = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([e["type"] for e in events], ["tool_execution_start", "tool_execution_update", "tool_execution_update",
+                                                       "tool_execution_end", "message_end"])
+        self.assertEqual([e["partialResult"].split()[0] for e in events[1:3]], ["other#0", "1#999"])
+
 
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
