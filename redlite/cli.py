@@ -375,6 +375,16 @@ def _partial_files(dest: Path) -> Path | None:
     return folder if any(folder.rglob("*.incomplete")) else None
 
 
+def _catalog_bytes(paths) -> int | None:
+    """dev89: the size of a model's files, None when one is not there."""
+    return sum(p.stat().st_size for p in paths) if all(p.is_file() for p in paths) else None
+
+
+def _is_whole(v, size: int | None) -> bool:
+    """The catalog has one number per entry (all its parts), in 10^9 bytes with two decimals."""
+    return size is not None and abs(size / 1e9 - v.nominal_gb) <= 0.01
+
+
 def cmd_download(args) -> int:
     try:
         v = resolve_variant(args.variant)
@@ -390,6 +400,11 @@ def cmd_download(args) -> int:
         for name in (v.filename, *v.extra_files):
             print(f"url     : https://huggingface.co/{v.repo}/resolve/main/{name}")
         print(f"folder  : {(dest / v.filename).parent}")
+    # dev89: a build with one part on disk counts as missing: the catalog has no size per part
+    whole = _is_whole(v, _catalog_bytes([dest / name for name in (v.filename, *v.extra_files)]))
+    needed, free = 0 if whole else round(v.nominal_gb * 1e9), detect(dest).free_disk_bytes
+    if args.dry_run:
+        print(f"space   : needs {needed / GIB:.1f} GiB, {free / GIB:.1f} GiB free")
     if (v.filename.endswith("-00001-of-00002.gguf") and not v.extra_files
             and qwen4_table(dest / v.filename, Path(args.dir).expanduser()) is None):
         print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
@@ -398,6 +413,11 @@ def cmd_download(args) -> int:
     if not hf:
         _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub), or "
              "download each url above into the folder by hand")
+    partial = _partial_files(dest)
+    if free < needed + 2 * GIB and not args.force:
+        _die(f"not enough disk space in {dest}: {v.key} needs {needed / GIB:.1f} GiB and 2 GiB to spare, "
+             f"{free / GIB:.1f} GiB are free (--force downloads anyway)"
+             + (f"; partial files (*.incomplete) of earlier downloads are in {partial}" if partial else ""))
     dest.mkdir(parents=True, exist_ok=True)
     rc = call_native_foreground(cmd)   # dev89: Ctrl-C is hf's, which removes its partial file; subprocess.call kills it
     if rc == 0:
@@ -1230,7 +1250,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("download", help="Download a curated GGUF from Hugging Face")
     s.add_argument("variant", nargs="?", default="24gb", help="a key or alias (redlite models; default 24gb)")
     s.add_argument("--dir", default=str(NATIVE_MODELS_DIR), help=f"Destination (default: {NATIVE_MODELS_DIR})")
-    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="print what would be downloaded, and the URLs, and stop")
+    s.add_argument("--force", action="store_true", help="download even when the disk has too little free space")
     s.set_defaults(func=cmd_download)
 
     s = sub.add_parser("run", help="Run local completion/chat")

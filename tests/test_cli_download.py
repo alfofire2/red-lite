@@ -1,5 +1,7 @@
 """dev89: `redlite download` and the checks of a model file before an engine starts. A fake `hf` stands on PATH: no
 network, no model."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import signal
@@ -8,7 +10,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
+from redlite import cli
 from redlite.model_catalog import resolve_variant
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +132,74 @@ class DownloadTests(unittest.TestCase):
             text = " ".join(text.replace("\\`", "`").split())
             self.assertIn("needs the Hugging Face CLI (`hf`", text)
             self.assertIn("`redlite download NAME --dry-run` prints the URLs", text)
+
+
+def run_main(*argv):
+    """cli.main in this process: (exit code, stdout, stderr)"""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = cli.main(list(argv))
+        except SystemExit as e:
+            rc = e.code
+    return rc, out.getvalue(), err.getvalue()
+
+
+def sparse(path, size):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.truncate(size)
+
+
+class DiskSpaceTests(unittest.TestCase):
+    """The free space is what cli.detect says of the target; hf is a mock."""
+    GIB = 1 << 30
+    NEED = 19_320_000_000   # 24gb
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.models = Path(tmp.name).resolve() / "new" / "models"
+
+    def download(self, free, *argv):
+        """(exit code, stdout, stderr, whether hf ran)"""
+        with mock.patch.object(cli, "detect", return_value=mock.Mock(free_disk_bytes=free)) as detect, \
+                mock.patch.object(cli, "_hf_binary", return_value=["hf", "download"]), \
+                mock.patch.object(cli, "call_native_foreground", return_value=0) as hf:
+            r = run_main("download", *argv, "--dir", str(self.models))
+        self.assertTrue(detect.called, "the free space was not asked for")
+        return *r, hf.called
+
+    def test_too_little_space_stops_before_hf(self):
+        margin = self.NEED + 2 * self.GIB
+        rc, out, err, ran = self.download(margin - 1, "24gb")
+        self.assertEqual((rc, ran), (2, False))
+        self.assertEqual(err, f"redlite: not enough disk space in {self.models}: redlite_f2 needs 18.0 GiB and 2 GiB to "
+                              "spare, 20.0 GiB are free (--force downloads anyway)\n")
+        self.assertFalse(self.models.exists())
+        self.assertEqual(self.download(self.GIB, "24gb", "--force")[::3], (0, True))
+        rc, out, err, ran = self.download(self.GIB, "24gb", "--dry-run")
+        self.assertEqual((rc, err, ran), (0, "", False))
+        self.assertIn("space   : needs 18.0 GiB, 1.0 GiB free\n", out)
+        self.assertEqual(self.download(margin, "24gb")[::3], (0, True))
+
+    def test_partial_files_are_named(self):
+        folder = self.models / ".cache" / "huggingface" / "download"
+        sparse(folder / "a.incomplete", 1)
+        err = self.download(self.GIB, "24gb")[2]
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn(f"; partial files (*.incomplete) of earlier downloads are in {folder}\n", err)
+
+    def test_only_a_complete_file_is_taken_off(self):
+        f2, q4 = resolve_variant("24gb"), resolve_variant("qwen4")
+        for size, want in ((19_319_615_936, "0.0"), (50_000_000, "18.0")):
+            sparse(self.models / f2.filename, size)
+            self.assertIn(f"space   : needs {want} GiB", self.download(100 * self.GIB, "24gb", "--dry-run")[1])
+        part1, part2 = (self.models / "qwen4" / f for f in (q4.filename, *q4.extra_files))
+        sparse(part1, 24_719_106_144)
+        self.assertIn("needs 33.8 GiB", self.download(100 * self.GIB, "qwen4", "--dry-run")[1])
+        sparse(part2, 11_520_258_240)
+        self.assertIn("needs 0.0 GiB", self.download(100 * self.GIB, "qwen4", "--dry-run")[1])
 
 
 if __name__ == "__main__":
