@@ -55,6 +55,20 @@ int main(void) {
     CHECK(!rl_gguf_meta_u64s(path, "general.architecture", v, 8u, &n, err, sizeof(err)), "a string must be refused");
     CHECK(!rl_gguf_meta_u64s(path, "qwen4exp.rope.freq_base", v, 8u, &n, err, sizeof(err)), "a float must be refused");
 
+    {   /* dev88: where the n-gram table is read from: an explicit path, the model file itself, or part 2 of a split build */
+        rl_gguf_model with, without;
+        char buf[64];
+        memset(&without, 0, sizeof(without));   /* a file without tensors */
+        CHECK(rl_gguf_model_open(path, &with, err, sizeof(err)), "gguf open: %s", err);
+        const char *split = "/m/Q-00001-of-00002.gguf", *given = "table.gguf", *p = rl_qwen4_table_path(&without, split, NULL, buf, sizeof(buf));
+        CHECK(p && strcmp(p, "/m/Q-00002-of-00002.gguf") == 0, "part 2 of a split build: %s", p ? p : "none");
+        CHECK(!rl_qwen4_table_path(&with, split, NULL, buf, sizeof(buf)), "a model that holds the table needs no other file");
+        CHECK(rl_qwen4_table_path(&without, split, given, buf, sizeof(buf)) == given && rl_qwen4_table_path(&with, split, given, buf, sizeof(buf)) == given,
+              "an explicit --ple must stay as it is");
+        CHECK(!rl_qwen4_table_path(&without, "/m/Q.gguf", NULL, buf, sizeof(buf)) && !rl_qwen4_table_path(&without, split, NULL, buf, strlen(split)), "no part 2 to name");
+        rl_gguf_model_close(&with);
+    }
+
     rl_qwen4 *m = NULL;
     CHECK(rl_qwen4_open(path, NULL, STEPS, 2, &m, err, sizeof(err)), "open: %s", err);
     const rl_qwen4_info *in = rl_qwen4_get_info(m);

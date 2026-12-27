@@ -22,6 +22,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "redlite_native_gguf_dir.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -84,6 +86,11 @@ typedef struct {
 } rl_qwen4_trace;
 
 typedef struct rl_qwen4 rl_qwen4;
+
+/* dev88: the file beside the model file g (opened from path) that the n-gram table comes from: ple_path when one is given; NULL
+ * when g holds the table; else part 2's name, written to buf (NULL when path has no -00001-of-). rl_qwen4_open asks it, and so
+ * does a caller that has to notice when that file changes */
+const char *rl_qwen4_table_path(const rl_gguf_model *g, const char *path, const char *ple_path, char *buf, size_t cap);
 
 /* ple_path: the file holding per_layer_token_embd.weight; NULL takes it from the model file or, for a split GGUF
  * named ...-00001-of-0000N.gguf, from part 2. context: positions of state to allocate. */

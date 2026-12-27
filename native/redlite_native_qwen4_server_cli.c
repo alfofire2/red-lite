@@ -645,6 +645,9 @@ int main(int argc, char **argv) {
     { static const char *const nm[4] = { "<|im_start|>", "<|im_end|>", "<think>", "</think>" };
       for (int i = 0; i < 4; ++i) c.special[i] = (uint32_t)rl_tokenizer_lookup(tk, nm[i]); }
     int rc = 1;
+    /* dev88: without --ple the table is part 2 of the build: named here, so the reload after an idle unload and the checkpoints' tag see it */
+    static char part2[4096];
+    ple = rl_qwen4_table_path(&g, model, ple, part2, sizeof(part2));
     c.model = model; c.ple = ple; c.context = context; c.threads = threads; c.cache_mib = cache_mib; c.batch = batch;
     if (stat(model, &c.files[0]) != 0) { fprintf(stderr, "cannot read %s: %s\n", model, strerror(errno)); goto done; }
     if (ple && stat(ple, &c.files[1]) != 0) { fprintf(stderr, "cannot read %s: %s\n", ple, strerror(errno)); goto done; }
