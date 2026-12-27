@@ -387,11 +387,8 @@ class ToolCallTests(unittest.TestCase):
     def test_a_call_split_at_every_byte_still_parses(self):
         """dev89: the fake's token is 3 bytes, so three paddings cut the marker and what follows it at every byte."""
         for fmt in ("json", "xml"):
-            self.every_pad(fmt, self.search_call(fmt, "a"))
-
-    def every_pad(self, fmt, call):
-        for pad in ("x", "xx", "xxx"):
-            self.every_answer({fmt: pad + call}, {fmt: pad}, [("search", {"query": "a"})])
+            for pad in ("x", "xx", "xxx"):
+                self.every_answer({fmt: pad + self.search_call(fmt, "a")}, {fmt: pad}, [("search", {"query": "a"})])
 
     def test_an_answer_that_ends_after_a_marker_is_text(self):
         """dev89: nothing but white space, or the start of <function=, follows: the answer is text, newline and all."""
