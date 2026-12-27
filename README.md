@@ -354,8 +354,8 @@ the native binaries is built by `scripts/package_release.sh`.
   sized from the file's expert payload (17,316 MiB for IQ2_XXS, 28,800 MiB for IQ3_XXS since dev37;
   `--cache-mib full` in the binaries); tokens are then routed on the GPU in one command
   buffer. Otherwise 4096 MiB.
-- Prompts are ingested by a batched prefill in chunks of 2048 tokens (`--batch`); with a
-  bounded cache a larger chunk means fewer expert reloads (dev34).
+- Prompts are ingested by a batched prefill in chunks of 2048 tokens (`--batch`, at most
+  3276 = 32768 / top-k); with a bounded cache a larger chunk means fewer expert reloads (dev34).
 
 **Sampler.** It follows llama.cpp's chain (top-k → top-p → min-p → temperature) with the
 same arithmetic. min-p is off by default here and 0.05 in llama.cpp.
