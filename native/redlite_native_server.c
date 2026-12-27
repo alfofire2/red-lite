@@ -2157,17 +2157,75 @@ static int out_call_member(jp *j, const char *key, void *user) {
     return jskip(j);
 }
 
-/* The schema type of parameter key of tool name ("string", "integer", ...), or NULL. */
-static const char *param_type(const struct rl_json *tools, const char *name, const char *key) {
+enum { SCHEMA_SILENT = -1, SCHEMA_NOT_TEXT = 0, SCHEMA_TEXT = 1 };
+#define SCHEMA_MAX_HOPS 16u
+#define SCHEMA_MAX_LOOKS (1u << 20)   /* schema members one parameter may cost: circular references multiply through anyOf */
+
+static int spend(uint32_t *looks, size_t n) {
+    if (n > *looks) { *looks = 0; return 0; }
+    *looks -= (uint32_t)n;
+    return 1;
+}
+
+/* Whether a list has a string: the string is, or any when it is NULL. */
+static int list_has(const struct rl_json *list, const char *is) {
+    for (uint32_t i = 0; i < list->count; ++i) if (list->items[i].type == 's' && (!is || strcmp(list->items[i].str, is) == 0)) return 1;
+    return 0;
+}
+
+/* dev89: may a value of schema s be a string? root is the tool's "parameters", where $ref points; hops counts the
+ * references followed to get here, looks what is left of SCHEMA_MAX_LOOKS (none: the rest is silent). */
+static int schema_text(const struct rl_json *s, const struct rl_json *root, uint32_t hops, uint32_t *looks) {
+    if (!s || s->type != 'o' || !spend(looks, 1u + (size_t)s->count)) return SCHEMA_SILENT;
+    const struct rl_json *v = jget(s, "type");
+    if (v && v->type == 's') return strcmp(v->str, "string") == 0;   /* a type decides, whatever stands beside it */
+    if (v && v->type == 'a' && v->count) return spend(looks, v->count) ? list_has(v, "string") : SCHEMA_SILENT;
+    int said = SCHEMA_SILENT;
+    if ((v = jget(s, "const"))) { if (v->type == 's') return SCHEMA_TEXT; said = SCHEMA_NOT_TEXT; }
+    if ((v = jget(s, "enum")) && v->type == 'a' && v->count && spend(looks, v->count)) { if (list_has(v, NULL)) return SCHEMA_TEXT; said = SCHEMA_NOT_TEXT; }
+    if ((v = jget(s, "$ref")) && v->type == 's' && hops < SCHEMA_MAX_HOPS) {
+        const char *in = strncmp(v->str, "#/$defs/", 8) == 0 ? "$defs" : strncmp(v->str, "#/definitions/", 14) == 0 ? "definitions" : NULL;
+        const struct rl_json *defs = in ? jget(root, in) : NULL;
+        if (defs && spend(looks, (size_t)root->count + defs->count + strlen(v->str))) {
+            const int r = schema_text(jget(defs, v->str + strlen(in) + 3u), root, hops + 1u, looks);
+            if (r == SCHEMA_TEXT) return r;
+            if (r == SCHEMA_NOT_TEXT) said = r;
+        }
+    }
+    static const char *const joins[] = {"anyOf", "oneOf", "allOf"};
+    for (uint32_t k = 0; k < 3u; ++k) {
+        if (!(v = jget(s, joins[k])) || v->type != 'a') continue;
+        uint32_t n[3] = {0, 0, 0};   /* branches that are silent, not text, text */
+        for (uint32_t i = 0; i < v->count; ++i) {
+            if (!spend(looks, 1u)) { n[0]++; break; }
+            n[schema_text(&v->items[i], root, hops, looks) + 1]++;
+        }
+        /* allOf: every branch that says anything must allow text. anyOf, oneOf: one that does is enough, and a silent
+         * one leaves it open. */
+        const int r = k == 2u ? (n[1] ? SCHEMA_NOT_TEXT : n[2] ? SCHEMA_TEXT : SCHEMA_SILENT)
+                              : (n[2] ? SCHEMA_TEXT : n[0] || !n[1] ? SCHEMA_SILENT : SCHEMA_NOT_TEXT);
+        if (r == SCHEMA_TEXT) return r;
+        if (r == SCHEMA_NOT_TEXT) said = r;
+    }
+    if (jget(s, "properties") || jget(s, "items") || jget(s, "required") || jget(s, "additionalProperties")) said = SCHEMA_NOT_TEXT;
+    return said;
+}
+
+/* May the value of parameter key of tool name be text? Also when nothing says so: a parameter or a tool the request does
+ * not declare, an empty schema or one with only a description, a $ref that is circular, too long, missing or of another
+ * form. A chosen difference from llama.cpp, which reads an empty schema as JSON: such a value stays the string the model
+ * wrote, as before dev89. */
+static int param_may_be_text(const struct rl_json *tools, const char *name, const char *key) {
     for (uint32_t i = 0; tools && i < tools->count; ++i) {
         const struct rl_json *t = &tools->items[i];
         if (jget(t, "function")) t = jget(t, "function");
         const struct rl_json *n = jget(t, "name");
         if (!n || n->type != 's' || strcmp(n->str, name) != 0) continue;
-        const struct rl_json *ty = jget(jget(jget(jget(t, "parameters"), "properties"), key), "type");
-        return ty && ty->type == 's' ? ty->str : NULL;
+        const struct rl_json *params = jget(t, "parameters");
+        uint32_t looks = SCHEMA_MAX_LOOKS;
+        return schema_text(jget(jget(params, "properties"), key), params, 0u, &looks) != SCHEMA_NOT_TEXT;
     }
-    return NULL;
+    return 1;
 }
 
 static const char *find(const char *p, const char *end, const char *needle) {
@@ -2177,7 +2235,7 @@ static const char *find(const char *p, const char *end, const char *needle) {
 }
 
 /* <function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n...</function> -> name and a JSON object of the values.
- * A value is a JSON string unless the tool's schema gives it another type and it parses as JSON. */
+ * A value is a JSON string unless the tool's schema leaves no room for text and it parses as JSON. */
 static int parse_xml_call(const char *p, const char *end, const struct rl_json *tools, out_call *c) {
     while (p < end && is_space(*p)) p++;
     if (!(end - p > 10 && memcmp(p, "<function=", 10) == 0)) return 0;
@@ -2219,8 +2277,15 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
         if (count++) sb_puts(&a, ", ");
         json_str(&a, key, strlen(key));
         sb_puts(&a, ": ");
-        const char *ty = param_type(tools, c->name, key);
-        struct rl_json *parsed = ty && strcmp(ty, "string") != 0 ? jparse_text(v, (size_t)(vend - v)) : NULL;
+        struct rl_json *parsed = NULL;
+        if (!param_may_be_text(tools, c->name, key)) {   /* dev89: Python's words, when one is the whole value, are JSON's */
+            static const char *const words[3][2] = {{"True", "true"}, {"False", "false"}, {"None", "null"}};
+            const char *text = v;
+            size_t len = (size_t)(vend - v);
+            for (uint32_t i = 0; i < 3u; ++i)
+                if (len == strlen(words[i][0]) && memcmp(text, words[i][0], len) == 0) { text = words[i][1]; len = strlen(text); break; }
+            parsed = jparse_text(text, len);
+        }
         if (parsed) jdump(&a, parsed); else json_str(&a, v, (size_t)(vend - v));
         rl_json_free(parsed);
         free(key);

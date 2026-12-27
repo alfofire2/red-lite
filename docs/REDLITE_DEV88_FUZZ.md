@@ -111,7 +111,7 @@ with its own server: the three tool formats without a key, Qwen4's format with a
 client never closes its side of a request cut short and the server's deadlines are 100 to 250 ms.
 
 A round (but the stall one) first sends fixed requests, which must get the status they are meant to get: every route,
-every body of `parse` with and without a stream, 28 model outputs, a tool call cut at every third byte, the
+every body of `parse` with and without a stream, 29 model outputs, a tool call cut at every third byte, the
 overlapping stops below, and a `Content-Length` with a `+` before it (400). Then `N/8` random cases (the stall round:
 `N/400`). Of 16, 8 change the model's output, 4 the body (its `Content-Length` corrected in half of them), 3 the head,
 1 is cut at a random byte. The reported line counts the random cases only.

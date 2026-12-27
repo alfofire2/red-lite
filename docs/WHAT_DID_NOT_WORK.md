@@ -226,6 +226,37 @@ them.
 
 ## Correctness traps (found, fixed or guarded)
 
+- **macOS tools print numbers in the user's locale (dev89, trap).** `sysctl vm.swapusage` writes `2116,50M` under a
+  decimal-comma locale (also `vm.loadavg`, `ps -o %cpu`, and macOS's `awk`, which prints `1,50` and reads "2.5" as 2).
+  The launcher's parser had been made permissive (`ed2f720`: the unit optional, no unit = bytes) and read 2116 bytes
+  instead of failing; five minutes after that commit the M4 Pro sweep of 2026-09-02 began, and was published as "zero
+  swap growth"; read again as MiB, its record gives about 16.6 GiB in use (an inference,
+  `docs/FIELD_VALIDATION_M4PRO_24GB.md`). Start such a tool with `LC_ALL=C`,
+  and do not let a missing unit mean bytes in silence.
+
+- **A test that replaced a command by its real name started a real download (dev89, trap).** The disk space tests of
+  `redlite download` replaced the function that finds `hf` by `["hf", "download"]` and guarded only the one call that
+  starts it. A reviewer's mutation run put `subprocess.call(cmd)` back, on a PATH with the real `hf`: it began the
+  19.3 GB file F2 and ran for about five minutes before it was stopped (2026-12-27). `hf` removed its partial file and
+  nothing was left on disk; how much was transferred is not known. A stand-in for a command names a path that cannot
+  exist (`/nonexistent/hf`), and such a mutation runs on a PATH without the real one.
+
+- **A catalog size 0.011 GB off would have refused a good file (dev89, trap).** The check for cut model files compared
+  a file with the catalog's rounded size, 0.01 GB of tolerance either way, and had no way past it. The catalog said
+  48.40 GB for Q4_K_M, the file has 48,410,988,384 bytes: refused, and downloading it again would have led to the same
+  refusal. Found before the merge by reading the size of all 22 catalog entries from the hub's headers; the other 21
+  are within 0.005 GB. Now only a smaller file is refused, and `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
+
+- **`subprocess.call` around a program that cleans up after Ctrl-C kills it (dev89, trap).** After a KeyboardInterrupt
+  Python waits 0.25 s for the child, then kills it: a fake `hf` that needs a second to remove its partial file left it
+  behind. `runner.call_native_foreground` waits for the child.
+
+- **A hop limit alone does not bound a walk over `$ref` (dev89, trap).** A tool schema's definition with 64 branches
+  that point to itself is 64^16 visits within 16 hops, and 100,000 references to one `enum` of 100,000 values are
+  10^10 steps within 2. The walk in `schema_text` (`native/redlite_native_server.c`) therefore also has a budget of
+  2^20 members per parameter; past it the value stays a string
+  (`test_a_wide_circular_schema_does_not_hold_the_server`).
+
 - **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
   on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checked `--state-dir` only after
   the load. `redlite service install` refused `--native` until both came before the load (B1).

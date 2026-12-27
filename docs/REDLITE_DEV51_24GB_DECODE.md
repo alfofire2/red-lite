@@ -43,7 +43,8 @@ Pro's default GPU working set (`recommendedMaxWorkingSetSize`) is 17.76 GiB, so 
 | + MTP head, limit 22,016 MiB | **52.65 tok/s** median (46.68–55.65) | 19.6 GiB | 1.3 GB, steady |
 
 - **Every token is routed on the GPU** in one command buffer (255 of 255), with no per-layer CPU round trip.
-  That is +42 % over the bounded cache, and faster than the llama.cpp launcher on the same Mac (36.4–38.0 tok/s).
+  That is +42 % over the bounded cache, and faster than the llama.cpp launcher on the same Mac (36.4–38.0 tok/s, GPU
+  limit very likely raised to 20 GiB, derived from the record).
 - **MTP works on 24 GiB:** +15 % median, up to +21 % on code (55.65 tok/s; 57.44 with acceptance 0.91 in a single
   run), and the output is identical to plain decoding in all six pairs. The 2-row verify costs 30.3 ms against
   ~21.7 ms for a plain step, a higher ratio than on the M4 Max, hence the smaller gain.

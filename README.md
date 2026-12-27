@@ -41,8 +41,9 @@ MacBook Pro.
 - **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with the
   default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
   macOS's GPU memory limit with `sudo` (`redlite gpu-limit`). On Bartowski's IQ2_XXS, the file the llama.cpp launcher
-  was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026), Red Lite 0.5.0 gave 32.5 at the default
-  limit and 46.0 with it raised (3 October 2026).
+  was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026, very likely with the limit raised to 20 GiB,
+  as derived from that day's record), Red Lite 0.5.0 gave 32.5 at the default limit and 46.0 with it raised
+  (3 October 2026).
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
   6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.†
 - **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
@@ -61,7 +62,7 @@ MacBook Pro.
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 <p align="center">
-  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4">
+  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4, GPU limit very likely raised to 20 GiB">
 </p>
 
 ## Install
@@ -99,6 +100,11 @@ redlite doctor
 
 To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
 go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+`redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
+huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
+`redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
+catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may pass, and
+`REDLITE_SKIP_SIZE_CHECK=1` skips the check.
 
 **From source:**
 
@@ -391,7 +397,8 @@ a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 - **llama.cpp,** at pinned commits, on the same files (Bartowski's IQ2_XXS, llama.cpp 7798007a2 of 2 September 2026):
   - on an M4 Max 48 GiB, Red Lite 0.5.0 decoded 86.2 tok/s (3 October 2026) against 72.5 (30 September): 19 % faster;
   - on an M4 Pro 24 GiB (release 0.5.0, 3 October 2026), 46.0 with every expert resident and 32.5 at the default
-    limit, against the launcher's 36–38 of 2 September 2026.†
+    limit, against the launcher's 36–38 of 2 September 2026, very likely with the limit raised to 20 GiB (derived from
+    that day's record).†
   - llama.cpp has since gained its own MoE expert cache (`--moe-cache-mib`, off by default). None of the llama.cpp
     numbers here uses it.
 - **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 (2-bit, 19.3 GB) decoded 99.3 tok/s
@@ -469,7 +476,7 @@ In short:
   - **Coding-agent sessions at 64K** (dev80, with `--kv f16`): 35–51 tok/s decode, against 17–25 with the 4 GiB cache.
 - **24 GiB, Bartowski's IQ2_XXS (Instruct, M4 Pro, 0.9.3):** 37.6 tok/s with the 4 GiB cache, 53.3 with every expert
   resident. MTP added about 15 % on top of that (dev55: 46 → 52.7, identical output). The llama.cpp launcher gives
-  36–38 (llama.cpp 7798007a2, 2 September 2026).†
+  36–38 (llama.cpp 7798007a2, 2 September 2026, GPU limit very likely raised to 20 GiB, derived from the record).†
 - **Long prompts** (M4 Max, Red Lite CF2): ingestion / decode 513 / 48 tok/s at 62K tokens, 318 / 33 at 127K,
   174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).†
 - **Qwen4-35B-A3B as a sub-agent** (dev86, M4 Max, llama.cpp behind `redlite serve --qwen4`, not Red Lite's Metal
@@ -538,7 +545,7 @@ tok/s decode and 307.3 / 212.6 tok/s prefill on the IQ2_XXS file under the same 
 | M4 Max 48 GiB | native 0.3.0 | 22 GiB (all resident) | 69.8–72.7 tok/s | 63.8–65.5 tok/s | 56.3–57.4 tok/s | 1100 tokens: 314.3 tok/s (4 GiB cache) |
 | M4 Max 48 GiB | native 0.3.0 | 4 GiB | 46.5–50.1 tok/s | 42.3–43.6 tok/s | 38.8–39.2 tok/s | 4096 tokens: ~266 tok/s, 8192 tokens: ~203 tok/s |
 | M4 Pro 24 GiB† | native dev18 (`280f788`) | 4 GiB | 27.8 tok/s | not measured | not measured | 16.3 tok/s (token by token; there was no batched prefill yet) |
-| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | not measured | not measured | 236.7–258.8 tok/s (256-token prompts) |
+| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident; GPU limit very likely raised to 20 GiB, derived from the record) | n/a | 36.4–38.0 tok/s | not measured | not measured | 236.7–258.8 tok/s (256-token prompts) |
 
 Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–dev26),
 `benchmarks/m4pro-24gb-native-dev18.json`, `benchmarks/m4pro-24gb-sweep-2026-09-02.json`
@@ -669,13 +676,22 @@ For the 17.97 GiB Bartowski IQ2_XXS model on Apple M4 Pro 24 GiB:
 - **4K:** default
 - **8K:** experimental
 
-A controlled sweep completed all three depths with zero observed swap growth†:
+A controlled sweep completed all three depths†. About 16.6 GiB of swap was already in use when it began, and swap grew
+by about 0.17, 0.02 and 0.01 GiB, under the sweep's own limit of 0.5 GiB:
 
 | Context | Prompt tok/s | Generation tok/s | Swap delta |
 |---:|---:|---:|---:|
-| 2048 | 258.8 | 38.0 | +0.00 GiB |
-| 4096 | 247.2 | 36.4 | +0.00 GiB |
-| 8192 | 236.7 | 36.9 | +0.00 GiB |
+| 2048 | 258.8 | 38.0 | +0.17 GiB |
+| 4096 | 247.2 | 36.4 | +0.02 GiB |
+| 8192 | 236.7 | 36.9 | +0.01 GiB |
+
+- **How the swap is known:** this page used to say "zero swap growth". The launcher of that day read `16961,xxM`, a
+  number with a decimal comma, as 16961 bytes. The recorded values were read again as MiB on 2026-12-27. This is an
+  inference from the record and cannot be measured again, because that Mac is gone. How much of the swap belonged to
+  the model run is not known.
+- **The GPU limit was very likely raised:** the working set printed that day (21474.84 MB, which is 20480 MiB) equals
+  a limit of 20 GiB, above the 17.76 GiB default measured on that Mac later (dev51). This too is derived from the
+  record.
 
 The planner still labels these fits `CRITICAL` because the estimated headroom remains below 1 GiB. See `docs/FIELD_VALIDATION_M4PRO_24GB.md`.
 
@@ -845,7 +861,11 @@ This section covers the launcher. For the native runtime, see *Measured performa
 
 Red Lite has completed real field validation on an **Apple M4 Pro with 24 GiB unified memory** using the 17.97 GiB Bartowski IQ2_XXS build of Qwen3-Next-80B-A3B-Instruct.
 
-Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**†. A later controlled sweep completed **2K, 4K and 8K with zero observed swap growth**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s** respectively.
+Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**†. A
+later controlled sweep completed **2K, 4K and 8K**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s**
+respectively. About 16.6 GiB of swap was already in use when the sweep began; it grew by about 0.17, 0.02 and 0.01
+GiB. The GPU limit was very likely raised to 20 GiB. Both are derived from the record, as explained under
+*Field-validated M4 Pro / 24 GiB presets* above.
 
 The Python control plane and memory-policy tests are also validated. The oversized Q4 path is based on a separately validated 48.41 GB Qwen3-Next run on a 16 GB M1. Field numbers are observations, not guarantees: macOS memory pressure depends on other processes, context size, build revision and GGUF layout.
 
