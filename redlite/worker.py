@@ -75,7 +75,7 @@ def read_pi_events(text: str) -> dict:
     last_text = ""
     commands: list[dict] = []
     running: dict[str, dict] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):   # not splitlines(): pi writes U+2028, U+2029 and U+0085 as they are inside a line
         try:
             e = json.loads(line)
         except ValueError:

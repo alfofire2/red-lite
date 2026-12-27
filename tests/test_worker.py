@@ -981,6 +981,85 @@ class ForeignServerTests(unittest.TestCase):
             self.assertEqual(ensure.call_count, waited)
 
 
+class PiStreamTests(unittest.TestCase):
+    """Whole `delegate` runs with fake pi scripts that write what a real pi can: raw Unicode, broken bytes, floods, and
+    processes that do not end when they are told to."""
+    HEAD = """#!/usr/bin/env python3
+import json, os, signal, subprocess, sys, time
+def raw(b): sys.stdout.buffer.write(b), sys.stdout.buffer.flush()
+def say(**e): raw(json.dumps(e, ensure_ascii=False).encode() + b"\\n")   # as JSON.stringify: U+2028 is not escaped
+def answer(text, stop="stop"): say(type="message_end", message={"role": "assistant", "stopReason": stop,
+                                   "content": [{"type": "text", "text": text}]})
+def note(pid):
+    with open(os.path.join(os.path.dirname(sys.argv[0]), "pids"), "a") as f: f.write(f"{pid}\\n")
+note(os.getpid())
+"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+        self.bin, self.work = self.top / "bin", self.top / "work"
+        self.bin.mkdir(), self.work.mkdir()
+
+    def pids(self):
+        f = self.bin / "pids"
+        return [int(x) for x in f.read_text().split()] if f.is_file() else []
+
+    def alive(self, pid):
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] \
+            not in ("", "Z")
+
+    def kill_all(self):
+        for pid in self.pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def run_fake(self, body, limit=60, call=worker.delegate, **kw):
+        """The report of one call with this fake pi. A call still running after `limit` seconds fails the test, and
+        no process the fake noted outlives it."""
+        (self.bin / "pi").write_text(self.HEAD + body)
+        (self.bin / "pi").chmod(0o755)
+        got = []
+
+        def target():
+            try:
+                got.append(call("task", self.work, **{"port": 8099, "timeout": 50, "log_dir": self.top / "logs", **kw}))
+            except BaseException as e:   # shown by the test, not by the thread
+                got.append(e)
+
+        with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(worker, "STATE_DIR", self.top / "state"), \
+                mock.patch.object(worker, "foreign_server", return_value=None), \
+                mock.patch.object(worker, "server_ok", return_value=True):
+            t = threading.Thread(target=target, daemon=True)
+            t.start()
+            t.join(limit)
+            late = t.is_alive()
+            self.left = [p for p in self.pids() if self.alive(p)]
+            self.kill_all()
+            t.join(30)
+        self.assertFalse(late, f"delegate was still running after {limit} s")
+        if isinstance(got[0], BaseException):
+            raise got[0]
+        return got[0]
+
+    def test_line_separators_inside_an_event_do_not_split_it(self):
+        for c in "\u2028\u2029\u0085":
+            with self.subTest(c=ascii(c)):
+                r = self.run_fake(f"answer('Now I write{c}and then', 'length')")
+                self.assertEqual((r["exit"], r["stopped"], r["turns"]), (123, "answer cut", 1))
+                r = self.run_fake(f"""
+say(type="tool_execution_start", toolCallId="1", toolName="bash", args={{"command": "printf x"}})
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=False,
+    result={{"content": [{{"type": "text", "text": "a{c}b"}}]}})
+answer("Done: it breaks at {c} too.")""")
+                self.assertEqual((r["exit"], r["final"], r["closed"]), (0, f"Done: it breaks at {c} too.", True))
+                self.assertEqual((r["tool_calls"], r["commands"]), (1, [{"command": "printf x", "status": "ok"}]))
+
+
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
 import os, subprocess, time
