@@ -1,5 +1,6 @@
 """dev88: scripts/dev/agent_eval.py with fakes (no model, no pi, no claude)."""
 import contextlib
+import hashlib
 import http.server
 import importlib.util
 import io
@@ -168,6 +169,67 @@ class FailedCasesTests(unittest.TestCase):
             self.assertEqual(ae.keep_tree(work, target), "t")
         self.assertEqual(sorted(str(p.relative_to(target)) for p in target.rglob("*")), ["link", "sub", "sub/f"])
         self.assertEqual(os.readlink(target / "link"), "/nowhere/at/all")
+
+
+class WorkerTextTests(unittest.TestCase):
+    """dev89: a trial text for the worker of the drivers delegate and review."""
+    def setUp(self):
+        LostServerTests.setUp(self)
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        self.out = self.tmp / "out.json"
+        (self.tmp / "system.txt").write_text("from the system file")
+        (self.tmp / "prompt.txt").write_text("you have {minutes} minutes")
+
+    def run_eval(self, driver, *extra):
+        import redlite.worker
+        self.out.unlink(missing_ok=True)
+        report = {"ok": True, "final": "done", "reviews": []}
+        err = io.StringIO()
+        argv = ["--driver", driver, "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "t",
+                "--tasks", "a", "--json", str(self.out), *extra]
+        with mock.patch.object(redlite.worker, "delegate", return_value=dict(report)) as delegate, \
+                mock.patch.object(redlite.worker, "delegate_reviewed", return_value=dict(report)) as reviewed, \
+                mock.patch.object(ae, "server_ok", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                code = ae.main(argv)
+            except SystemExit as e:
+                code = e.code
+        calls = (reviewed if driver == "review" else delegate).call_args_list
+        record = json.loads(self.out.read_text())[0] if self.out.exists() else None
+        return code, [c.kwargs for c in calls], record, err.getvalue()
+
+    def test_both_texts_reach_the_worker_and_the_record_says_so(self):
+        system, prompt = str(self.tmp / "system.txt"), str(self.tmp / "prompt.txt")
+        for driver in ("delegate", "review"):
+            with self.subTest(driver=driver):
+                code, calls, record, _ = self.run_eval(driver, "--append-system", system, "--append-prompt", prompt)
+                self.assertEqual(code, 0)
+                self.assertEqual([(c["append_system"], c["note"]) for c in calls],
+                                 [("from the system file", "you have {minutes} minutes")])
+                joined = b"from the system file\0you have {minutes} minutes"
+                self.assertEqual(record["worker_text"], hashlib.sha256(joined).hexdigest()[:12])
+        long = "a literal text, not the name of a file " * 40
+        _, calls, record, _ = self.run_eval("delegate", "--append-system", long)
+        self.assertEqual((calls[0]["append_system"], calls[0]["note"]), (long, None))
+        self.assertEqual(record["worker_text"], hashlib.sha256(long.encode() + b"\0").hexdigest()[:12])
+        _, calls, record, _ = self.run_eval("delegate")
+        self.assertEqual((calls[0]["append_system"], calls[0]["note"], "worker_text" in record), (None, None, False))
+
+    def test_a_text_that_cannot_reach_the_worker_is_an_error(self):
+        prompt = str(self.tmp / "prompt.txt")
+        for driver, extra, said in (
+                ("claude", ("--append-prompt", prompt), "do not reach the worker of --driver claude"),
+                ("claude", ("--append-system", "x"), "do not reach the worker of --driver claude"),
+                ("alone", ("--append-prompt", prompt), "do not reach the worker of --driver alone"),
+                ("pi", ("--append-prompt", prompt), "--append-prompt does not reach --driver pi"),
+                ("delegate", ("--append-prompt", str(self.tmp / "nowhere")), "--append-prompt: no such file")):
+            with self.subTest(driver=driver, option=extra[0]):
+                code, calls, record, err = self.run_eval(driver, *extra)
+                self.assertEqual((code, calls, record), (2, [], None))
+                self.assertIn(said, err)
 
 
 class PlannerTests(unittest.TestCase):

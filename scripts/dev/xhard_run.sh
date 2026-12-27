@@ -6,8 +6,11 @@
 # Writes under REDLITE_EVAL_OUT (default .deps/eval): xhard_TAG.json (read by xhard_report.py), xhard_TAG.server.log,
 # xhard_TAG.gpu.jsonl (scripts/dev/gpu_clamp.sh before and after the run; a GPU held back before it stops the run,
 # exit 2, unless REDLITE_ANY_GPU=1) and transcripts/xhard_TAG/. Also REDLITE_EVAL_BUILD (ISTA-IQ3_S), REDLITE_EVAL_NAME, REDLITE_EVAL_PORT (8091),
-# REDLITE_EVAL_TASKS (all). Stop a run with `kill PID`, the pid of the start line. Exit: agent_eval.py's code (69: the
-# server stopped answering), 2 usage, busy port, existing result or a held-back GPU, 1 no server, 130 stopped by a signal.
+# REDLITE_EVAL_TASKS (all). dev89: REDLITE_EVAL_APPEND_SYSTEM and REDLITE_EVAL_APPEND_PROMPT, each a file with a trial
+# text for the worker (agent_eval.py --append-system, --append-prompt); with one of them, REDLITE_EVAL_NAME is required.
+# Stop a run with `kill PID`, the pid of the start line. Exit: agent_eval.py's code (69: the server stopped answering),
+# 2 usage, a trial text not there or without a name, busy port, existing result or a held-back GPU, 1 no server,
+# 130 stopped by a signal.
 set -o pipefail
 
 usage() { echo "usage: scripts/dev/xhard_run.sh native|llama RUN [redlite serve args...]" >&2; exit 2; }
@@ -15,6 +18,11 @@ engine=$1; run=$2
 case "$engine" in native|llama) ;; *) usage ;; esac
 case "$run" in ''|0*|*[!0-9]*) usage ;; esac
 shift 2
+for var in REDLITE_EVAL_APPEND_SYSTEM REDLITE_EVAL_APPEND_PROMPT; do
+  [ -n "${!var:-}" ] || continue
+  [ -f "${!var}" ] || { echo "$var: no such file: ${!var}"; exit 2; }
+  [ -n "${REDLITE_EVAL_NAME:-}" ] || { echo "set REDLITE_EVAL_NAME: a run with a trial text needs a name of its own"; exit 2; }
+done
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${REDLITE_EVAL_OUT:-$ROOT/.deps/eval}
@@ -103,7 +111,9 @@ done
 # in the background, then `wait`: bash runs a trap only after a foreground child returns, up to an hour from now
 python3 "$ROOT/scripts/dev/agent_eval.py" --qwen4 --suite xhard --thinking high --driver delegate --port "$PORT" \
   --context 131072 --timeout 1200 --energy "$energy" --server-log "$log" --json "$json" \
-  --keep "$OUT/transcripts/xhard_$TAG" ${REDLITE_EVAL_TASKS:+--tasks "$REDLITE_EVAL_TASKS"} &
+  --keep "$OUT/transcripts/xhard_$TAG" ${REDLITE_EVAL_TASKS:+--tasks "$REDLITE_EVAL_TASKS"} \
+  ${REDLITE_EVAL_APPEND_SYSTEM:+--append-system "$REDLITE_EVAL_APPEND_SYSTEM"} \
+  ${REDLITE_EVAL_APPEND_PROMPT:+--append-prompt "$REDLITE_EVAL_APPEND_PROMPT"} &
 ev=$!
 wait "$ev"; rc=$?; ev=
 "$ROOT/scripts/dev/gpu_clamp.sh" 8 --json >> "$gpu" 2>/dev/null   # and after: a run can lose the GPU on the way

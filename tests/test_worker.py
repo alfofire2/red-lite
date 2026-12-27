@@ -1243,6 +1243,31 @@ say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)"""
         for value, expected in zip(got[2], (300, 600)):   # a quarter and a half of the time left
             self.assertAlmostEqual(value, expected, delta=1)
 
+    def test_a_note_ends_the_prompt_of_every_attempt_and_the_review_gets_no_text(self):
+        cmds = []
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
+            cmds.append(cmd)
+            if len(cmds) == 1 and looped:
+                return "", 125, "loop", 0
+            text = "1. a.py: wrong" if cmd[-1].startswith("You are reviewing") else "did it"
+            return json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                                                                  "content": [{"type": "text", "text": text}]}}), 0, "", 0
+
+        with mock.patch.object(worker, "run_pi", run_pi):
+            looped = True
+            self.run_fake("", note="N {minutes} {x}", timeout=125, retries=1)
+            self.assertEqual([c[-1].endswith("task\n\nN 2 {x}") for c in cmds], [True, True])
+            looped, cmds[:] = False, []
+            self.run_fake("", call=worker.delegate_reviewed, note="NOTE", append_system="SYSTEM")
+        first, review, fix = cmds
+        self.assertTrue(review[-1].startswith("You are reviewing"))
+        self.assertFalse([a for a in review if "NOTE" in a or "SYSTEM" in a])
+        self.assertNotIn("--append-system-prompt", review)
+        for cmd in (first, fix):
+            self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "SYSTEM")
+            self.assertTrue(cmd[-1].endswith("\n\nNOTE"), cmd[-1])
+
     def test_a_pi_that_ignores_sigterm_is_killed_after_a_loop(self):
         r = self.run_fake("""signal.signal(signal.SIGTERM, signal.SIG_IGN)
 loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "

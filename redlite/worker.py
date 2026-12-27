@@ -653,14 +653,17 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
              progress=None, exclude_tools: str | None = None, tool_timeout: float | None = None, retries: int = 0,
              log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None,
-             native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> dict:
+             native: bool = False, state_dir: str | None = None, api_key_file: str | None = None,
+             note: str | None = None) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard,
     by a hung tool call or by an answer cut at the output limit is started again up to `retries` times within the
     same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
     With `tool_timeout` None the limit of a tool call is a quarter of the time the run has left, at most TOOL_TIMEOUT,
     and a call that asks for more gets up to half of it; a number is used as it is.
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
-    `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
+    `api_key_file` also reaches pi, which reads the file itself: only its path passes through here.
+    `note` ends the prompt of every attempt, after an empty line, with `{minutes}` replaced by the whole minutes the
+    attempt has left (at least 1)."""
     if not os.path.isdir(cwd):   # before a server is started for it
         return {"ok": False, "error": f"--cwd {cwd}: not a directory"}
     if not shutil.which("pi"):
@@ -702,7 +705,9 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         left = max(1.0, timeout - (time.monotonic() - t0))
         with tempfile.TemporaryDirectory() as agent_dir:
             write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
-            cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
+            # replace, not format: the text can hold other braces
+            sent = prompt + "\n\n" + note.replace("{minutes}", str(max(1, int(left // 60)))) if note else prompt
+            cmd = pi_command(model_id, sent, thinking, sess, append_system, context_files, exclude_tools)
             limit, own = (min(TOOL_TIMEOUT, left / 4), left / 2) if tool_timeout is None else (tool_timeout, 0)
             writes, since = [], time.monotonic() - t0
             text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own,
@@ -762,7 +767,8 @@ the task names, and try the edge cases the task mentions. Then answer in one of 
 
 def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: str | None = "high", **kw) -> dict:
     """The offline supervised variant: the model does the task, then a second conversation with no memory of the
-    first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most."""
+    first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most.
+    `append_system` and `note` are for the one who works, not for the one who reviews."""
     session = kw.pop("session", None) or f"auto-{int(time.time())}-{os.getpid()}"
     head = git_head(cwd)
     report = delegate(task, cwd, session=session, **kw)
@@ -771,7 +777,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
     for _ in range(rounds):
         if not report.get("ok"):
             break
-        kw_review = {**kw, "thinking": review_thinking, "context_files": False, "exclude_tools": "edit,write"}
+        kw_review = {**kw, "thinking": review_thinking, "context_files": False, "exclude_tools": "edit,write",
+                     "append_system": None, "note": None}
         review = delegate(REVIEW_PROMPT.format(task=task), cwd, **kw_review)
         total += review.get("wall_s", 0.0)
         verdict = (review.get("final") or "").strip()

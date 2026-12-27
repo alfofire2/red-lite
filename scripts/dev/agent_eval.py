@@ -20,6 +20,7 @@ progress.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -419,7 +420,8 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     """dev86: the task through `redlite delegate` (pi behind it, loop guard), optionally with its self-review."""
     from redlite.worker import delegate, delegate_reviewed
     kw = dict(port=args.port, context=args.context, thinking=args.thinking or "high", start_server=False, context_files=False,
-              retries=args.retries, log_dir=args.keep or None)
+              retries=args.retries, log_dir=args.keep or None,
+              append_system=args.system_text, note=args.prompt_text)
     t0 = time.monotonic()
     report: dict = {}
     for k, prompt in enumerate(prompts):
@@ -842,6 +844,8 @@ def run_task(task: dict, args, run: int = 0) -> dict:
             result.update(failed_cases=failed, failed_count=score[1] - score[0])
     if tree:
         result["tree"] = tree
+    if args.worker_text:
+        result["worker_text"] = args.worker_text
     if events:
         result.update(events)
     native = QN4.findall(log)
@@ -865,7 +869,10 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--model-id", default="qwen3-next-80b-a3b-redlite")
     ap.add_argument("--context", type=int, default=32768)
     ap.add_argument("--temperature", type=float, help="dev65: sampling temperature pi sends (as redlite setup-pi does)")
-    ap.add_argument("--append-system", help="dev65: text or file appended to pi's system prompt (--append-system-prompt)")
+    ap.add_argument("--append-system", help="dev65: text or file appended to pi's system prompt (--append-system-prompt); "
+                    "dev89: with --driver delegate and review it reaches the worker, not the reviewer")
+    ap.add_argument("--append-prompt", help="dev89: --driver delegate and review: a file whose text ends the worker's "
+                    "prompt, not the reviewer's; {minutes} in it is the time left")
     ap.add_argument("--agent-dir", help="pi config dir (default: a models.json for --port in a temporary dir)")
     ap.add_argument("--suite", choices=sorted(SUITES), default="basic", help="basic: 5 small tasks; repo: 4 on a copy of this repository; hard: 6 harder ones (dev65)")
     ap.add_argument("--tasks", help="comma-separated task ids (default: all)")
@@ -902,6 +909,19 @@ def main(argv: list | None = None) -> int:
         ap.error(f"--tasks: not in suite {args.suite}: {', '.join(unknown)}")
     if args.driver not in ("pi", "alone") and not args.qwen4:
         ap.error("--driver delegate, review and claude need --qwen4")
+    if args.driver in ("claude", "alone") and (args.append_system or args.append_prompt):
+        ap.error(f"--append-system and --append-prompt do not reach the worker of --driver {args.driver}")
+    if args.driver == "pi" and args.append_prompt:
+        ap.error("--append-prompt does not reach --driver pi")
+    if args.append_prompt and not os.path.isfile(args.append_prompt):
+        ap.error(f"--append-prompt: no such file: {args.append_prompt}")
+    system = args.append_system   # pi gets the value as it is; a worker gets the text of the file it names
+    if system and os.path.isfile(system):   # not Path.is_file: a long text is "File name too long" there
+        system = Path(system).read_text(encoding="utf-8")
+    args.system_text = system
+    args.prompt_text = Path(args.append_prompt).read_text(encoding="utf-8") if args.append_prompt else None
+    args.worker_text = (hashlib.sha256(f"{system or ''}\0{args.prompt_text or ''}".encode()).hexdigest()[:12]
+                        if system or args.prompt_text else None)
     if args.driver in ("claude", "alone"):
         missing = [f"--{n.replace('_', '-')}" for n in ("supervisor_model", "supervisor_effort", "keep", "claude_config")
                    if not getattr(args, n)]
