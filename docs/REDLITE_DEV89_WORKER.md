@@ -23,8 +23,10 @@ Track W of [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (plan page:
 - A record whose score is short of full has `failed_cases`, a list of `[name, reason]` (the name cut at 80
   characters, the reason at 200, its first line only), and `failed_count`, total less passed. A check prints at most
   15 names, so the list can be shorter than the count.
-- The check runs code that the model under test wrote. It is started without `CLAUDE_CODE_OAUTH_TOKEN` in its
-  environment, the rest of the environment as before. In what it prints, the token's value is replaced by `[redacted]`
+- The check runs code that the model under test wrote. Its environment holds only `PATH`,
+  `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_ALL` and `TERM`, each when the harness has it, and
+  `PYTHONDONTWRITEBYTECODE=1`: no other variable of the caller's shell, the planner's token among them. In what it
+  prints, the token's value is replaced by `[redacted]`
   before anything is read from it and before any cut: in the names, the reasons and the line of its stderr that
   `problems` holds.
 - With `--keep`, the work directory of a task that has a check is copied to `KEEP/trees/ID.rRUN.UNIXTIME/` before
@@ -61,8 +63,8 @@ Checked on the Apple M4 Max 48 GiB on 2026-12-27, CPU only:
 `redlite delegate` killed a command after 600 s whatever `--timeout` was, so with the skill's `--timeout 540` a
 command that hung took the whole run. Now, without `--tool-timeout`:
 
-- each attempt takes the limit from the time it has left: a quarter of it, at most `worker.TOOL_TIMEOUT` (600 s): 135 s
-  with `--timeout 540`, 300 s with 1200, 600 s from 2400 on;
+- each attempt takes the limit from the time it has left: a quarter of it, at most `worker.TOOL_TIMEOUT` (600 s):
+  135 s with `--timeout 540`, 300 s with 1200, 600 s from 2400 on;
 - a call that carries a `timeout` of its own gets the longer of the two, at most half of the time left. A value that
   is not a number (pi sends the arguments before it checks them) is not looked at.
 
@@ -107,8 +109,9 @@ are then that fix's own call. A fix without a `write` or `edit` does not erase a
 none (changes made by shell commands are not seen).`
 
 Checked on the Apple M4 Max 48 GiB on 2026-12-27 with fake `pi` scripts: `tests/test_worker.py`, 81 tests, passed.
-Once, with a stand-in for `run_pi` and not in the suite: a write of a first attempt stopped as a loop stayed in the
-report of a second one stopped by the limit, and `delegate_reviewed` took the fix's `last_write`. The names `write`
+That a write of an earlier attempt stays in the report, and that `delegate_reviewed` takes the fix's `last_write`,
+was checked once with a stand-in for `run_pi` and has been in the suite since the follow-ups
+(`test_the_last_write_counts_over_all_attempts`, `test_the_last_write_of_a_fix_replaces_the_tasks`). The names `write`
 and `edit` and their argument `path` were read in the source of the installed pi 1.3.0; pi was not run.
 
 ## W4. A trial text for the worker
@@ -191,31 +194,5 @@ tests, OK, 38 skipped. `scripts/dev/local_ci.sh` was not run. No model, server, 
 
 ## Entries for shared files
 
-Applied with this branch (`CHANGELOG.md`, `CLAUDE.md`, `docs/README.md`, `docs/REDLITE_DEV86_SUBAGENT.md`).
-
-`CHANGELOG.md`:
-
-- The agent evaluation (`scripts/dev/agent_eval.py`) records which hidden cases failed (`failed_cases`,
-  `failed_count`) and, with `--keep`, keeps each checked task's final tree under `KEEP/trees/`. `xhard_report.py`
-  counts the tasks that hit the time limit with a full score and, from two runs on, tables the failed cases.
-- `redlite delegate` without `--tool-timeout` now kills a hung command after a quarter of the time the run has left,
-  at most 600 s (135 s with `--timeout 540`, where it was never reached); a command that asks for more time itself
-  gets up to half of it. `--tool-timeout S` works as before.
-- The report of a `redlite delegate` run stopped by the time limit says which file the worker's `write` or `edit` tool
-  changed last and when (or that they changed none); `--json` has `last_write`.
-
-- The agent evaluation can give the worker of the drivers `delegate` and `review` a trial text:
-  `agent_eval.py --append-system TEXT|FILE` (now for them too) and `--append-prompt FILE` (at the end of the worker's
-  prompt; `{minutes}` is the time left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with
-  `xhard_run.sh`. The reviewer does not get it; each record has `worker_text`, a hash of the two texts.
-
-- `redlite delegate` tells the model, at the end of its prompt, the tool limit in seconds and that a command it kills
-  shows exit code 137 (the time limit, not memory); with `--tool-timeout 0` nothing is added.
-
-`CLAUDE.md`, after the line of `scripts/dev/xhard_run.sh` in "Commands":
-
-```
-REDLITE_EVAL_APPEND_SYSTEM=FILE / REDLITE_EVAL_APPEND_PROMPT=FILE scripts/dev/xhard_run.sh ...   # dev89: a trial text for the worker, not the reviewer (needs REDLITE_EVAL_NAME; records have worker_text)
-```
-
-`docs/ROADMAP.md`, `docs/WHAT_DID_NOT_WORK.md`: nothing.
+Applied with this branch: `CHANGELOG.md`, `CLAUDE.md`, `docs/README.md` and `docs/REDLITE_DEV86_SUBAGENT.md`, which
+hold the final text. `docs/ROADMAP.md`, `docs/WHAT_DID_NOT_WORK.md`: nothing.

@@ -150,13 +150,16 @@ class FailedCasesTests(unittest.TestCase):
             r, _ = self.run_suite()
             self.assertEqual(r["problems"], ["check: " + "e" * 195 + "[reda"])
 
-    def test_the_check_is_started_without_the_planners_token(self):
+    def test_the_check_gets_only_the_named_variables(self):
         self.suite("import os\n"
-                   "print('FAIL env: %s %s' % (os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', 'none'), "
-                   "os.environ.get('REDLITE_TEST_MARK', 'gone')))\nprint('SCORE 0/1')\n")
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "test-token-123", "REDLITE_TEST_MARK": "kept"}):
+                   "print('FAIL env: ' + ' '.join(sorted(os.environ)))\nprint('SCORE 0/1')\n")
+        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"], "SOME_API_KEY": "made-up",
+                                          "CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}, clear=True):
             r, _ = self.run_suite()
-        self.assertEqual(r["failed_cases"], [["env", "none kept"]])
+        names = set(r["failed_cases"][0][1].split())
+        self.assertLessEqual({"PATH", "PYTHONDONTWRITEBYTECODE"}, names)
+        self.assertFalse({"SOME_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & names, names)
+        self.assertEqual(ae.PLANNER_ENV_PASS, (*ae.CHECK_ENV_PASS, "CLAUDE_CODE_OAUTH_TOKEN"))
 
     def test_keep_keeps_the_work_of_the_task(self):
         def work_does(work):

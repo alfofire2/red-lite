@@ -445,8 +445,9 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     return report.get("final") or "", rc, report.get("error") or report.get("stopped") or "", events
 
 
-PLANNER_ENV_PASS = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
-                    "CLAUDE_CODE_OAUTH_TOKEN")
+# what a hidden check is started with: it runs code the model under test wrote and its output is stored
+CHECK_ENV_PASS = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
+PLANNER_ENV_PASS = (*CHECK_ENV_PASS, "CLAUDE_CODE_OAUTH_TOKEN")
 # record key, the API's name in a message's usage, the name in a result's modelUsage
 USAGE = (("planner_input_tokens", "input_tokens", "inputTokens"),
          ("planner_cache_write_tokens", "cache_creation_input_tokens", "cacheCreationInputTokens"),
@@ -820,8 +821,8 @@ def run_task(task: dict, args, run: int = 0) -> dict:
             (work / "check_task.py").write_text(task["check"])
             # no bytecode cache: a fix of the same length written within a second of a test run kept the stale .pyc
             try:
-                # the check runs what the model under test wrote: it gets no planner's token, and what it prints is redacted
-                env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"}
+                # the check runs what the model under test wrote: named variables only, and what it prints is redacted
+                env = {k: os.environ[k] for k in CHECK_ENV_PASS if k in os.environ}
                 r = subprocess.run([sys.executable, "check_task.py"], cwd=work, capture_output=True, text=True, timeout=120,
                                    env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
                 found = SCORE.findall(r.stdout)   # dev86: the xhard checks print "SCORE passed/total" for partial credit
