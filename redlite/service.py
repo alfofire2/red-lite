@@ -271,8 +271,9 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
     if host == "::1":
         return _fail("--host ::1: use 127.0.0.1, where redlite delegate looks for the service", 2)
     protected = [Path.home() / d for d in PROTECTED] + [Path("/Volumes")]
-    for path in cmd:
-        if path.startswith("/") and any(Path(path).is_relative_to(d) for d in protected):
+    protected += [Path(os.path.realpath(d)) for d in protected]
+    for path in cmd:   # as given and behind its links: macOS looks at the real place, the plist keeps the link
+        if path.startswith("/") and any(Path(p).is_relative_to(d) for p in (path, os.path.realpath(path)) for d in protected):
             print(f"[redlite] note: {path} is in a folder macOS protects: the service may wait for a permission prompt, "
                   "or fail, when it starts", file=sys.stderr)
     if host not in ("127.0.0.1", "0.0.0.0", "::"):

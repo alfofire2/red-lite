@@ -24,7 +24,9 @@ redlite service uninstall [--dry-run] # logs and models stay
 ```
 
 The part after `--` is what one would type after `redlite serve`; every check and note of `serve` applies to it. All
-paths in the plist are absolute. An `--engine-args` value that names a relative path is refused. Without
+paths in the plist are absolute. An `--engine-args` value that names a relative path is refused. A path in a
+folder macOS protects (Desktop, Documents, Downloads, iCloud Drive, `/Volumes`) gets a note, also when a link leads there;
+the plist keeps the link. Without
 `--api-key-file` the install needs `--no-api-key` and a loopback `--host`; both are read from the built command, since
 the engine takes the last `--host`. A port another program holds is refused before anything is written.
 

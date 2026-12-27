@@ -217,6 +217,22 @@ class ServiceTests(unittest.TestCase):
         self.serve[1] = str(model)
         self.assertIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
 
+    def test_a_link_into_a_protected_folder_is_a_warning_too(self):
+        real, link = self.d / "home" / "Downloads" / "m", self.d / "home" / "linkm"
+        real.mkdir(parents=True)
+        (real / "m.gguf").write_bytes(b"x")
+        link.symlink_to(real)
+        self.assertNotIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
+        self.serve[1] = str(link / "m.gguf")
+        p, text = self.dry_plist("--", *self.serve)
+        self.assertIn(f"{link / 'm.gguf'} is in a folder macOS protects", text)
+        self.assertIn(str(link / "m.gguf"), p["ProgramArguments"])
+        elsewhere = self.d / "elsewhere"   # Downloads itself is a link, and the model is named where it really is
+        (self.d / "home" / "Downloads").rename(elsewhere)
+        (self.d / "home" / "Downloads").symlink_to(elsewhere)
+        self.serve[1] = str(elsewhere / "m" / "m.gguf")
+        self.assertIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
+
     def fake_server(self, props, port=0, health=b'{"status":"ok"}'):
         seen = self.seen = []
 
