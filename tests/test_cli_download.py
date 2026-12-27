@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -306,6 +307,65 @@ class DamagedModelTests(FakeMac):
         sparse(own, 1)
         for argv in (["chat"], ["serve", "--native"], ["serve", "--qwen4"], ["serve", "--qwen4", "--native"]):
             self.assertRuns(*argv, str(own), "--dry-run")
+
+
+def gguf(architecture, before=0):
+    """The header of a GGUF without tensors: a token list of `before` entries, then the architecture."""
+    def string(text):
+        return struct.pack("<Q", len(text)) + text.encode()
+
+    tokens = string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, before) + string("token") * before
+    return (b"GGUF" + struct.pack("<IQQ", 3, 0, 2) + tokens
+            + string("general.architecture") + struct.pack("<I", 8) + string(architecture))
+
+
+class ModelPathTests(FakeMac):
+    """A folder, a part of a split model and a Qwen4 file given to the commands of Qwen3."""
+    PLANNED = (["plan"], ["run", "--dry-run"], ["serve", "--dry-run"], ["bench", "--dry-run"],
+               ["sweep", "--output", "", "--dry-run"])
+
+    def assertRefused(self, argv, text):
+        super().assertRefused(argv, text)
+        self.assertEqual(run_main(*argv)[1], "")   # nothing before it, such as the heading of the sweep's table
+
+    def test_a_folder(self):
+        for command, *rest in self.PLANNED:
+            self.assertRefused([command, str(self.models), *rest], f"{self.models} is a folder, not a GGUF file")
+
+    def test_a_split_model_is_all_its_parts(self):
+        parts = [self.models / f"x-0000{i}-of-00002.gguf" for i in (1, 2)]
+        sparse(parts[0], 20 << 30)
+        for command, *rest in self.PLANNED:
+            self.assertRefused([command, str(parts[0]), *rest],
+                               f"{parts[0].name} is one part of a split model and {parts[1]} is missing")
+        sparse(parts[1], 25 << 30)
+        for part in parts:
+            rc, out, _ = run_main("plan", str(part))
+            self.assertIn("model            : 45.00 GiB\n", out)
+            self.assertIn("mode             : ssd-cpu\n", out)
+
+    def test_a_qwen4_file_names_its_command(self):
+        for name, before in (("early.gguf", 0), ("late.gguf", 50_000), ("alone-00001-of-00002.gguf", 0)):
+            model = self.models / name
+            model.write_bytes(gguf("qwen4exp", before))
+            for command, *rest in (*self.PLANNED, ["chat", "--dry-run"], ["serve", "--native", "--dry-run"]):
+                self.assertRefused([command, str(model), *rest],
+                                   f"this is a Qwen4 file: redlite serve --qwen4 {model} [--native]")
+        self.assertRuns("serve", "--qwen4", "--native", str(self.models / "early.gguf"), "--dry-run")
+
+    def test_the_second_part_of_a_qwen4_build(self):
+        part1, part2 = (self.models / f"q-0000{i}-of-00002.gguf" for i in (1, 2))
+        part1.write_bytes(gguf("qwen4exp"))
+        part2.write_bytes(b"GGUF")   # only the first part names the architecture
+        self.assertRefused(["plan", str(part2)], f"this is a Qwen4 file: redlite serve --qwen4 {part1} [--native]")
+
+    def test_other_headers_are_left_alone(self):
+        whole = gguf("qwen4exp")
+        for i, header in enumerate((b"", b"GGUF", whole[:-1], b"x" + whole[1:], gguf("qwen3next"))):
+            model = self.models / f"m{i}.gguf"
+            model.write_bytes(header)
+            for argv in (["chat"], ["serve", "--native"], ["serve"], ["run"]):
+                self.assertRuns(*argv, str(model), "--dry-run")
 
 
 if __name__ == "__main__":

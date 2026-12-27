@@ -17,9 +17,9 @@ from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import ALIASES, VARIANTS, resolve_variant
 from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
-                      native_plan_context, plan_for,
-                      qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
-                      select_native_model, select_qwen4_model, select_qwen4_native_model)
+                      native_plan_context, plan_for, qwen4_context, qwen4_models, qwen4_table, refuse_qwen4,
+                      resolve_qwen4_model, select_coder_model, select_native_model, select_qwen4_model,
+                      select_qwen4_native_model)
 from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, call_native_foreground, engine_status,
                      qwen4_native_server_cmd, qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
@@ -781,6 +781,10 @@ def cmd_chat(args) -> int:
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model.absolute()}")
+    try:
+        refuse_qwen4(model)
+    except ValueError as e:
+        _die(str(e))
     _check_catalog_size(model)
     _kv_env(args, hw, model, args.context)
     cache_mib = args.cache_mib
@@ -1144,6 +1148,10 @@ def _serve_native(args) -> int:
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model.absolute()}")
+    try:
+        refuse_qwen4(model)
+    except ValueError as e:
+        _die(str(e))
     _check_catalog_size(model)
     cache_mib = args.cache_mib
     context = args.context or 4096
@@ -1222,9 +1230,10 @@ def _env_number(name: str, flag: str, what: str, parse=int) -> int | None:
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
-    model = Path(args.model).expanduser()
-    if not model.exists():   # as plan_for says it, but before the table's heading
-        _die(f"Model not found: {model.absolute()}")
+    try:   # what plan_for refuses, before the table's heading
+        plan_for(hw, args.model, args.contexts[0], "metal-resident")
+    except (FileNotFoundError, ValueError) as e:
+        _die(str(e))
     return run_sweep(
         hw, args.model, args.contexts, args.prompt_tokens, args.gen_tokens,
         args.repetitions, args.output, args.max_swap_delta, args.min_free_percent,
