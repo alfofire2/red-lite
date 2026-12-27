@@ -519,7 +519,10 @@ a 131072 context and twice through llama.cpp, one after the other.
 - **Speed in those runs:** 77.8 and 79.7 tok/s of decode native (one draft per pass), 95.8 and 99.6 llama.cpp (two).
 - **Where the difference is:** with no draft and with one the engines are level (code: 74.6 against 76.2, 93 against
   95 tok/s). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5, so with two drafts code
-  runs at 98 against 111 tok/s and a file rewrite at 104 against 120.
+  runs at 98 against 111 tok/s and a file rewrite at 104 against 120. In dev88 llama.cpp's concurrent encoder and its
+  fused operations turned out to explain 0.3 of the 2.4 ms by which its third token is cheaper. Overlapping the
+  experts of the native pass's rows recovered about 1 ms with the same bits, but on requests it gave +2.58 % and
+  +1.58 % in two series against a bar of +2.0 %, and it was not merged ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
 - **Two drafts are not always better:** on Italian prose llama.cpp falls from 78.6 tok/s with one draft to 72.8 with
   two, below its 76.7 without any. Its text also changes with the draft count; the native server's ids do not.
 - **Energy:** 0.41 to 0.44 J of GPU energy per token on both engines, and about 100 W for the whole Mac under either
@@ -660,8 +663,7 @@ tasks (standard deviation over 28 runs), so a gap of two in one pair can be chan
 
 **What dev88 set out to measure and did not:**
 - **Because the GPU was held back:** the speed cost of the growing state (three pairs showed no difference, but on the
-  slowed Mac, so they do not count), five xhard runs per engine, and the work on the third token of a draft pass, where
-  llama.cpp is faster (section 11). Neither of the last two was started.
+  slowed Mac, so they do not count) and five xhard runs per engine, which were not started.
 - **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
   the local worker. The tools exist and were tested with a fake planner only.
 - **Because there is no machine:** anything on 24 GiB.

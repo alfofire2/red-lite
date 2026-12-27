@@ -297,7 +297,8 @@ model's own summary, the files it changed and the run's numbers.
 - **Both engines on the same day (dev87, 2026-12-23, M4 Max, ISTA IQ3_S, macOS 27.3.1):** without drafts the native
   runtime decodes code at 74.6 tok/s and llama.cpp 3a4d304 at 76.2, with one draft 93 and 95, with two 98 and 111
   (rewriting a file: 104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one
-  step and a two-token pass cost the same on both. The xhard agent suite (ten tasks, 360 hidden tests) through the
+  step and a two-token pass cost the same on both (what dev88 found about the third token, and a change measured and not
+  merged: `docs/REDLITE_DEV88_VERIFY.md`). The xhard agent suite (ten tasks, 360 hidden tests) through the
   native server with one draft at a 131072 context: 8 of 10 tasks twice; llama.cpp with two drafts 7 and 8 of 10, at 96
   to 100 tok/s of decode against 78 to 80 (later native runs with two drafts passed 6 to 10). The GPU energy per token
   is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either. llama.cpp stays the default; `--native`

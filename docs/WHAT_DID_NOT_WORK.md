@@ -752,6 +752,19 @@ them.
   0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow, and Metal gives a released
   buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`).
 
+- **The experts of a Qwen4 MTP verify pass side by side, as the default (dev88): the bar on requests was passed in one
+  series of two.** On a concurrent encoder the expert dispatches of a pass's rows overlap; bit-identical. A
+  three-token pass was 0.85 to 1.44 ms shorter in six series of five runs (D2's two: 24.34 ms against 25.41, 23.81
+  against 25.18). Eight requests on the native server gave +2.58 % and +1.58 % (geometric means of two series, prose
+  and Italian under 1 %) against a bar of more than +2.0 %. This bench cannot tell a true +2 % from that bar. Not
+  merged: the code is the branch `dev88/verify-conc`, commit `470a710` (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-26 and 27;
+  `docs/REDLITE_DEV88_VERIFY.md`).
+- **A concurrent encoder with a barrier after every dispatch made that pass slower (dev88).** It was the control
+  of the entry above, on the same branch: a three-token Qwen4 verify pass took 26.40 ms against 25.11, medians of ten
+  runs. The cost is 0.4 to 1.3 ms per pass and unsteady (the reviewer's repeat on the same day gave +0.42 ms); its
+  cause was not looked for. With the experts side by side the same encoder took 24.10 ms (M4 Max 48 GiB, ISTA IQ3_S,
+  2026-12-26).
+
 - **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
   The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for
   at most two tokens, no gain by construction; and dispatching every decode product a second time right after the
