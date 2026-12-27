@@ -519,6 +519,8 @@ class FakeServerStopTests(unittest.TestCase):
         script = Path(tmp.name) / "server"
         script.write_text(f"#!/bin/sh\ntrap '{at_sigint}' INT\necho http://127.0.0.1:1\nwhile :; do sleep 0.05; done\n")
         script.chmod(0o755)
+        # a shell cannot trap a signal it inherits as ignored, and a job started with & inherits SIGINT so
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         srv = FakeServer(script)
         self.addCleanup(srv.proc.wait)
         self.addCleanup(srv.proc.kill)   # runs before wait
