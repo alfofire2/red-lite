@@ -458,8 +458,9 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     within `grace` seconds (TOOL_GRACE) the run is stopped."""
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
+    said = tempfile.TemporaryFile()   # pi's stderr: a pipe nobody reads until the end blocks pi once it is full
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, start_new_session=True,
+                            stderr=said, start_new_session=True,
                             encoding="utf-8", errors="replace")   # a killed pi can end inside a character
     lines: list[str] = []
     reason = ""
@@ -537,10 +538,10 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
         if proc.poll() is None:   # Ctrl-C, SIGTERM or an error here: pi and its commands are in sessions of their own
             kill_descendants(proc.pid)   # first, while pi is still their parent
             stop_process(proc, 5)
-    err = proc.stderr.read() if proc.stderr else ""
-    for pipe in (proc.stdout, proc.stderr):
-        if pipe:
-            pipe.close()
+    # pread: a process pi left behind shares the file's position
+    err = os.pread(said.fileno(), 4000, max(0, os.fstat(said.fileno()).st_size - 4000)).decode("utf-8", "replace")
+    said.close()
+    proc.stdout.close()
     rc = STOP_CODES[reason] if reason else proc.returncode
     return "".join(lines), rc, reason or err[-400:], tool_timeouts
 

@@ -1071,6 +1071,15 @@ answer("Done: it breaks at {c} too.")""")
                 self.assertIn("Perch\u00e9 no", log)
                 self.assertIn("\ufffd", log)
 
+    def test_a_flood_on_stderr_does_not_block_pi(self):
+        t0 = time.monotonic()
+        r = self.run_fake("sys.stderr.write('w' * 200_000); sys.stderr.flush()\nanswer('finished')", timeout=40)
+        self.assertEqual((r["exit"], r["final"]), (0, "finished"))
+        self.assertLess(time.monotonic() - t0, 30)
+        r = self.run_fake("raw(b''); sys.stderr.buffer.write(b'w' * 200_000 + b'\\xff the cause\\n'); sys.exit(3)", timeout=40)
+        self.assertEqual((r["exit"], r["error"][-12:]), (3, "\ufffd the cause\n"))
+        self.assertLessEqual(len(r["error"]), 400)
+
 
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
