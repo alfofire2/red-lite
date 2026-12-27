@@ -235,21 +235,27 @@ used more experts than half the cache holds, and it is refused now as well.
 
 - **Tested without a model:** every fix, by the tests named above with the echo backend, fake engines, a fake pi and a
   fake `gh`.
-- **Validated on a real model:** only the server core's fixes, once, by the Qwen4 server check on ISTA IQ3_S with MTP
-  depth 2 on the Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-26). `redlite-server` (Qwen3-Next) shares the core and
-  was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the merged fixes
-  (`00c6459`) ran `scripts/dev/local_ci.sh` and three checks with a model on the same Mac, all passing: the Qwen4
-  server check with MTP depth 2, the idle unload check, and `scripts/dev/server_check.py` on Qwen3-Next IQ2_XXS.
-  The fixes of the second and third rounds, merged (`982c19b`), ran on the same Mac on 2026-12-27 from 05:27 to
-  05:48: `scripts/dev/local_ci.sh`, the Qwen4 server check with MTP depth 2 and `scripts/dev/server_check.py` on
-  Qwen3-Next IQ2_XXS, all passing; `redlite-server --batch 4096` refused at once, and the binary from before that
-  fix failing on a 5596-token prompt with `invalid batched top-k pair layout` (every expert resident, and the
-  4096 MiB cache); two xhard tasks through `redlite delegate` and the native server, whose runs both ended
-  normally: one solution passed its hidden check (16/16), the other did not (20/30).
-  The first hosted macOS job of that pull request then failed in one of the five new tests of the test helper,
-  very likely because its stand-in for the server, a shell script, missed its SIGINT (trap 6 of the entry in
-  [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md), with the counts measured on a hosted runner). The stand-in was
-  rewritten as a Python script; no code of the servers or of the launcher changed.
+- **The state files (Q0, Q1, Q2, Q4), on 2026-12-27:** tested without a model by the tests named above. On the Apple
+  M4 Max 48 GiB (macOS 27.3.1), `scripts/dev/local_ci.sh` and, with models, the Qwen4 state, idle unload and reserve
+  checks with one draft on ISTA IQ3_S, the check of a replaced part 2 on UD-Q4_K_XL (the server from before the fix
+  answers 200 there and fails it), a stale file replaced and then restored on ISTA IQ3_S, and
+  `scripts/dev/server_check.py --state-restart` on Qwen3-Next IQ2_XXS passed. Q2 and Q4 were not provoked with a
+  model.
+- **Validated on a real model, of the first round:** only the server core's fixes, once, by the Qwen4 server check on
+  ISTA IQ3_S with MTP depth 2 on the Apple M4 Max 48 GiB (macOS 27.3.1, 2026-12-26). `redlite-server` (Qwen3-Next)
+  shares the core and was not run with a model before the merge. After it, on 2026-12-27 from 02:00 to 02:15, the
+  merged fixes (`00c6459`) ran `scripts/dev/local_ci.sh` and three checks with a model on the same Mac, all passing:
+  the Qwen4 server check with MTP depth 2, the idle unload check, and `scripts/dev/server_check.py` on Qwen3-Next
+  IQ2_XXS. The fixes of the second and third rounds, merged (`982c19b`), ran on the same Mac on 2026-12-27 from 05:27
+  to 05:48: `scripts/dev/local_ci.sh`, the Qwen4 server check with MTP depth 2 and `scripts/dev/server_check.py` on
+  Qwen3-Next IQ2_XXS, all passing; `redlite-server --batch 4096` refused at once, and the binary from before that fix
+  failing on a 5596-token prompt with `invalid batched top-k pair layout` (every expert resident, and the 4096 MiB
+  cache); two xhard tasks through `redlite delegate` and the native server, whose runs both ended normally: one
+  solution passed its hidden check (16/16), the other did not (20/30). The first hosted macOS job of that pull request
+  then failed in one of the five new tests of the test helper, very likely because its stand-in for the server, a
+  shell script, missed its SIGINT (trap 6 of the entry in [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md), with the
+  counts measured on a hosted runner). The stand-in was rewritten as a Python script; no code of the servers or of the
+  launcher changed.
 - **Not run:** a browser against a server without a key (the rule for `Origin` was tested with hand-made requests); a
   restart of the login service under a running request (the service has never been installed on a Mac); the real
   llama-server with a list or a socket path as host; a real release, the real `gh` or `origin`; a Mac with 24 GiB;
