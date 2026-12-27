@@ -701,7 +701,7 @@ def cmd_chat(args) -> int:
         model = picked
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
-        _die(f"Model not found: {model}")
+        _die(f"Model not found: {model.absolute()}")
     _kv_env(args, hw, model, args.context)
     cache_mib = args.cache_mib
     if cache_mib is None:
@@ -1056,7 +1056,7 @@ def _serve_native(args) -> int:
             _no_native_model(args)
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
-        _die(f"Model not found: {model}")
+        _die(f"Model not found: {model.absolute()}")
     cache_mib = args.cache_mib
     context = args.context or 4096
     # dev56: a second slot holds another KV cache and DeltaNet state (72 MiB = 1536 positions at 48 KiB): the GPU

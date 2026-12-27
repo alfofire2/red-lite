@@ -390,8 +390,9 @@ class LauncherErrorsTests(unittest.TestCase):
                 r = self.main(argv[0], "no/file.gguf", *argv[1:])
                 self.assertOneLine(r, f"Model not found: {Path('no/file.gguf').absolute()}\n")
                 self.assertEqual(r[1], "")
-        for argv in (["chat"], ["serve", "--native"]):   # they already said so
-            self.assertOneLine(self.main(*argv, "no/file.gguf", "--dry-run"), "Model not found: no/file.gguf\n")
+        for argv in (["chat"], ["serve", "--native"]):   # they said so, with the path as it was typed
+            self.assertOneLine(self.main(*argv, "no/file.gguf", "--dry-run"),
+                               f"Model not found: {Path('no/file.gguf').absolute()}\n")
 
     def test_a_brief_that_cannot_be_read(self):
         import tempfile
