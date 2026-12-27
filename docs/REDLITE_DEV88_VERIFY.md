@@ -355,7 +355,8 @@ The gain on the eight requests, geometric mean, against a bar of more than +2.0 
 
 **The integrator's reason.** The gain per pass is real and repeatable, but the gain on requests sits at the bar. Two
 series of the same bench on the same runtime code, the switch set explicitly in both, differ by one point. This bench
-cannot tell a true +2 % from the bar, and in the integrator's judgement more runs of it would not change that.
+cannot tell whether the true gain is above or below +2 %, and in the integrator's judgement more runs of it would not
+change that.
 
 **What would let the decision be taken again:** a bench that separates 2 %. One is planned in dev89.
 
@@ -370,9 +371,9 @@ cannot tell a true +2 % from the bar, and in the integrator's judgement more run
   time, to see the test fail.
 - Bit-checked on the model, on the branch: ISTA IQ3_S at three places up to position 2545, and UD-Q4_K_XL over 60 ids
   from position 0.
-- Measured: the native pass and eight greedy requests with the switch off and on, two series, on one Apple M4 Max 48
-  GiB, with ISTA IQ3_S only, on 2026-12-26 and 2026-12-27. Nothing is claimed for another Mac, model file, sampled
-  decoding or a long context: the longest prompt had 11,951 tokens and an answer of 28.
+- Measured: the native pass (six series) and eight greedy requests (two series) with the switch off and on, on one
+  Apple M4 Max 48 GiB, with ISTA IQ3_S only, on 2026-12-26 and 2026-12-27. Nothing is claimed for another Mac, model
+  file, sampled decoding or a long context: the longest prompt had 11,951 tokens and an answer of 28.
 - Measured: llama.cpp's passes with two of its Metal switches, on the same Mac, one model file and two requests, on
   2026-12-26. The native runtime's 6.9 ms and 5.46 ms it is compared with are dev87's figures.
 - Target not reached: a gain above +2.0 % on the eight requests (+2.58 %, but +1.58 % in the repeat).

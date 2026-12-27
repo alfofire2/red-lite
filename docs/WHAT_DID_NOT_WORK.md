@@ -756,9 +756,9 @@ them.
   series of two.** On a concurrent encoder the expert dispatches of a pass's rows overlap; bit-identical. A
   three-token pass was 0.85 to 1.44 ms shorter in six series of five runs (D2's three: 24.34 ms against 25.41, 23.81
   against 25.18, 24.02 against 25.45). Eight requests on the native server gave +2.58 % and +1.58 % (geometric means
-  of two series, prose and Italian under 1 %) against a bar of more than +2.0 %. This bench cannot tell a true +2 %
-  from that bar. Not merged: the code is the branch `dev88/verify-conc`, commit `470a710` (M4 Max 48 GiB, ISTA IQ3_S,
-  2026-12-26 and 27; `docs/REDLITE_DEV88_VERIFY.md`).
+  of two series, prose and Italian under 1 %) against a bar of more than +2.0 %. This bench cannot tell on which side
+  of that bar the true gain lies. Not merged: the code is the branch `dev88/verify-conc`, commit `470a710` (M4 Max 48
+  GiB, ISTA IQ3_S, 2026-12-26 and 27; `docs/REDLITE_DEV88_VERIFY.md`).
 - **A concurrent encoder with a barrier after every dispatch made that pass slower (dev88).** It was the control
   of the entry above, on the same branch: a three-token Qwen4 verify pass took 26.40 ms against 25.11, medians of ten
   runs. The cost is 0.4 to 1.3 ms per pass and unsteady (the reviewer's repeat on the same day gave +0.42 ms); its

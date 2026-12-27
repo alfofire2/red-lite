@@ -356,6 +356,7 @@
   "mismatches": 0
  },
  "verdict": "not kept alone: geometric mean +2.58 % in the first series, +1.58 % in the second (second_series), the rule asks for more than +2.0 %; the default stays RL_QWEN4_VERIFY_CONC=0",
+  "code": "branch dev88/verify-conc, commit 470a710, not merged: on main RL_QWEN4_VERIFY_CONC does nothing (key added 2026-12-27; the rest of this record is as that commit has it)",
  "second_series": {
   "date": "2026-12-27",
   "what": "the reviewer's repeat of both commands on commit c6a7c25",
