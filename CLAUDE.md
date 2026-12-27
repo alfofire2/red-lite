@@ -90,8 +90,9 @@ scripts/dev/gpu_job.sh scripts/dev/gpu_clamp.sh [SECONDS] [--json]   # dev88: is
 curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running (both native servers)
 redlite-qwen4-server MODEL ... --idle-unload S   # dev88: the model leaves memory after S seconds without a request and is loaded again for the next; with --state-dir the conversation is kept (docs/REDLITE_DEV88_SERVICE.md)
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--mtp ...]   # dev88: three idle unload cycles (six model loads, never in a loop), footprint, same answers
+python3 scripts/dev/qwen4_server_check.py MODEL_PART_1 --unload --cache-mib 4096   # dev88: without --ple, on a build with its own part 2 (UD-Q4_K_XL): a part 2 replaced while the model is out is refused (two model loads)
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
-python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --reserve [--mtp ...]   # dev88: a state that finds no memory to grow: 400 for a longer prompt, "length" for a longer answer, the conversation kept (sets RL_QWEN4_GROW=256 and RL_QWEN4_GROW_MAX=512 itself)
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --reserve [--mtp ...]   # dev88: a state that finds no memory to grow: 400 for a longer prompt, "length" for a longer answer, the conversation and the stored checkpoint kept, both routes (sets RL_QWEN4_GROW=256 and RL_QWEN4_GROW_MAX=512 itself)
 bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI)
 PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v   # dev88: both SDKs against the server core (fake backend)
 redlite serve [--native | --qwen4 [--native]] --api-key-file FILE   # every request but GET /health needs "Authorization: Bearer KEY" (KEY: FILE's first line); required for --qwen4 --native beyond loopback; redlite-server and redlite-qwen4-server take --api-key-file themselves

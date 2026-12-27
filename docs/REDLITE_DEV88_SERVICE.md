@@ -176,16 +176,16 @@ for the next one. The default, 0, never does. `redlite-server` (Qwen3) refuses t
 model. A chat request loads it first and waits; a streaming client gets the usual pings meanwhile. If the load fails, that request gets
 HTTP 500 `the model could not be loaded (the reason is in the server's log)` and the next one tries again. The log
 line is `model load failed: WHY`; WHY can hold the path of a file, so it does not go to the client. A model file or
-table whose size or date changed since the start is refused that way: restart the server. An interrupt during a load
-waits for the load to end.
+table whose size or date changed since the start is refused that way, a table that is the build's own part 2 included:
+restart the server. An interrupt during a load waits for the load to end.
 
 **What is written to disk.** With `--state-dir`, at each unload: the state of the whole conversation, and the state at
-the end of the last prompt, 50.7 KiB per token each with `--mtp`; a file that exists is not written again. When the two
-together are above `--state-max-mib` (default 8192, reached from about 82,000 tokens), only the second is written. The
-next turn restores the longest match and reads only what is new. These two lie at any position, not on the 512-token grid of
-the checkpoints a prompt leaves ([REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md)), so the chunks read after such a restore
-are not those of a cold run. The answers were the same in every check made. Without `--state-dir` nothing is written, and the next
-turn reads its whole prompt again.
+the end of the last prompt, 50.7 KiB per token each with `--mtp`; a valid checkpoint that is there is not written
+again. When the two together are above `--state-max-mib` (default 8192, reached from about 82,000 tokens), only the
+second is written. The next turn restores the longest match and reads only what is new. These two lie at any position,
+not on the 512-token grid of the checkpoints a prompt leaves ([REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md)), so
+the chunks read after such a restore are not those of a cold run. The answers were the same in every check made.
+Without `--state-dir` nothing is written, and the next turn reads its whole prompt again.
 
 **The port first.** The server binds its port before it opens the model, and starts to accept after it. A busy port ends it
 at once with `cannot listen on HOST:PORT` and exit 1, before it reads the model file. A `--state-dir` that is missing or not

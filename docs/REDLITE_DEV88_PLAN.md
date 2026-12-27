@@ -118,8 +118,8 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | G6 | SECURITY.md, CONTRIBUTING.md, a hardware report template | CPU | M | | `dev88/community-files` | draft pull request 111, for the owner |
 | H1 | A fuzz of the server core: the harness, the key, parse and limits stages | CPU | M | | `dev88/server-fuzz` | merged, pull request 124 |
 | H2 | The live stage: mutated requests against the whole server | CPU | H | H1 | same | merged, pull request 124 |
-| R1 | A review of everything merged since 0.11.0, and the fixes of fourteen of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request 125 (Q0 goes with C3) |
-| R2 | A second review round (24 findings): nine corrected with R1, the launcher's six and the tests' five here, the four about state files with C3 | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
+| R1 | A review of everything merged since 0.11.0, and the fixes of its fifteen findings | CPU | H | A to H | `dev88/review-fixes` | merged, pull request 125 (Q0: fixed on `dev88/state-files`, in track C's pull request) |
+| R2 | A second review round (24 findings): nine corrected with R1, the launcher's six and the tests' five here, of the four about state files Q1, Q2 and Q4 with C3; Q3 (no checksum in Qwen3 checkpoints) is not fixed | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
 | R3 | A third review round (19 findings: the login service, the servers' options, `delegate` and pi, the pages' commands) and its fixes | CPU | M | R1 | `dev88/review2-fixes` | merged, pull request 127 |
 
 Order. First wave, in parallel, one implementer per branch: A1 to A8; B3 and B4; C0 to C2; E0 to E3; F1 to F4; G1

@@ -32,24 +32,39 @@ reset), a flipped payload byte (hash), a header of another model and the other M
 ## The file
 
 The store is `redlite_native_statecache.c` of dev43, now with a generic part (`rl_statekey`, `rl_statecache_find` /
-`_open` / `_create` / `_commit` / `_trim`) that the Qwen3 engine path uses too: `DIR/<model tag>-<ids hash>.rlst`, header
-(magic `RLSTQ4V1`, model tag, build tag, chunk, ids, vocabulary, extra word = `hc * hidden` under `--mtp`, payload bytes),
-the ids, the state stream, the host floats. The model tag hashes the two file sizes (model and n-gram table) and the
-shape; the build tag changes with every build of the server; the chunk is `--batch`. A file that does not match, or whose
-length is not the header's, is ignored; one that fails to load is deleted. Every size is checked against the header and
-the file length before it is used. `--state-max-mib` (default 8192) trims the directory, least recently used first.
+`_open` / `_create` / `_commit` / `_trim`) that the Qwen3 engine path uses too: `DIR/<model tag>-<ids hash>.rlst`,
+header (magic `RLSTQ4V1`, model tag, build tag, chunk, ids, vocabulary, extra word = `hc * hidden` under `--mtp`,
+payload bytes), the ids, the state stream, the host floats. The model tag hashes the two file sizes (model and n-gram
+table) and the shape; the build tag changes with every build of the server; the chunk is `--batch`. A file that does
+not match, or whose length is not the header's, is not restored; one that fails to load is deleted. Every size is
+checked against the header and the file length before it is used. `--state-max-mib` (default 8192) trims the
+directory, least recently used first.
+
+Three rules changed in dev88 (findings Q0 to Q2 and Q4 of [REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md)):
+
+- **An old file under a checkpoint's name is replaced.** The name holds only the model tag and the hash of the ids, so
+  after an upgrade, or with another `--batch` or `--mtp`, the old file has the name of the new checkpoint. It used to
+  count as stored: that prompt was neither restored nor stored again until the size limit removed the file. Now
+  `rl_statecache_has` reads the header, the length and the ids, and only a checkpoint that this server could restore
+  counts as stored. The build tag, the chunk and `--mtp` are still not in the name, so two servers with different
+  settings on one folder replace each other's files for the same prompt: give each its own folder.
+- **The table's size is in the tag without `--ple` too.** For a build whose table is its own part 2, the server names
+  that file itself; before, part 1's size was hashed twice. The checkpoints of such a build have a new name once.
+- **A checkpoint above `--state-max-mib` is not written** and removes no other; the log says so once per process. What
+  a killed write left (`*.rlst.PID.tmp`) is removed when no process has that pid any more: when a server opens the
+  folder and after each checkpoint. The size limit is applied at the start of the server too.
 
 ## When
 
 - A request whose prompt neither extends the live state nor returns to the mark looks in the store for the longest prefix
   strictly shorter than the prompt (the last token's logits come from the prefill), loads it and prefills the rest.
-- That prefill stores two checkpoints (skipped when the file exists): at the largest position on the grid at or before
-  the **first user turn** (system prompt and tools: a new task with the same system prompt and tools hits it) and at the
-  largest position on the grid before the end. The grid is 512 tokens (the chunk, when `--batch` is smaller): since the
-  default chunk became 2048 ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)) the grid no longer is the chunk, so a system
-  prompt shorter than 2048 tokens keeps its checkpoint. A chunk ends at each checkpoint position, with or without
-  `--state-dir`, and only from a start on the grid (0 or a restored checkpoint): a restored run, the run that stored
-  and a cold run on a server without the store ingest the same chunks.
+- That prefill stores two checkpoints (one that is there and valid is not written again): at the largest position on
+  the grid at or before the **first user turn** (system prompt and tools: a new task with the same system prompt and
+  tools hits it) and at the largest position on the grid before the end. The grid is 512 tokens (the chunk, when
+  `--batch` is smaller): since the default chunk became 2048 ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)) the grid no
+  longer is the chunk, so a system prompt shorter than 2048 tokens keeps its checkpoint. A chunk ends at each
+  checkpoint position, with or without `--state-dir`, and only from a start on the grid (0 or a restored checkpoint):
+  a restored run, the run that stored and a cold run on a server without the store ingest the same chunks.
 - The first user turn is found in the ids: the first `<|im_start|>` followed by `user`. Control tokens come only from the
   template (message text, tool results and the system prompt are encoded as data since the data-spans change), so no
   second render and no search in the text is needed, and a "user" line inside the system prompt cannot match.

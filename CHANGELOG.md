@@ -219,8 +219,7 @@ model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48
   `build` refuses and removes its tarball when `HEAD` moved since the checks, and `publish` tags the checked commit;
   `scripts/package_release.sh` copies only tracked files of the launcher and the skill, so an ignored file cannot
   enter the tarball (the packaged Python files are the same as before).
-- **Not fixed here:** without `--ple`, an n-gram table replaced on disk is not noticed by the reload after an idle
-  unload nor by a checkpoint's tag. It is still open.
+- The fifteenth, a replaced n-gram table that went unnoticed without `--ple`, is fixed with the state files below.
 
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 
@@ -237,7 +236,7 @@ commands the pages give: 24 and 19 findings, every one confirmed by a second rea
 (`docs/REDLITE_DEV88_REVIEW.md`). Nine of the second round's were corrected with the first round; its launcher and
 test findings and all nineteen of the third are fixed here: each defect in the code with a test that failed first,
 each gap in the tests with a test that fails on a defect planted for it; two of the nineteen were lines of
-`CLAUDE.md`. Four about the files in `--state-dir` stay open for the pull request that changes the same code. Tested
+`CLAUDE.md`. Of the four about the files in `--state-dir`, three are fixed in the entry below and one is not. Tested
 without a model; the merged branch (`982c19b`) then ran `scripts/dev/local_ci.sh` and both real-model server checks on
 the M4 Max 48 GiB (macOS 27.3.1, 2026-12-27), and two xhard tasks through `redlite delegate` and the native server:
 both runs ended normally, one solution passed its hidden check (16/16), the other did not (20/30).
@@ -296,6 +295,22 @@ both runs ended normally, one solution passed its hidden check (16/16), the othe
   check that it asks for the key.
 - `CLAUDE.md` gave 512 as `redlite-generate`'s default `--batch` (2048 since dev34) and two runs of the Qwen4 Metal
   test (three).
+
+**The session state files after an upgrade, at the size limit and after a kill (dev88).** Four findings of the reviews
+above (Q0, Q1, Q2 and Q4 in `docs/REDLITE_DEV88_REVIEW.md`), each with a test that failed first.
+
+- **An old checkpoint no longer blocks its prompt (`redlite-qwen4-server`).** After an upgrade, or with another
+  `--batch` or `--mtp`, a file in `--state-dir` was neither restored nor replaced, so that prompt was read cold every
+  time; release 0.11.0 does. It is now replaced. Two servers with different settings need a folder each: on one they
+  replace each other's files for the same prompt.
+- **A checkpoint above `--state-max-mib` is not written.** `redlite-server` and `redlite-generate` wrote it, then
+  deleted every other checkpoint and the new one. All three programs now say so once and delete nothing.
+- **What a killed write leaves is removed:** `*.rlst.PID.tmp` in `--state-dir`, when no process has that pid. The
+  clean-up and the size limit are applied when a program opens the folder, not only after a new checkpoint.
+- **A replaced part 2 is noticed without `--ple`.** For a build whose n-gram table is its own part 2, the reload after
+  an idle unload refuses a table with another size or date, and a checkpoint's tag holds the table's size. The
+  checkpoints of such a build are not found once, as after every new build of the server.
+- **Not fixed (Q3):** Qwen3 checkpoints have no checksum; a file damaged in place with the right length is loaded.
 
 **A check of the GPU before a measurement (dev88).** `scripts/dev/gpu_clamp.sh` runs a fixed GPU job for ten seconds
 and reads what macOS's controllers did during it (the GPU's performance states, the state its boost controller asked
