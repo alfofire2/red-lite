@@ -399,6 +399,12 @@ the model goes on; the report counts it. If the call has not ended 30 s after th
 Known limit: the kill takes every process below pi, not only the timed-out call's. Tested with fake pi scripts
 only.
 
+**A stop that pi does not obey (dev88).** Every stop (time limit, hung tool call, loop guard, a signal to `delegate`)
+is a SIGTERM to pi; when pi is still there 5 s later, the processes below it and pi itself are killed. pi 1.3.0 cannot
+end on SIGTERM while its `read` tool waits on a FIFO, and `delegate` used to wait for it without limit. Once pi has
+exited, `delegate` waits at most a few seconds for the end of its output: a process pi left behind can hold it open.
+One in pi's own process group is killed then; one in a session of its own goes on.
+
 **An answer cut at the output limit (dev87).** pi asks the server for at most 32,768 tokens per answer (a quarter of
 the context, at most that) and ends the run when an answer reaches it, with whatever tool call was being written left
 unfinished. `redlite delegate` used to report that as `DELEGATE DONE`. It happened once in a real run: in the xhard

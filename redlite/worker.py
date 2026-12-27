@@ -24,6 +24,7 @@ import urllib.request
 LOOP_WORDS = 12        # a passage is found again by its last run of this many words...
 LOOP_REPEATS = 6       # ...and this many copies of it back to back at the end of the reasoning are a loop
 LOOP_MATCH = 0.9       # share of equal words that makes two copies the same (a counter may change between them)
+STOP_WAIT = 5.0        # seconds pi gets to obey a SIGTERM before SIGKILL, and its output to end once it has exited
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
 LOG_KEEP = 50          # event logs kept in the state folder (a folder the caller names is never pruned)
@@ -455,7 +456,8 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     is "" or "timeout" or "loop" (the reasoning ended in LOOP_REPEATS copies of one passage: the run is stopped, pi's work so
     far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
     processes below pi killed, so that the call returns an error the model can react to; when it still does not end
-    within `grace` seconds (TOOL_GRACE) the run is stopped."""
+    within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
+    pi cannot obey the first while a file it reads never opens (a FIFO)."""
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
     said = tempfile.TemporaryFile()   # pi's stderr: a pipe nobody reads until the end blocks pi once it is full
@@ -465,10 +467,11 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     lines: list[str] = []
     reason = ""
     t0 = time.monotonic()
-    thinking = ""
 
     def stop(why: str) -> None:
         nonlocal reason
+        if reason:
+            return             # the first cause is the one reported
         reason = why
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -476,11 +479,10 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
             pass
 
     import threading
-    timer = threading.Timer(timeout, stop, args=("timeout",))
-    timer.start()
     running: dict[str, list] = {}     # toolCallId -> [started, killed at or None]
     lock = threading.Lock()
     done = threading.Event()
+    failed: list[BaseException] = []
     tool_timeouts = 0
 
     def watch() -> None:
@@ -503,45 +505,72 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
 
     if tool_timeout > 0:
         threading.Thread(target=watch, daemon=True).start()
+
+    def read() -> None:
+        thinking = ""
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                kind = e.get("type")
+                if kind == "tool_execution_start":
+                    with lock:
+                        running[str(e.get("toolCallId"))] = [time.monotonic(), None]
+                elif kind == "tool_execution_end":
+                    with lock:
+                        running.pop(str(e.get("toolCallId")), None)
+                if kind == "tool_execution_start" and progress:
+                    progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
+                elif kind == "message_start":
+                    thinking = ""
+                elif kind == "message_update" and loop_guard and not reason:
+                    d = e.get("assistantMessageEvent") or {}
+                    if d.get("type") == "thinking_delta":
+                        thinking += d.get("delta", "")
+                        # the check costs a pass over the block: run it every ~2000 characters of new reasoning
+                        if len(thinking) % 2000 < len(d.get("delta", "")) and looping(thinking[-20000:]):
+                            stop("loop")
+        except BaseException as e:   # raised again below: a run nobody reads would only end at the time limit
+            failed.append(e)
+
+    # a thread, because the end of pi's output is not the end of pi: a process it left behind can hold the pipe open
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            lines.append(line)
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(e, dict):
-                continue
-            kind = e.get("type")
-            if kind == "tool_execution_start":
-                with lock:
-                    running[str(e.get("toolCallId"))] = [time.monotonic(), None]
-            elif kind == "tool_execution_end":
-                with lock:
-                    running.pop(str(e.get("toolCallId")), None)
-            if kind == "tool_execution_start" and progress:
-                progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
-            elif kind == "message_start":
-                thinking = ""
-            elif kind == "message_update" and loop_guard and not reason:
-                d = e.get("assistantMessageEvent") or {}
-                if d.get("type") == "thinking_delta":
-                    thinking += d.get("delta", "")
-                    # the check costs a pass over the block: run it every ~2000 characters of new reasoning
-                    if len(thinking) % 2000 < len(d.get("delta", "")) and looping(thinking[-20000:]):
-                        stop("loop")
-        proc.wait()
+        while proc.poll() is None and not reason and not failed:
+            if time.monotonic() - t0 >= timeout:
+                stop("timeout")
+            time.sleep(0.05)
     finally:
-        timer.cancel()
         done.set()
-        if proc.poll() is None:   # Ctrl-C, SIGTERM or an error here: pi and its commands are in sessions of their own
-            kill_descendants(proc.pid)   # first, while pi is still their parent
-            stop_process(proc, 5)
+        if proc.poll() is None:
+            if not reason:   # Ctrl-C, SIGTERM or an error here: pi and its commands are in sessions of their own
+                kill_descendants(proc.pid)   # first, while pi is still their parent
+                stop("interrupted")
+            try:
+                proc.wait(STOP_WAIT)
+            except subprocess.TimeoutExpired:
+                kill_descendants(proc.pid)
+                stop_process(proc, 0)
+    reader.join(STOP_WAIT)
+    if reader.is_alive():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)   # what pi left in its own group; one in another session is let be
+        except OSError:
+            pass
+        reader.join(1)
+    if failed:
+        raise failed[0]
     # pread: a process pi left behind shares the file's position
     err = os.pread(said.fileno(), 4000, max(0, os.fstat(said.fileno()).st_size - 4000)).decode("utf-8", "replace")
     said.close()
-    proc.stdout.close()
+    if not reader.is_alive():   # else close() would wait for it
+        proc.stdout.close()
     rc = STOP_CODES[reason] if reason else proc.returncode
     return "".join(lines), rc, reason or err[-400:], tool_timeouts
 

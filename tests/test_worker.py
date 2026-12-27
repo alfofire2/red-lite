@@ -1032,6 +1032,7 @@ note(os.getpid())
 
         with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}), \
                 mock.patch.object(worker, "STATE_DIR", self.top / "state"), \
+                mock.patch.object(worker, "STOP_WAIT", 2.0), \
                 mock.patch.object(worker, "foreign_server", return_value=None), \
                 mock.patch.object(worker, "server_ok", return_value=True):
             t = threading.Thread(target=target, daemon=True)
@@ -1079,6 +1080,45 @@ answer("Done: it breaks at {c} too.")""")
         r = self.run_fake("raw(b''); sys.stderr.buffer.write(b'w' * 200_000 + b'\\xff the cause\\n'); sys.exit(3)", timeout=40)
         self.assertEqual((r["exit"], r["error"][-12:]), (3, "\ufffd the cause\n"))
         self.assertLessEqual(len(r["error"]), 400)
+
+    # ignores SIGTERM, and starts another command a second after one was killed
+    STUBBORN = """
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+while True:
+    child = subprocess.Popen(["sleep", "701"], start_new_session=True)
+    note(child.pid)
+    child.wait()
+    time.sleep(1)
+"""
+
+    def test_a_pi_that_ignores_sigterm_is_killed_at_the_time_limit(self):
+        r = self.run_fake("open('made.py', 'w').close()\nanswer('half way')" + self.STUBBORN, timeout=1)
+        self.assertEqual((r["exit"], r["stopped"], r["final"]), (124, "timeout", "half way"))
+        self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
+        self.assertEqual(self.left, [])
+
+    def test_a_pi_that_ignores_sigterm_is_killed_after_a_hung_tool_call(self):
+        with mock.patch.object(worker, "TOOL_GRACE", 1.0):
+            r = self.run_fake("say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'x'})"
+                              + self.STUBBORN, tool_timeout=0.5)
+        self.assertEqual((r["exit"], r["stopped"], r["tool_timeouts"]), (126, "tool call hung", 1))
+        self.assertEqual(self.left, [])
+
+    def test_a_pi_that_ignores_sigterm_is_killed_after_a_loop(self):
+        r = self.run_fake("""signal.signal(signal.SIGTERM, signal.SIG_IGN)
+loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+for _ in range(120): say(type="message_update", assistantMessageEvent={"type": "thinking_delta", "delta": loop})
+""" + self.STUBBORN)
+        self.assertEqual((r["exit"], r["stopped"]), (125, "loop"))
+        self.assertEqual(self.left, [])
+
+    def test_a_process_pi_left_behind_does_not_hold_the_report(self):
+        for own_session in (False, True):   # one in a session of its own is not pi's any more: it is let be
+            with self.subTest(own_session=own_session):
+                r = self.run_fake(f"note(subprocess.Popen(['sleep', '702'], start_new_session={own_session}).pid)\n"
+                                  "answer('all done')", limit=40)
+                self.assertEqual((r["exit"], r["final"]), (0, "all done"))
+                self.assertEqual(len(self.left), int(own_session))
 
 
 class StoppedDelegateTests(unittest.TestCase):
