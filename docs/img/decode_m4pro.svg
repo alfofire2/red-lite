@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="810" height="318" viewBox="0 0 810 318">
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="333" viewBox="0 0 810 333">
 <style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
-<rect class="bg" width="810" height="318"/>
+<rect class="bg" width="810" height="333"/>
 <text class="t" x="10" y="24">Decode speed, M4 Pro 24 GiB, IQ2_XXS</text>
 <text class="l" x="222" y="71" text-anchor="end">native dev18 (Sep 2026)</text>
 <rect x="230" y="58" width="244.9" height="15" rx="2" fill="#d64545"/><text class="v" x="479.9" y="70">27.77</text>
@@ -17,5 +17,6 @@
 <text class="l" x="222" y="239" text-anchor="end">llama.cpp launcher 0.2</text>
 <rect x="230" y="226" width="321.0" height="15" rx="2" fill="#8c959f"/><text class="v" x="556.0" y="238">36.4-38.0</text>
 <text class="n" x="10" y="293">tok/s. 4 GiB cache: about 5 GiB in use. All resident: GPU limit raised with sudo sysctl iogpu.wired_limit_mb (18-20 GiB in</text>
-<text class="n" x="10" y="308">use). llama.cpp launcher: whole model resident, range of its sweep. Six-prompt medians except dev18 and llama.cpp.</text>
+<text class="n" x="10" y="308">use). llama.cpp launcher: whole model resident, range of its sweep, GPU limit very likely raised to 20 GiB (derived from the</text>
+<text class="n" x="10" y="323">record). Six-prompt medians except dev18 and llama.cpp.</text>
 </svg>

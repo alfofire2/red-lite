@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from pathlib import Path
+import re
+import shlex
 from typing import Any
 
 from .hardware import HardwareInfo, GIB
@@ -46,9 +48,13 @@ def _is_field_validated_m4pro_24gb(chip: str, ram_gib: float, model_gib: float) 
 
 def _default_context(ram_gib: float, model_gib: float, chip: str = "") -> int:
     # A controlled Red Lite sweep on Apple M4 Pro / 24 GiB with the 17.97 GiB
-    # Qwen3-Next IQ2_XXS model completed 2K, 4K and 8K with zero observed swap
-    # delta. Use 4K as the field-validated default for that exact target class;
-    # keep 8K opt-in because the planner's estimated margin is still very small.
+    # Qwen3-Next IQ2_XXS model completed 2K, 4K and 8K. About 16.6 GiB of swap was
+    # already in use, and it grew by about 0.17, 0.02 and 0.01 GiB; the GPU limit was
+    # very likely raised to 20 GiB. Both are inferred from the record (the launcher of
+    # that day read "16961,xxM" as 16961 bytes; read again as MiB on 2026-12-27) and
+    # cannot be measured again: docs/FIELD_VALIDATION_M4PRO_24GB.md.
+    # Use 4K as the field-validated default for that exact target class; keep 8K
+    # opt-in because the planner's estimated margin is still very small.
     if ram_gib <= 16:
         return 2048
     if ram_gib <= 24:
@@ -72,12 +78,35 @@ def _resident_status(headroom_gib: float) -> str:
     return "SAFE"
 
 
+def _model_parts(p: Path) -> list[Path]:
+    """dev89: every file of a split GGUF (NAME-00001-of-00003.gguf), from the name of any of them; else the file itself."""
+    m = re.fullmatch(r"(.*)-(\d{5})-of-(\d{5})\.gguf", p.name)
+    if not m or not 1 <= int(m[2]) <= int(m[3]):
+        return [p]
+    return [p.with_name(f"{m[1]}-{i:05d}-of-{m[3]}.gguf") for i in range(1, int(m[3]) + 1)]
+
+
+def refuse_qwen4(model: Path) -> None:
+    """dev89: ValueError for a file whose header says Qwen4, which the Qwen3 commands cannot run. A header that cannot be
+    read is not an answer; of a split build only the first part names the architecture."""
+    from .expert_map import read_architecture
+    first = _model_parts(model)[0]
+    if read_architecture(first) == "qwen4exp":
+        raise ValueError(f"this is a Qwen4 file: redlite serve --qwen4 {shlex.quote(str(first))} [--native]")
+
+
 def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = None, force_mode: str = "auto") -> Plan:
     p = Path(model_path).expanduser()
     if not p.exists():
         raise FileNotFoundError(f"Model not found: {p.absolute()}")
-    size = p.stat().st_size
-    model_gib = size / GIB
+    if p.is_dir():
+        raise ValueError(f"{p} is a folder, not a GGUF file")
+    refuse_qwen4(p)
+    parts = _model_parts(p)
+    missing = next((part for part in parts if not part.is_file()), None)
+    if missing:
+        raise ValueError(f"{p.name} is one part of a split model and {missing} is missing")
+    model_gib = sum(part.stat().st_size for part in parts) / GIB
     ram_gib = hw.ram_gib
     ctx = context or _default_context(ram_gib, model_gib, hw.chip)
     if ctx <= 0:
@@ -109,8 +138,10 @@ def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = Non
         elif status == "CRITICAL" and field_validated:
             reason = (
                 f"Model fits by only {headroom:.2f} GiB. This M4 Pro 24 GiB class has "
-                "completed a 2K/4K/8K Metal sweep with zero observed swap delta; policy "
-                "remains CRITICAL because estimated margin is still small."
+                "completed a 2K/4K/8K Metal sweep, with about 16.6 GiB of swap already in "
+                "use, at most about 0.17 GiB of swap growth per context and very likely a "
+                "GPU limit raised to 20 GiB (both inferred from that day's records); policy remains "
+                "CRITICAL because estimated margin is still small."
             )
         elif status == "CRITICAL":
             reason = (

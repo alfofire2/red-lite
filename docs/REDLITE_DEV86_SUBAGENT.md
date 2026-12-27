@@ -13,7 +13,7 @@ and reviews, the local model writes. Released in 0.10.0; measured on an Apple M4
 2. **Download a build.** With llama.cpp: `redlite download qwen4` (UD-Q4_K_XL, 36.2 GB) and `redlite download
    qwen4-mtp` (2.0 GB). For the native server (and on an installed copy): `redlite download qwen4-ista-iq3s`
    (16.6 GB) and, unless another build's n-gram table is already in `models/qwen4/`, `redlite download qwen4-table`
-   (11.5 GB). A download that stops resumes when the same command runs again.
+   (11.5 GB). After an interrupted download run the same command again; hf may start that file from the beginning.
 3. **Check:** `redlite doctor` shows `pi : OK` and `READY` for `qwen4_llama_server` (llama.cpp) or
    `native_redlite_qwen4_server` (`--native`).
 4. **Serve** in a terminal of its own: `redlite serve --qwen4 --port 8080` (llama.cpp, UD-Q4_K_XL, a 262,144 context),

@@ -15,13 +15,13 @@ from urllib.parse import urlsplit
 
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
-from .model_catalog import VARIANTS, resolve_variant
+from .model_catalog import ALIASES, VARIANTS, resolve_variant
 from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
-                      native_plan_context, plan_for,
-                      qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
-                      select_native_model, select_qwen4_model, select_qwen4_native_model)
-from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, engine_status, qwen4_native_server_cmd,
-                     qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
+                      native_plan_context, plan_for, qwen4_context, qwen4_models, qwen4_table, refuse_qwen4,
+                      resolve_qwen4_model, select_coder_model, select_native_model, select_qwen4_model,
+                      select_qwen4_native_model)
+from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, call_native_foreground, engine_status,
+                     qwen4_native_server_cmd, qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -263,12 +263,8 @@ def cmd_bootstrap(args) -> int:
     return subprocess.call([str(script)], cwd=ROOT, env=env)
 
 
-def _hf_binary() -> list[str]:
-    if shutil.which("hf"):
-        return ["hf", "download"]
-    if shutil.which("huggingface-cli"):
-        return ["huggingface-cli", "download"]
-    _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub)")
+def _hf_binary() -> list[str] | None:
+    return next(([name, "download"] for name in ("hf", "huggingface-cli") if shutil.which(name)), None)
 
 
 SERVER_MODEL_ID = "qwen3-next-80b-a3b-redlite"   # the id redlite-server reports in /v1/models
@@ -373,26 +369,109 @@ def cmd_setup_pi(args) -> int:
     return 0
 
 
+def _partial_files(dest: Path) -> Path | None:
+    """dev89: the folder where hf keeps the partial files of a download into dest, when some are left there."""
+    folder = dest / ".cache" / "huggingface" / "download"
+    return folder if any(folder.rglob("*.incomplete")) else None
+
+
+def _installed_copy() -> bool:
+    return not (ROOT / "scripts" / "bootstrap_macos.sh").is_file()
+
+
+def _no_engine_here(v) -> bool:
+    """dev89: a catalog entry for the ssd-cpu engine, which an installed copy does not have and cannot build. A checkout
+    before `redlite bootstrap` lacks it too, and there the download comes first."""
+    return v.recommended_mode == "ssd-cpu" and _installed_copy() and not engine_status()["oversized_moe"]
+
+
+def _catalog_bytes(paths) -> int | None:
+    """dev89: the size of a model's files, None when one is not there."""
+    return sum(p.stat().st_size for p in paths) if all(p.is_file() for p in paths) else None
+
+
+def _is_whole(v, size: int | None) -> bool:
+    """The catalog has one number per entry (all its parts), in 10^9 bytes with two decimals."""
+    return size is not None and abs(size / 1e9 - v.nominal_gb) <= 0.01
+
+
+def _check_catalog_size(model: Path) -> None:
+    """dev89: exits when a file the catalog knows by name is smaller than it says, all parts together: a copy that was cut
+    keeps its whole header and used to be announced as fully resident. A cut of a few MB may pass (the limit is 0.01 GB
+    under the catalog's rounded size), and so does a larger file (a new upload). REDLITE_SKIP_SIZE_CHECK=1 skips the
+    check."""
+    if os.environ.get("REDLITE_SKIP_SIZE_CHECK") == "1":
+        return
+    v = next((v for v in VARIANTS.values() if Path(v.filename).name == model.name), None)
+    if v is None:
+        return
+    size = _catalog_bytes([model.with_name(Path(name).name) for name in (v.filename, *v.extra_files)])
+    # a missing part is the caller's to report: another build's may stand in
+    if size is None or v.nominal_gb - size / 1e9 <= 0.01:
+        return
+    parts = f" ({1 + len(v.extra_files)} parts)" if v.extra_files else ""
+    name = next((alias for alias, key in ALIASES.items() if key == v.key), v.key)
+    _die(f"{model}{parts} is damaged or incomplete ({size / GIB:.2f} GiB, expected about {v.nominal_gb * 1e9 / GIB:.2f} "
+         f"GiB): delete it and run redlite download {name} (REDLITE_SKIP_SIZE_CHECK=1 starts it as it is)")
+
+
 def cmd_download(args) -> int:
     try:
         v = resolve_variant(args.variant)
     except ValueError as e:
         _die(str(e))
     dest = (Path(args.dir).expanduser() / v.subdir).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    cmd = [*_hf_binary(), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
+    hf = _hf_binary()
+    cmd = [*(hf or []), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
     print(f"variant : {v.key} ({v.nominal_gb:.1f} GB, quality={v.quality})")
-    print("command :", " ".join(cmd))
+    if hf:
+        print("command :", " ".join(cmd))
+    if args.dry_run or not hf:   # dev89: what a download by hand needs
+        for name in (v.filename, *v.extra_files):
+            print(f"url     : https://huggingface.co/{v.repo}/resolve/main/{name}")
+        print(f"folder  : {(dest / v.filename).parent}")
+    no_engine = (f"{v.key} needs the launcher's llama.cpp engines from a source checkout and was not checked with the "
+                 "native runtime; for this installation take 24gb or 48gb (--force downloads anyway)"
+                 if _no_engine_here(v) else None)
+    if no_engine and (args.dry_run or args.force):
+        print("note    :", no_engine)
+    if v.key == "qwen4_mtp" and _installed_copy():
+        print("note    : only llama.cpp uses this head (redlite serve --qwen4 without --native), and it is not part of "
+              "an installed copy")
+    # dev89: a build with one part on disk counts as missing: the catalog has no size per part
+    whole = _is_whole(v, _catalog_bytes([dest / name for name in (v.filename, *v.extra_files)]))
+    needed, free = 0 if whole else round(v.nominal_gb * 1e9), detect(dest).free_disk_bytes
+    if args.dry_run:
+        print(f"space   : needs {needed / GIB:.1f} GiB, {free / GIB:.1f} GiB free")
     if (v.filename.endswith("-00001-of-00002.gguf") and not v.extra_files
             and qwen4_table(dest / v.filename, Path(args.dir).expanduser()) is None):
         print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
     if args.dry_run:
         return 0
-    try:
-        return subprocess.call(cmd)
-    except KeyboardInterrupt:
-        print("\nDownload interrupted. Re-run the same command to resume from the Hugging Face cache.", file=sys.stderr)
-        return 130
+    if no_engine and not args.force:
+        _die(no_engine)
+    if not hf:
+        _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub), or "
+             "download each url above into the folder by hand")
+    partial = _partial_files(dest)
+    if free < needed + 2 * GIB and not args.force:
+        _die(f"not enough disk space in {dest}: {v.key} needs {needed / GIB:.1f} GiB and 2 GiB to spare, "
+             f"{free / GIB:.1f} GiB are free (--force downloads anyway)"
+             + (f"; partial files (*.incomplete) of earlier downloads are in {partial}" if partial else ""))
+    dest.mkdir(parents=True, exist_ok=True)
+    rc = call_native_foreground(cmd)   # dev89: Ctrl-C is hf's, which removes its partial file; subprocess.call kills it
+    if rc == 0:
+        return 0
+    if rc == 130 or rc < 0:
+        print("\nDownload interrupted. Run the same command again (hf may start this file from the beginning).",
+              file=sys.stderr)
+    else:
+        print(f"Download failed: hf ended with exit code {rc}.", file=sys.stderr)
+    partial = _partial_files(dest)
+    if partial:
+        print(f"Partial files (*.incomplete) are left in {partial}; delete them when no other download is running.",
+              file=sys.stderr)
+    return rc if rc > 0 else 128 - rc   # a signal's number as a shell gives it
 
 
 def cmd_models(args) -> int:
@@ -412,8 +491,12 @@ def cmd_models(args) -> int:
     
     width = max(len(k) for k in VARIANTS)
     print(f"{'variant':{width}} {'approx GB':>9}   {'quality':20} default mode")
+    marked = [v.key for v in VARIANTS.values() if _no_engine_here(v)]
     for v in VARIANTS.values():
-        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}")
+        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}{' *' * (v.key in marked)}")
+    if marked:
+        print("* needs the launcher's llama.cpp engines from a source checkout and was not checked with the native "
+              "runtime; for this installation take 24gb or 48gb")
     return 0
 
 
@@ -703,6 +786,11 @@ def cmd_chat(args) -> int:
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model.absolute()}")
+    try:
+        refuse_qwen4(model)
+    except ValueError as e:
+        _die(str(e))
+    _check_catalog_size(model)
     _kv_env(args, hw, model, args.context)
     cache_mib = args.cache_mib
     if cache_mib is None:
@@ -811,6 +899,8 @@ def _qwen4_cmd(args) -> list[str]:
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
+    for file in filter(None, (model, ple)):
+        _check_catalog_size(file)
     key = _api_key_file(args)
     _check_key_files(args.extra)
     state_dir = None
@@ -1069,6 +1159,11 @@ def _serve_native(args) -> int:
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
         _die(f"Model not found: {model.absolute()}")
+    try:
+        refuse_qwen4(model)
+    except ValueError as e:
+        _die(str(e))
+    _check_catalog_size(model)
     cache_mib = args.cache_mib
     context = args.context or 4096
     # dev56: a second slot holds another KV cache and DeltaNet state (72 MiB = 1536 positions at 48 KiB): the GPU
@@ -1146,9 +1241,10 @@ def _env_number(name: str, flag: str, what: str, parse=int) -> int | None:
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
-    model = Path(args.model).expanduser()
-    if not model.exists():   # as plan_for says it, but before the table's heading
-        _die(f"Model not found: {model.absolute()}")
+    try:   # what plan_for refuses, before the table's heading
+        plan_for(hw, args.model, args.contexts[0], "metal-resident")
+    except (FileNotFoundError, ValueError) as e:
+        _die(str(e))
     return run_sweep(
         hw, args.model, args.contexts, args.prompt_tokens, args.gen_tokens,
         args.repetitions, args.output, args.max_swap_delta, args.min_free_percent,
@@ -1217,7 +1313,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("download", help="Download a curated GGUF from Hugging Face")
     s.add_argument("variant", nargs="?", default="24gb", help="a key or alias (redlite models; default 24gb)")
     s.add_argument("--dir", default=str(NATIVE_MODELS_DIR), help=f"Destination (default: {NATIVE_MODELS_DIR})")
-    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="print what would be downloaded, and the URLs, and stop")
+    s.add_argument("--force", action="store_true", help="download even when the disk has too little free space, or when "
+                                                                "no engine of this installation is known to run the file")
     s.set_defaults(func=cmd_download)
 
     s = sub.add_parser("run", help="Run local completion/chat")

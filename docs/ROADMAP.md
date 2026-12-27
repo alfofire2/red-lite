@@ -82,7 +82,9 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 ## Next
 
 1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
-   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
+   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)). In dev88 the experts of a pass's
+   rows side by side took about 1 ms off a three-token pass with the same bits, but +2.58 % and +1.58 % on requests
+   did not clear the bar twice, so it was not merged ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
 2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check. A state that
    grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less at 21,579 tokens. A full
    context reached in steps peaked 0.2 to 0.3 GiB higher for a moment; one large prompt, which now grows the state

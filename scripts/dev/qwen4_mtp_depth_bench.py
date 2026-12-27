@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""dev87: MTP depth 1 against depth 2 (--mtp-pmin 0.9) in redlite-qwen4-server on eight kinds of request, greedy.
+"""dev87: MTP depth 1 against depth 2 (--mtp-pmin 0.9) in redlite-qwen4-server on eight kinds of request, greedy;
+dev88: or two values of one environment variable (--ab) at the setting of `redlite serve --qwen4 --native`.
 
-    python3 scripts/dev/qwen4_mtp_depth_bench.py MODEL --ple TABLE --out DIR [--rounds 3] [--only TEXT] [--bin DIR]
+    python3 scripts/dev/qwen4_mtp_depth_bench.py MODEL --ple TABLE --out DIR [--rounds 3] [--only TEXT] [--bin DIR] [--ab VAR[=V0,V1]]
 
 One server at a time (cache 18432 MiB, context 32768); each server answers the requests once (400 tokens at most), then
-stops. A discarded warm-up server, then the depths alternate (1 2, 2 1, 1 2), 30 s apart. Decode tok/s and the MTP
+stops. A discarded warm-up server, then the two alternate (1 2, 2 1, 1 2), 30 s apart. Decode tok/s and the MTP
 counters come from the server's own log lines. The answers (text, reasoning, tool calls without their ids) must be the
 same in every run. --only keeps the requests whose name contains TEXT. Development only: needs the real model.
 """
 import argparse
 import json
+import os
 import re
 import signal
 import statistics
@@ -87,11 +89,19 @@ REQS = [
 ]
 
 
-def run_server(args, reqs, depth, out: Path):
+def variants(ab):
+    """The two configurations that alternate: (label, server arguments after --mtp, environment)."""
+    if ab:   # one variable, at the setting of `redlite serve --qwen4 --native` (redlite/runner.py)
+        var, _, values = ab.partition("=")
+        return [(f"{var}={v}", ["--mtp-depth", "2", "--mtp-pmin1", "0.7"], {var: v}) for v in (values or "0,1").split(",")]
+    return [("Depth 1", [], {}), ("Depth 2", ["--mtp-depth", "2"], {})]
+
+
+def run_server(args, reqs, variant, out: Path):
     log = open(out, "w")
     cmd = [str(Path(args.bin) / "redlite-qwen4-server"), args.model, "--port", "0", "--cache-mib", "18432",
-           "--context", "32768", "--mtp"] + (["--ple", args.ple] if args.ple else []) + (["--mtp-depth", "2"] if depth == 2 else [])
-    srv = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
+           "--context", "32768", "--mtp"] + (["--ple", args.ple] if args.ple else []) + variant[1]
+    srv = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env={**os.environ, **variant[2]})
     assert srv.stdout is not None
     m = re.search(r":(\d+) ", srv.stdout.readline())
     if not m:
@@ -132,7 +142,12 @@ def main():
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--only")
     ap.add_argument("--bin", default=str(ROOT / ".deps" / "redmetal"))
+    ap.add_argument("--ab", metavar="VAR[=V0,V1]", help="compare two values of an environment variable (0 and 1) at the "
+                    "launcher's setting instead of the two depths")
     args = ap.parse_args()
+    var = variants(args.ab)
+    if len(var) != 2:
+        ap.error("--ab takes two values")
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
     reqs = [r for r in REQS if not args.only or args.only in r[0]]
@@ -141,20 +156,21 @@ def main():
     res = {1: [], 2: []}
     ref = None
     mismatches = 0
-    run_server(args, reqs, 1, outdir / "warmup.log")   # discarded
+    run_server(args, reqs, var[0], outdir / "warmup.log")   # discarded
     for r in range(args.rounds):
-        for depth in ((1, 2) if r % 2 == 0 else (2, 1)):
+        for v in ((1, 2) if r % 2 == 0 else (2, 1)):
             time.sleep(30)
-            texts, rows = run_server(args, reqs, depth, outdir / f"r{r}_d{depth}.log")
+            texts, rows = run_server(args, reqs, var[v - 1], outdir / f"r{r}_v{v}.log")
             if ref is None:
                 ref = texts
             for i, t in enumerate(texts):
                 if t != ref[i]:
                     mismatches += 1
-                    print(f"TEXT MISMATCH round {r} depth {depth} request {reqs[i][0]}")
-            res[depth].append(rows)
-            print(f"round {r} depth {depth}: " + " ".join(f"{x['tps']:.1f}" for x in rows), flush=True)
-    print("\n| Request | Prompt tokens | Generated | Depth 1 tok/s | Depth 2 tok/s | Depth 2 over 1 | Depth 1 counters | Depth 2 counters |")
+                    print(f"TEXT MISMATCH round {r} {var[v - 1][0]} request {reqs[i][0]}")
+            res[v].append(rows)
+            print(f"round {r} {var[v - 1][0]}: " + " ".join(f"{x['tps']:.1f}" for x in rows), flush=True)
+    one, two = var[0][0], var[1][0]
+    print(f"\n| Request | Prompt tokens | Generated | {one} tok/s | {two} tok/s | {two} over {one} | {one} counters | {two} counters |")
     print("|---|---|---|---|---|---|---|---|")
     ratios = []
     for i, (name, _) in enumerate(reqs):
@@ -164,10 +180,11 @@ def main():
         ratios.append(mb / ma)
         print(f"| {name} | {res[1][0][i]['prompt']} | {res[1][0][i]['gen']} | {' / '.join(f'{x:.2f}' for x in a)} | "
               f"{' / '.join(f'{x:.2f}' for x in b)} | {100 * (mb / ma - 1):+.1f} % | {res[1][0][i]['mtp']} | {res[2][0][i]['mtp']} |")
-    print(f"\ngeometric mean of depth 2 over depth 1: {100 * (statistics.geometric_mean(ratios) - 1):+.2f} %; "
+    print(f"\ngeometric mean of {two} over {one}: {100 * (statistics.geometric_mean(ratios) - 1):+.2f} %; "
           f"answers that differ from the first run's: {mismatches}")
-    json.dump({"requests": [n for n, _ in reqs], "depth1": res[1], "depth2": res[2], "mismatches": mismatches},
-              open(outdir / "result.json", "w"), indent=1)
+    keys = ("first", "second") if args.ab else ("depth1", "depth2")
+    json.dump({"requests": [n for n, _ in reqs], **({"ab": args.ab} if args.ab else {}), keys[0]: res[1], keys[1]: res[2],
+               "mismatches": mismatches}, open(outdir / "result.json", "w"), indent=1)
     return 1 if mismatches else 0
 
 

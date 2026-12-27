@@ -115,7 +115,7 @@ VARIANTS = {
         key="q4_k_m",
         repo="Qwen/Qwen3-Next-80B-A3B-Instruct-GGUF",
         filename="Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf",
-        nominal_gb=48.40,
+        nominal_gb=48.41,
         quality="recommended-quality",
         recommended_mode="ssd-cpu",
     ),

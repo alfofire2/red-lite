@@ -436,6 +436,13 @@ static void stage_key(unsigned long iterations) {
 
 #define SCHEMA "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\" The city \"},\"days\":{\"type\":\"integer\",\"minimum\":1," \
     "\"enum\":[1,2.5,1e5]}},\"required\":[\"city\"],\"additionalProperties\":false}"
+/* dev89: a parameter behind a $ref (a chain, then a circle through anyOf), and one that is an anyOf */
+#define SCHEMA_REF "{\"type\":\"object\",\"properties\":{\"at\":{\"$ref\":\"#/$defs/P\"},\"tree\":{\"$ref\":\"#/$defs/T\"}},\"$defs\":{\"P\":{\"$ref\":\"#/$defs/Q\"}," \
+    "\"Q\":{\"properties\":{\"x\":{\"type\":\"integer\"}}},\"T\":{\"anyOf\":[{\"$ref\":\"#/$defs/T\"},{\"$ref\":\"#/$defs/T\"},{\"type\":\"null\"}]}}}"
+#define SCHEMA_ANY "{\"properties\":{\"tags\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\"}},{\"type\":\"null\"}]}," \
+    "\"id\":{\"oneOf\":[{\"type\":[\"integer\",\"null\"]},{\"enum\":[\"a\",1]}]}}}"
+#define TOOLS_OPENAI "{\"type\":\"function\",\"function\":{\"name\":\"place\",\"parameters\":" SCHEMA_REF "}},{\"type\":\"function\",\"function\":{\"name\":\"tag\",\"parameters\":" SCHEMA_ANY "}}"
+#define TOOLS_ANTHROPIC "{\"name\":\"place\",\"input_schema\":" SCHEMA_REF "},{\"name\":\"tag\",\"input_schema\":" SCHEMA_ANY "}"
 
 static const char *const fz_openai[] = {
     "{\"model\":\"redlite\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Weather in Rome?\"}],"
@@ -447,7 +454,7 @@ static const char *const fz_openai[] = {
 
     "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"S\"},{\"role\":\"user\",\"content\":\"Weather?\"}],\"tools\":[{\"type\":\"function\","
     "\"function\":{\"name\":\"get_weather\",\"description\":\" Weather of a city.\\n\",\"parameters\":" SCHEMA ",\"strict\":true}},{\"type\":\"function\","
-    "\"function\":{\"name\":\"search\"}}],\"tool_choice\":\"auto\",\"stream\":false}",
+    "\"function\":{\"name\":\"search\"}}," TOOLS_OPENAI "],\"tool_choice\":\"auto\",\"stream\":false}",
 
     "{\"messages\":[{\"role\":\"user\",\"content\":\"Read both\"},{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"Two files.\\n\","
     "\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\": \\\"a.py\\\", \\\"limit\\\": 20}\"}},"
@@ -489,7 +496,7 @@ static const char *const fz_anthropic[] = {
     "{\"type\":\"text\",\"text\":\"Two\"}]}],\"metadata\":{\"user_id\":\"u\"},\"stream\":true}",
 
     "{\"max_tokens\":100,\"tools\":[{\"name\":\"get_weather\",\"description\":\"Weather.\",\"input_schema\":" SCHEMA "},{\"type\":\"web_search_20250305\",\"name\":\"web_search\"},"
-    "{\"name\":\"t2\",\"input_schema\":{}}],\"tool_choice\":{\"type\":\"auto\"},\"messages\":[{\"role\":\"user\",\"content\":\"Weather in Rome?\"}]}",
+    "{\"name\":\"t2\",\"input_schema\":{}}," TOOLS_ANTHROPIC "],\"tool_choice\":{\"type\":\"auto\"},\"messages\":[{\"role\":\"user\",\"content\":\"Weather in Rome?\"}]}",
 
     "{\"max_tokens\":50,\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\",\"signature\":\"s\"},"
     "{\"type\":\"text\",\"text\":\"Checking\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Rome\",\"days\":2.50}}]},{\"role\":\"user\",\"content\":"
@@ -1323,6 +1330,8 @@ static const fz_output fz_outputs[] = {
     {W("<tool_call>{\\\"name\\\":\\\"get_\\\\u0000w\\\",\\\"arguments\\\":{\\\"city\\\":\\\"\\\\ud800\\\"}}</tool_call>"), 1},
     {W("<tool_call>\n<function=get_weather>\n<city>Rome</city>\n<days>[1e5,{\"id\":-0.50}]</parameter>\n</function>\n</tool_call>"), 0},
     {W("<tool_call>\n<function=get_weather>\n<parameter=days>\nnot a number\n</parameter>\n</function>\n</tool_call> and more"), 0},
+    {W("<tool_call>\n<function=place>\n<parameter=at>\n{\"x\": 1}\n</parameter>\n<parameter=tree>\nnull\n</parameter>\n</function>\n</tool_call>\n"
+       "<tool_call>\n<function=tag>\n<parameter=tags>\n[\"a\"]\n</parameter>\n<parameter=id>\n5\n</parameter>\n</function>\n</tool_call>"), 0},
 };
 #define FZ_OUTPUTS (sizeof(fz_outputs) / sizeof(fz_outputs[0]))
 
@@ -1340,8 +1349,8 @@ static void live_body(fz_buf *out, int anthropic, size_t seed, const uint8_t *ou
     fz_put(out, content.end, (size_t)(end - content.end));
     if (extra & FZ_STREAM) fz_puts(out, ",\"stream\":true");
     if (extra & FZ_STOP) fz_puts(out, anthropic ? ",\"stop_sequences\":[\"END\",\"</s>\",\"\\n\\n\"]" : ",\"stop\":[\"END\",\"</s>\",\"\\n\\n\"]");
-    if (extra & FZ_TOOLS) fz_puts(out, anthropic ? ",\"tools\":[{\"name\":\"get_weather\",\"input_schema\":" SCHEMA "}]"
-                                                 : ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":" SCHEMA "}}]");
+    if (extra & FZ_TOOLS) fz_puts(out, anthropic ? ",\"tools\":[{\"name\":\"get_weather\",\"input_schema\":" SCHEMA "}," TOOLS_ANTHROPIC "]"
+                                                 : ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":" SCHEMA "}}," TOOLS_OPENAI "]");
     fz_puts(out, "}");
 }
 

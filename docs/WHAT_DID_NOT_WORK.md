@@ -226,6 +226,37 @@ them.
 
 ## Correctness traps (found, fixed or guarded)
 
+- **macOS tools print numbers in the user's locale (dev89, trap).** `sysctl vm.swapusage` writes `2116,50M` under a
+  decimal-comma locale (also `vm.loadavg`, `ps -o %cpu`, and macOS's `awk`, which prints `1,50` and reads "2.5" as 2).
+  The launcher's parser had been made permissive (`ed2f720`: the unit optional, no unit = bytes) and read 2116 bytes
+  instead of failing; five minutes after that commit the M4 Pro sweep of 2026-09-02 began, and was published as "zero
+  swap growth"; read again as MiB, its record gives about 16.6 GiB in use (an inference,
+  `docs/FIELD_VALIDATION_M4PRO_24GB.md`). Start such a tool with `LC_ALL=C`,
+  and do not let a missing unit mean bytes in silence.
+
+- **A test that replaced a command by its real name started a real download (dev89, trap).** The disk space tests of
+  `redlite download` replaced the function that finds `hf` by `["hf", "download"]` and guarded only the one call that
+  starts it. A reviewer's mutation run put `subprocess.call(cmd)` back, on a PATH with the real `hf`: it began the
+  19.3 GB file F2 and ran for about five minutes before it was stopped (2026-12-27). `hf` removed its partial file and
+  nothing was left on disk; how much was transferred is not known. A stand-in for a command names a path that cannot
+  exist (`/nonexistent/hf`), and such a mutation runs on a PATH without the real one.
+
+- **A catalog size 0.011 GB off would have refused a good file (dev89, trap).** The check for cut model files compared
+  a file with the catalog's rounded size, 0.01 GB of tolerance either way, and had no way past it. The catalog said
+  48.40 GB for Q4_K_M, the file has 48,410,988,384 bytes: refused, and downloading it again would have led to the same
+  refusal. Found before the merge by reading the size of all 22 catalog entries from the hub's headers; the other 21
+  are within 0.005 GB. Now only a smaller file is refused, and `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
+
+- **`subprocess.call` around a program that cleans up after Ctrl-C kills it (dev89, trap).** After a KeyboardInterrupt
+  Python waits 0.25 s for the child, then kills it: a fake `hf` that needs a second to remove its partial file left it
+  behind. `runner.call_native_foreground` waits for the child.
+
+- **A hop limit alone does not bound a walk over `$ref` (dev89, trap).** A tool schema's definition with 64 branches
+  that point to itself is 64^16 visits within 16 hops, and 100,000 references to one `enum` of 100,000 values are
+  10^10 steps within 2. The walk in `schema_text` (`native/redlite_native_server.c`) therefore also has a budget of
+  2^20 members per parameter; past it the value stays a string
+  (`test_a_wide_circular_schema_does_not_hold_the_server`).
+
 - **A memory budget that counts old and new buffers together (dev88): replaced.** It was expected to let 196608
   float32 positions fill up. One large prompt did; a conversation that grew 16384 positions at a time was refused at
   147456, and `--kv f16 --context 262144` at 245760, with 27.3 GiB of 33.6 allocated (walks of grows on the M4 Max 48
@@ -769,6 +800,19 @@ them.
   33.6 GiB: 32.3 GiB were allocated in a walk that made the room and read no prompt, about 34 with the scratch
   (computed, not run; M4 Max 48 GiB, night to 2026-12-27). It takes an explicit `--context 262144` without `--kv f16`,
   and the launcher warns about that context (`docs/REDLITE_DEV88_MEMORY.md`, "What it does not see").
+
+- **The experts of a Qwen4 MTP verify pass side by side, as the default (dev88): the bar on requests was passed in one
+  series of two.** On a concurrent encoder the expert dispatches of a pass's rows overlap; bit-identical. A
+  three-token pass was 0.85 to 1.44 ms shorter in six series of five runs (D2's three: 24.34 ms against 25.41, 23.81
+  against 25.18, 24.02 against 25.45). Eight requests on the native server gave +2.58 % and +1.58 % (geometric means
+  of two series, prose and Italian under 1 %) against a bar of more than +2.0 %. This bench cannot tell on which side
+  of that bar the true gain lies. Not merged: the code is the branch `dev88/verify-conc`, commit `470a710` (M4 Max 48
+  GiB, ISTA IQ3_S, 2026-12-26 and 27; `docs/REDLITE_DEV88_VERIFY.md`).
+- **A concurrent encoder with a barrier after every dispatch made that pass slower (dev88).** It was the control
+  of the entry above, on the same branch: a three-token Qwen4 verify pass took 26.40 ms against 25.11, medians of ten
+  runs. The cost is 0.4 to 1.3 ms per pass and unsteady (the reviewer's repeat on the same day gave +0.42 ms); its
+  cause was not looked for. With the experts side by side the same encoder took 24.10 ms (M4 Max 48 GiB, ISTA IQ3_S,
+  2026-12-26).
 
 - **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
   The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for

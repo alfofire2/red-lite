@@ -188,6 +188,15 @@ both native servers, without a model (`docs/REDLITE_DEV88_FUZZ.md`). Run on the 
 - **`Content-Length` is digits only:** `+5` was read as 5 and `-0` as 0. Anything but digits, an empty value too, is
   now a 400.
 
+**The third token of an MTP pass (dev88).** No runtime change (`docs/REDLITE_DEV88_VERIFY.md`; M4 Max 48 GiB, macOS
+27.3.1, ISTA-DASLab IQ3_S, 2026-12-26 and 27). In dev87 llama.cpp's third token cost 2.4 ms less than the native
+runtime's; its concurrent encoder accounts for 0.23 ms of that and its fused operations for 0.16. In tokens per pass
+the two engines are level when both always draft two. Running the experts of a pass's rows side by side made a
+three-token pass 0.85 to 1.44 ms shorter in six series, with the same bits. On eight requests it gave +2.58 % and
++1.58 % in two series against a bar of more than +2.0 %, so it was not merged: the code is the branch
+`dev88/verify-conc`, commit `470a710`. What stays is `--ab VAR[=V0,V1]` of `scripts/dev/qwen4_mtp_depth_bench.py`,
+which compares two values of one environment variable at the launcher's setting.
+
 **A review of everything since 0.11.0, and its fixes (dev88).** Fifteen defects found by reading and confirmed by a
 second reader (`docs/REDLITE_DEV88_REVIEW.md`); fourteen fixed, each with a test that failed first. Tested without a
 model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-26).
@@ -361,6 +370,49 @@ never started, so the `claude` and `alone` drivers are tested against fake scrip
   planner's usage and the worker's runs, aborts on a usage limit and resumes; its kept transcript leaves out the lines
   that carry a text in pieces, past which a secret could get through the redaction.
 - **`agent_eval.py --driver alone`** runs the planner without the worker.
+
+**First fixes from a study of the whole project (dev89).** On 2026-12-27 eight readers, one per area, wrote down 90
+items for the next plan, and a second reader checked each one; the items are not in the repository. The first eight
+are closed here, each defect in the code with a test that failed first (`docs/REDLITE_DEV89_FIRST_FIXES.md`). Release
+0.11.0 has these defects, but for the one of `scripts/dev/qwen4_ctx_mem.py`, which is newer. Tested without a model,
+without a real `hf` and without the network (fakes, sparse files, the echo backend).
+
+- **Swap is read right where the locale writes a decimal comma.** Under an Italian, German or French locale macOS
+  prints `used = 2116,50M`; `redlite pressure`, `doctor` and `sweep` read it as 2116 bytes and said 0.00 GiB, and the
+  `--max-swap-delta` stop of `sweep` could not fire. The launcher now asks macOS's tools for the C locale, and its
+  parser takes a comma too; `scripts/dev/qwen4_ctx_mem.py`, which failed there, likewise.
+- **The M4 Pro sweep of 2026-09-02 is corrected.** It was published as "zero swap growth"; its record holds what this
+  defect leaves. Read as MiB: about 16.6 GiB of swap already in use, growth of about 0.17, 0.02 and 0.01 GiB at 2K, 4K
+  and 8K, under the sweep's limit of 0.5 GiB. The working set printed that day also equals a GPU limit of 20 GiB, so
+  the limit was very likely raised; the README, the findings, the dev51 page and the M4 Pro chart say so beside the
+  launcher's 36 to 38 tok/s. Both are inferences from the record; that Mac is gone. Throughput numbers and the
+  planner's choices do not change.
+- **Native servers: typed tool arguments for the schemas pydantic and MCP tools write.** An argument whose schema
+  leaves no room for text reaches the client as a JSON value also when the schema is not a plain `"type": "..."`: a
+  list of types, `anyOf` / `oneOf` / `allOf`, `enum`, `const`, a `$ref` into `$defs` or `definitions`, or an object or
+  array schema without a type. The value arrived as a string, and the client's validation could refuse the call
+  (pydantic refuses a list or an object given as text). Both routes, the Qwen4 and the Qwen3-Coder formats. Where text
+  has no room, `True`, `False` or `None` alone is read as `true`, `false` or `null` (`docs/REDLITE_DEV87_SERVER.md`,
+  section 4).
+- **An interrupted `redlite download` no longer promises to resume.** `hf` (huggingface_hub 1.29.0) starts an
+  interrupted file from the beginning. The launcher says that it may, and waits for `hf` after Ctrl-C: before, it
+  killed `hf` after 0.25 s, which could leave a partial file of many GB that nothing reuses. When partial files are
+  left, their folder is named; nothing is deleted.
+- **Without the Hugging Face CLI** `redlite download NAME --dry-run` prints the URLs and the folder for a download by
+  hand, and exits 0. The README and the tarball's INSTALL text say that `hf` is needed. A dry run creates no folder.
+- **Free disk space is checked first:** a download needs its size and 2 GiB to spare, else exit 2 with both numbers.
+  `--force` goes on.
+- **An installed copy no longer downloads `iq2_xs`, `iq2_s` and `q4_k_m`** (aliases `balanced`, `quality`, `q4`): they
+  need the launcher's llama.cpp engines from a source checkout. `redlite models` marks them; `--force` downloads
+  anyway.
+- **A cut model file is refused** by `chat`, `serve --native`, `serve --qwen4` and `service install`: a file of the
+  catalog (a split build: all its parts together) that is more than 0.01 GB smaller than the catalog says. A larger
+  file passes, and `REDLITE_SKIP_SIZE_CHECK=1` starts a file as it is. Files that are not in the catalog are not
+  checked, nor are MTP heads, nor an Unsloth Qwen4 build whose own second part is missing. The catalog's size of
+  Q4_K_M is 48.41 GB (it said 48.40).
+- **`plan`, `run`, `serve`, `bench`, `sweep`:** a folder is an error, a split model counts all its parts and a missing
+  one is named. A Qwen4 file given to these commands, to `chat` or to `serve --native` ends in
+  `this is a Qwen4 file: redlite serve --qwen4 PATH [--native]`.
 
 ## 0.11.0 — 2026-12-24
 
