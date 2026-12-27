@@ -15,7 +15,7 @@ import threading
 import unittest
 from unittest import mock
 
-from redlite import cli, runner, service
+from redlite import cli, runner, service, worker
 from quick_http import QuickHTTPServer
 
 GIB = 1024 ** 3
@@ -241,6 +241,16 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(REAL_HEALTH("127.0.0.1", srv.server_port), '{"status":"ok","loaded":false}')
         self.assertIsNone(REAL_HEALTH("127.0.0.1", self.port))
         self.assertIsNone(REAL_HEALTH("127.0.0.1", self.fake_server(404, health=b"loading").server_port))
+
+    def test_the_local_probes_go_through_no_proxy(self):
+        port = self.fake_server(200).server_port
+        closed = f"http://127.0.0.1:{self.port}"
+        with mock.patch.dict(os.environ, {"http_proxy": closed, "HTTP_PROXY": closed}):
+            for name in ("no_proxy", "NO_PROXY"):
+                os.environ.pop(name, None)
+            self.assertEqual((REAL_HEALTH("127.0.0.1", port), worker.server_ok(port),
+                              worker._get_json(f"http://127.0.0.1:{port}/health")),
+                             ('{"status":"ok"}', True, (200, {"status": "ok"})))
 
     def test_engine_arguments_hold_a_checked_key_file(self):
         (self.d / "empty").write_text("")

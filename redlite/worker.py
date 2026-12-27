@@ -19,7 +19,8 @@ import sys
 import tempfile
 import time
 import urllib.error
-import urllib.request
+
+from .service import LOCAL
 
 LOOP_WORDS = 12        # a passage is found again by its last run of this many words...
 LOOP_REPEATS = 6       # ...and this many copies of it back to back at the end of the reasoning are a loop
@@ -153,7 +154,7 @@ def save_log(text: str, log_dir: str | Path | None = None) -> str:
 
 def server_ok(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=3) as r:
+        with LOCAL.open(f"http://{host}:{port}/health", timeout=3) as r:
             return b'"ok"' in r.read()
     except (OSError, http.client.HTTPException):   # the second: something on the port that does not speak HTTP
         return False
@@ -162,7 +163,7 @@ def server_ok(port: int, host: str = "127.0.0.1") -> bool:
 def _get_json(url: str) -> tuple[int, object] | None:
     """Status and body (None when it is not JSON) of a GET sent without a key; None without an HTTP answer in 3 s."""
     try:
-        with urllib.request.urlopen(url, timeout=3) as r:
+        with LOCAL.open(url, timeout=3) as r:
             status, body = r.status, r.read()
     except urllib.error.HTTPError as e:
         e.close()

@@ -22,6 +22,7 @@ LOG_LIMIT = 10 * 1024 * 1024
 HEALTH_WAIT = 600
 AGENT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"   # launchd's own PATH has no Homebrew
 PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")     # under HOME, and /Volumes
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # for our own server: never through a proxy
 
 
 def plist_path() -> Path:
@@ -109,7 +110,7 @@ def health(host: str, port: int) -> str | None:
     if ":" in h:
         h = f"[{h}]"
     try:
-        with urllib.request.urlopen(f"http://{h}:{port}/health", timeout=3) as r:
+        with LOCAL.open(f"http://{h}:{port}/health", timeout=3) as r:
             body = r.read().decode(errors="replace")
     except (OSError, http.client.HTTPException):
         return None

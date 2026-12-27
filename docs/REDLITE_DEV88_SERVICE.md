@@ -65,6 +65,7 @@ It tells pi the context on the service's command line and prints one note naming
 
 Of `launchctl print` two lines are read, `state` and `runs`; where they are missing nothing changes. A job that stays
 loaded after a failed or interrupted `install` is named in the message, with the two commands that show and stop it.
+`service` and `delegate` ask `/health` directly, never through the proxy of the shell or of the Mac's settings.
 
 Things later packages should know:
 - `_serve_qwen4` is now `run_qwen4_server(_qwen4_cmd(args), args.dry_run)`: a new option or check of `serve --qwen4`
