@@ -579,8 +579,13 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
             try:
                 proc.wait(STOP_WAIT)
             except subprocess.TimeoutExpired:
-                kill_descendants(proc.pid)
-                stop_process(proc, 0)
+                pass
+            finally:   # also when the first Ctrl-C or SIGTERM comes during that wait: nobody else would kill pi
+                if proc.poll() is None:
+                    try:
+                        kill_descendants(proc.pid)
+                    finally:
+                        stop_process(proc, 0)
     reader.join(STOP_WAIT)
     if reader.is_alive():
         try:

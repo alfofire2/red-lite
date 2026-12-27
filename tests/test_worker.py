@@ -1268,15 +1268,16 @@ time.sleep(1000)
         return False
 
     @contextlib.contextmanager
-    def running_delegate(self, pi: str, server: str | None = None, hangup=signal.SIG_DFL):
+    def running_delegate(self, pi: str, server: str | None = None, hangup=signal.SIG_DFL, setup: str = ""):
         """`redlite delegate` in a process of its own with this fake pi, once it (or `server`, the program it starts as
-        its server) has written `pids`. Yields the process, the pids and the working directory; leaves nothing behind."""
+        its server) has written `pids`. `setup` is Python that runs in it first. Yields the process, the pids and the
+        working directory; leaves nothing behind."""
         with tempfile.TemporaryDirectory() as d:
             bin_dir, work = Path(d) / "bin", Path(d) / "work"
             bin_dir.mkdir(), work.mkdir()
             (bin_dir / "pi").write_text(pi)
             (bin_dir / "pi").chmod(0o755)
-            code = "import sys\nfrom redlite import cli, worker\n"
+            code = f"import sys\nfrom redlite import cli, worker\n{setup}\n"
             if server is None:
                 port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
             else:
@@ -1347,6 +1348,26 @@ child =""")
                     time.sleep(0.1)
                 self.assertEqual(proc.wait(60), code)
                 self.assertTrue(self.gone(pids[0]), "delegate did not wait for pi")
+
+    def test_a_signal_while_delegate_waits_for_a_stopped_pi_leaves_nothing(self):
+        # stopped for a loop, which needs no waiting; it notes the SIGTERM and goes on
+        stuck = self.FAKE_PI_THAT_HANGS.replace("import os,", "import json, os, signal,").replace(
+            "child =", 'signal.signal(signal.SIGTERM, lambda *_: open("asked", "w").close())\nchild =').replace(
+            "time.sleep(1000)", """
+loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+for _ in range(120):
+    print(json.dumps({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": loop}}))
+sys.stdout.flush()
+while True:
+    time.sleep(1)""").replace("subprocess, time", "subprocess, sys, time")
+        for sig, code in self.STOPS:   # a long STOP_WAIT: a slow runner still sends the signal inside it
+            with self.subTest(sig=sig), self.running_delegate(stuck, setup="worker.STOP_WAIT = 20") as (proc, pids, work):
+                self.wait_for((work / "asked").is_file, 60, "pi was not stopped")
+                time.sleep(0.5)   # delegate looks every 50 ms whether it stopped pi, and only then waits for it
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                for pid in pids:
+                    self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
 
     def test_a_hangup_ignored_at_the_start_stays_ignored(self):
         waits = """#!/usr/bin/env python3
