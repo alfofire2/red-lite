@@ -31,7 +31,7 @@
       "estimated_headroom_gib": 0.61,
       "prompt_tps": 258.8,
       "generation_tps": 38.0,
-      "swap_delta_gib": 0.0
+      "swap_delta_gib": 0.17
     },
     {
       "context": 4096,
@@ -39,7 +39,7 @@
       "estimated_headroom_gib": 0.50,
       "prompt_tps": 247.2,
       "generation_tps": 36.4,
-      "swap_delta_gib": 0.0
+      "swap_delta_gib": 0.02
     },
     {
       "context": 8192,
@@ -47,7 +47,7 @@
       "estimated_headroom_gib": 0.28,
       "prompt_tps": 236.7,
       "generation_tps": 36.9,
-      "swap_delta_gib": 0.0
+      "swap_delta_gib": 0.01
     }
   ],
   "recommended_presets": {
@@ -55,5 +55,6 @@
     "default_context": 4096,
     "experimental_context": 8192
   },
-  "caveat": "One controlled sweep plus one interactive session on the target machine. 8K completed with zero observed swap delta but remains experimental because estimated policy headroom is only 0.28 GiB."
+  "caveat": "One controlled sweep plus one interactive session on the target machine. 8K completed with about 0.01 GiB of swap growth but remains experimental because estimated policy headroom is only 0.28 GiB.",
+  "note": "Swap corrected on 2026-12-27: about 16.6 GiB was already in use when the sweep began, and it grew by about 0.17, 0.02 and 0.01 GiB at 2K, 4K and 8K, under the sweep's own limit of 0.5 GiB. The launcher of that day read 16961,xxM (a decimal comma) as 16961 bytes; the values of benchmarks/m4pro-24gb.json were read again as MiB. This is an inference from the record and cannot be measured again, because that Mac is gone. How much of the swap belonged to the model run is not known. GPU limit, derived from the record: the working set printed that day (recommended_max_working_set_mb, 21474.84 MB, which is 20480 MiB) equals a limit of 20 GiB, above the 17.76 GiB default measured on that Mac later (dev51), so the limit was very likely raised for this run."
 }

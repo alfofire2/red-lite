@@ -46,9 +46,13 @@ def _is_field_validated_m4pro_24gb(chip: str, ram_gib: float, model_gib: float) 
 
 def _default_context(ram_gib: float, model_gib: float, chip: str = "") -> int:
     # A controlled Red Lite sweep on Apple M4 Pro / 24 GiB with the 17.97 GiB
-    # Qwen3-Next IQ2_XXS model completed 2K, 4K and 8K with zero observed swap
-    # delta. Use 4K as the field-validated default for that exact target class;
-    # keep 8K opt-in because the planner's estimated margin is still very small.
+    # Qwen3-Next IQ2_XXS model completed 2K, 4K and 8K. About 16.6 GiB of swap was
+    # already in use, and it grew by about 0.17, 0.02 and 0.01 GiB; the GPU limit was
+    # very likely raised to 20 GiB. Both are inferred from the record (the launcher of
+    # that day read "16961,xxM" as 16961 bytes; read again as MiB on 2026-12-27) and
+    # cannot be measured again: docs/FIELD_VALIDATION_M4PRO_24GB.md.
+    # Use 4K as the field-validated default for that exact target class; keep 8K
+    # opt-in because the planner's estimated margin is still very small.
     if ram_gib <= 16:
         return 2048
     if ram_gib <= 24:
@@ -109,8 +113,10 @@ def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = Non
         elif status == "CRITICAL" and field_validated:
             reason = (
                 f"Model fits by only {headroom:.2f} GiB. This M4 Pro 24 GiB class has "
-                "completed a 2K/4K/8K Metal sweep with zero observed swap delta; policy "
-                "remains CRITICAL because estimated margin is still small."
+                "completed a 2K/4K/8K Metal sweep, with about 16.6 GiB of swap already in "
+                "use, at most about 0.17 GiB of swap growth per context and very likely a "
+                "GPU limit raised to 20 GiB (inferred from its record); policy remains "
+                "CRITICAL because estimated margin is still small."
             )
         elif status == "CRITICAL":
             reason = (

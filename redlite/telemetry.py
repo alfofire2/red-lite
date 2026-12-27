@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
+import os
 import re
 import subprocess
 from typing import Any
@@ -18,8 +19,9 @@ class MemorySnapshot:
 
 
 def _run(cmd: list[str]) -> str | None:
+    # macOS tools print numbers in the user's locale (sysctl: "2116,50M" in Italian): ask for the C one
     try:
-        return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT).strip()
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, env={**os.environ, "LC_ALL": "C"}).strip()
     except Exception:
         return None
 
@@ -45,7 +47,8 @@ def _parse_swapusage(text: str | None) -> tuple[float | None, float | None]:
     #   total = 2048.00M  used = 0.00M  free = 2048.00M
     #   vm.swapusage: total = 2.00G used = 128.00M ...
     # Be deliberately permissive about whitespace and optional B/iB suffixes.
-    number = r"([0-9]+(?:\.[0-9]+)?)"
+    # A decimal comma is text that was stored or pasted from another locale.
+    number = r"([0-9]+(?:[.,][0-9]+)?)"
     unit = r"([KMGTP]?(?:i?B)?)"
     tm = re.search(rf"\btotal\s*=\s*{number}\s*{unit}", text, re.I)
     um = re.search(rf"\bused\s*=\s*{number}\s*{unit}", text, re.I)
@@ -53,7 +56,7 @@ def _parse_swapusage(text: str | None) -> tuple[float | None, float | None]:
     def convert(match: re.Match[str] | None) -> float | None:
         if not match:
             return None
-        value = float(match.group(1))
+        value = float(match.group(1).replace(",", "."))
         raw_unit = match.group(2) or "B"
         return _to_gib(value, raw_unit)
 

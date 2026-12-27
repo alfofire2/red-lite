@@ -67,8 +67,9 @@ def rusage(pid: int) -> dict | None:
 
 
 def swap_mib() -> float:
-    out = subprocess.run(["sysctl", "vm.swapusage"], capture_output=True, text=True).stdout
-    return float(re.search(r"used = ([0-9.]+)M", out).group(1))
+    out = subprocess.run(["sysctl", "vm.swapusage"], capture_output=True, text=True,
+                         env={**os.environ, "LC_ALL": "C"}).stdout   # else "2116,50M" where the locale has a comma
+    return float(re.search(r"used = ([0-9.,]+)M", out).group(1).replace(",", "."))
 
 
 def vm() -> dict:
