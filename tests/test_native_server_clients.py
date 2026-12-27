@@ -637,6 +637,7 @@ class ClientTests(unittest.TestCase):
     def assert_shutdown_status(self, text, path):
         head, body = text.split("\r\n\r\n", 1)
         self.assertTrue(head.startswith("HTTP/1.1 503 "), text)
+        self.assertNotIn("x-should-retry", head)   # K4: another server, or the same one restarted, can answer
         error = json.loads(body)["error"]
         self.assertEqual((error["message"], error["type"]),
                          ("server is shutting down", "server_error" if path == CHAT else "overloaded_error"))
@@ -1084,13 +1085,14 @@ class ClientTests(unittest.TestCase):
             text = self.answer(waiting).decode()
             self.assert_shutdown_status(text, path)
             head = text.split("\r\n\r\n", 1)[0]
-            self.assertNotIn("x-should-retry", head)
             self.assertIn("request %s: not answered, the server is shutting down\n" % self.raw_id(head)[4:], self.log(srv))
         srv = self.server()
         for path in (CHAT, MESSAGES):
             for content, status, advice in (("__fail__", 500, "false"), ("__too_long__", 400, None), (5, 400, None)):
                 resp, data = self.post(srv, path, content)
                 self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (status, advice, None), data)
+        resp, data = srv.request("GET", "/nope")
+        self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (404, None, None), data)
 
     def test_expect_100_continue(self):
         srv = self.server("--api-key-file", self.keyed())

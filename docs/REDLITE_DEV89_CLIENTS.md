@@ -159,8 +159,9 @@ on a full queue 3 requests in 1.3 to 1.4 s and then the error, and with a model 
 - A refusal's log line ends with ` (request N)`, before the count of dropped lines.
 - The full queue's 503 has `Retry-After: 5`: by the plan's reading of their source, the two retries of the SDKs then take about 10 s.
   The 503 of a server with no free reader keeps `Retry-After: 1`.
-- A model that could not be loaded and a generation that failed with 500 have `x-should-retry: false`. No other answer
-  has it, the rare out-of-memory and `count_tokens` 500s included.
+- A model that could not be loaded and a generation that failed with 500 have `x-should-retry: false`, also when the
+  backend failed because it ran out of memory. No other answer has it: the server core's own out-of-memory 500s (while
+  it reads or queues a request, or builds an answer that is not streamed) and those of `count_tokens` do not.
 - A stream that was pinged while it waited has its 200 already: it gets the `error` event, with the id headers that
   went out with the first ping and with neither `Retry-After` nor `x-should-retry`.
 
@@ -174,8 +175,9 @@ Status codes, messages and the existing fields of every body are unchanged.
 Tests: `test_every_answer_has_a_request_id`, `test_each_request_in_flight_has_its_own_id` (a stream pinged while it
 waits, `/health` and the request ahead of them, on both routes) and `test_retry_advice`
 (`tests/test_native_server_clients.py`), the failed load in `tests/test_native_server_idle.py`, the full readers, and for each SDK
-`test_a_model_that_cannot_be_loaded_is_not_retried` (`tests/test_native_server_sdk.py`). Two older tests were changed:
-the one that compares two raw streams leaves the id out, and the one on dropped log lines expects the request number.
+`test_a_model_that_cannot_be_loaded_is_not_retried` (`tests/test_native_server_sdk.py`). Three older tests were changed:
+the one that compares two raw streams leaves the id out, the one on dropped log lines expects the request number, and
+the one on an answer cut by a shutdown also checks that its 503 has no `x-should-retry`.
 
 Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
 (`test_native_server*.py`, 201 tests, 17 skipped), `scripts/build_server.sh` with its selftest and fuzz,
@@ -189,8 +191,11 @@ were skipped, and they have not been seen to fail before the change.
 - **Implemented:** the rules above, in the server core that both native servers share.
 - **Tested without a model:** with the echo backend and the server fuzz only.
 - **Not run:** no model and nothing on the GPU; `scripts/dev/local_ci.sh`, `make test`, `make native` and
-  `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite (its environment downloads from
-  PyPI; the hosted CI runs it), K4's two SDK tests with it.
+  `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite, K4's two SDK tests with it.
+- **K4's SDK acceptance is open.** The hosted CI does not run that suite either: it installs neither SDK, so its tests
+  are skipped there and nothing fails. It has to be run by hand before the merge (`bash scripts/dev/sdk_venv.sh`, which
+  downloads from PyPI, then `test_native_server_sdk.py` with `.deps/venv-sdk/bin/python`). Until then one load for one
+  `create()` with the SDKs' default retries has not been seen, nor the three loads without this change.
 - **Not known:** how often a model writes any of these, or the marker in prose; whether llama.cpp's parser ends a value
   at the same places; how often a queue of 16 fills (the plan found no such refusal in the logs it searched).
 
