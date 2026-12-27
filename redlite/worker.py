@@ -735,6 +735,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
                                   "error": review.get("error") or ("" if review.get("ok") or review.get("stopped")
                                                                    else f"pi exit {review.get('exit')}"),
                                   "pi_output_tokens": review.get("pi_output_tokens", 0), "changed": tampered})
+        logs = report.get("logs", [])   # the last one stays the run that wrote `final`
+        report["logs"] = logs[:-1] + review.get("logs", []) + logs[-1:]
         if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
             break
         fix = delegate("A reviewer checked your work against the task and found these defects. Fix each one, run the "
@@ -759,6 +761,10 @@ def capped(text: str, log: str) -> str:
         return text
     return (f"{text[:1400]}\n[... {len(text) - REPORT_CHARS} characters left out: the whole text is the last assistant "
             f"message in {log} ...]\n{text[-600:]}")
+
+
+def listed(changed: list[str]) -> list[str]:
+    return changed[:60] + ([f"... and {len(changed) - 60} more"] if len(changed) > 60 else [])
 
 
 def format_report(r: dict) -> str:
@@ -786,9 +792,7 @@ def format_report(r: dict) -> str:
                      "follows)\n" + final)
     lines = [head, "", "## The local model's report", final, "",
              f"## Files changed ({len(r['changed'])})"]
-    lines += r["changed"][:60] or ["(none)"]
-    if len(r["changed"]) > 60:
-        lines.append(f"... and {len(r['changed']) - 60} more")
+    lines += listed(r["changed"]) or ["(none)"]
     if r.get("commits"):
         lines.append(f"HEAD moved during the run: {r['commits']}")
     if "commands" in r:
@@ -800,6 +804,8 @@ def format_report(r: dict) -> str:
             why = " ".join((rev.get("stopped") or rev.get("error") or "unknown").split())
             lines.append(f"(the review did not finish: {why}; the work is NOT reviewed; its last text follows)")
         lines.append(rev["verdict"] or "(no verdict)")
+        if changed := rev.get("changed"):
+            lines += [f"(the reviewer changed {len(changed)} file(s) itself)", *listed(changed)]
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
               f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
               + (f", {r['tool_timeouts']} tool call(s) killed after the tool timeout" if r.get("tool_timeouts") else "")

@@ -139,7 +139,8 @@ call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
   killed by the timeout, retries and why, and the session name to continue.
 
 `--json` prints the whole record, which also holds pi's input and cached token counts, the longest repetition seen
-in the reasoning (`max_repeat`) and the paths of the event logs.
+in the reasoning (`max_repeat`) and the paths of the event logs (the reviews' too; the last is the run
+that wrote the final text).
 
 **Sessions.** `--session NAME` stores pi's conversation in `~/.cache/redlite/delegate-sessions` (`REDLITE_STATE_DIR`
 moves `~/.cache/redlite`). A follow-up with the same name continues it: the model remembers what it read and wrote,
@@ -149,9 +150,9 @@ and llama-server re-reads only the new tokens. Without a name every task starts 
 conversation of the same model with no memory of the first, reasoning `high`, no context files and without pi's
 `edit` and `write` tools, checks the result against the task and answers `LGTM` or a numbered list of verified
 defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
-changed anyway are recorded. A review that was stopped (time limit, loop guard, output limit) or whose request failed
-reviewed nothing: its section then begins `(the review did not finish: REASON; the work is NOT reviewed; its last text
-follows)`. The exit code stays 0, since the task itself ended normally; with `--json`, `reviews[].ok` is false
+changed anyway are listed in its section, after its verdict (dev88; before, only with `--json`). A review that was
+stopped (time limit, loop guard, output limit) or whose request failed reviewed nothing: its section then begins
+`(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`. The exit code stays 0, since the task itself ended normally; with `--json`, `reviews[].ok` is false
 (dev88).
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest

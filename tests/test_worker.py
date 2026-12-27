@@ -1169,6 +1169,28 @@ else:
         self.assertEqual((r["ok"], r["final"], r["changed"]), (True, "fixed", ["A  fix.py", "A  task.py"]))
         self.assertIn(f"HEAD moved during the run: {before}..{self.head()}\n", worker.format_report(r))
 
+    def test_files_the_reviewer_changed_are_reported_and_its_logs_kept(self):
+        for verdict, final, prompts in (("LGTM", "did it", ["task", "You are"]),
+                                        ("1. task.py: wrong", "fixed", ["task", "You are", "A review"])):
+            with self.subTest(verdict=verdict):
+                shutil.rmtree(self.work), self.work.mkdir()
+                self.repository()
+                r = self.run_fake("say(type='prompt', text=sys.argv[-1])" + self.TURNS.replace(
+                    "REVIEW", f"open('keep.py', 'w').write('22\\n'), answer({verdict!r})"), call=worker.delegate_reviewed)
+                self.assertEqual(r["reviews"][0]["changed"], [" M keep.py"])
+                self.assertIn(f"{verdict}\n(the reviewer changed 1 file(s) itself)\n M keep.py\n", worker.format_report(r))
+                logs = [Path(p).read_text() for p in r["logs"]]
+                self.assertEqual(sorted(json.loads(t.split("\n")[0])["text"][:8].strip() for t in logs), sorted(prompts))
+                self.assertIn(f'"text": "{final}"', logs[-1])   # the file a capped report names
+
+    def test_the_reviewers_files_are_capped_as_the_main_list_is(self):
+        review = {"verdict": "LGTM", "ok": True, "changed": [f" M f{i:02}.py" for i in range(70)]}
+        text = worker.format_report({**REPORT_BASE, "final": "f", "reviews": [review]})
+        self.assertIn("LGTM\n(the reviewer changed 70 file(s) itself)\n M f00.py\n", text)
+        self.assertIn(" M f59.py\n... and 10 more\n", text)
+        self.assertNotIn("f60.py", text)
+        self.assertNotIn("itself", worker.format_report({**REPORT_BASE, "final": "f", "reviews": [{**review, "changed": []}]}))
+
 
 class StoppedDelegateTests(unittest.TestCase):
     FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
