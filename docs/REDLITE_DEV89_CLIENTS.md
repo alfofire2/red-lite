@@ -144,15 +144,52 @@ Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: al
 tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server and the fuzz (all server tests, the fuzz,
 and its live stage with seeds 1, 2 and 3).
 
+## K4: retry advice and a request id on every answer
+
+Before this change only the 503 of a server with no free reader carried `Retry-After`, no answer carried an id and a
+refusal's log line had no request number. The study behind the plan ran both official SDKs against the echo backend:
+on a full queue 3 requests in 1.3 to 1.4 s and then the error, and with a model that cannot be loaded 3 loads for one
+`create()`.
+
+- Every final answer, on every route, carries `request-id: req_N` (Anthropic's SDK reads it) and `x-request-id: req_N`
+  (OpenAI's). N is the number in the server's log lines. It is taken by every connection, health checks included, and
+  starts at 1 again when the server starts.
+- An Anthropic error, as a body or as an `error` event, also has `"request_id":"req_N"` beside `error`. OpenAI's error
+  bodies are unchanged.
+- A refusal's log line ends with ` (request N)`, before the count of dropped lines.
+- The full queue's 503 has `Retry-After: 5`: by the plan's reading of their source, the two retries of the SDKs then take about 10 s.
+  The 503 of a server with no free reader keeps `Retry-After: 1`.
+- A model that could not be loaded and a generation that failed with 500 have `x-should-retry: false`. No other answer
+  has it, the rare out-of-memory and `count_tokens` 500s included.
+- A stream that was pinged while it waited has its 200 already: it gets the `error` event, with the id headers that
+  went out with the first ping and with neither `Retry-After` nor `x-should-retry`.
+
+Status codes, messages and the existing fields of every body are unchanged.
+
+Tests: `test_every_answer_has_a_request_id` and `test_retry_advice` (`tests/test_native_server_clients.py`), the failed
+load in `tests/test_native_server_idle.py`, the full readers, and for each SDK
+`test_a_model_that_cannot_be_loaded_is_not_retried` (`tests/test_native_server_sdk.py`). Two older tests were changed:
+the one that compares two raw streams leaves the id out, and the one on dropped log lines expects the request number.
+
+Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
+(`test_native_server*.py`, 200 tests, 17 skipped), `scripts/build_server.sh` with its selftest and fuzz,
+`scripts/build_qwen4_server.sh`, `redlite-server-fuzz` at its default iterations and `--stage live`, `ruff check redlite
+tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server and the fuzz (all server tests, the fuzz,
+and its live stage with seeds 1, 2 and 3). The two SDK tests were not run here: the SDKs are not installed, so they
+were skipped, and they have not been seen to fail before the change.
+
+**Open.** A request that got the 500 of a model that could not be loaded has no log line with its number: the line
+says why the load failed and not for whom. The same holds for the 503 of a queued request at shutdown.
+
 ## Scope boundary
 
 - **Implemented:** the rules above, in the server core that both native servers share.
 - **Tested without a model:** with the echo backend and the server fuzz only.
 - **Not run:** no model and nothing on the GPU; `scripts/dev/local_ci.sh`, `make test`, `make native` and
   `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite (its environment downloads from
-  PyPI; the hosted CI runs it).
+  PyPI; the hosted CI runs it), K4's two SDK tests with it.
 - **Not known:** how often a model writes any of these, or the marker in prose; whether llama.cpp's parser ends a value
-  at the same places.
+  at the same places; how often a queue of 16 fills (the plan found no such refusal in the logs it searched).
 
 ## Entries for shared files
 
@@ -164,6 +201,11 @@ and its live stage with seeds 1, 2 and 3).
 > what follows it. A lone `</tool_call>` or `</parameter>` inside a value no longer ends the call or the value
 > (`docs/REDLITE_DEV89_CLIENTS.md`). Tested without a model. A value that quotes a whole call still ends the call
 > there, and the cut call and the quoted ones are now sent: to be corrected before this is released.
+
+> **A request id on every answer, and advice on retrying (dev89).** Both native servers send `request-id` and
+> `x-request-id` (`req_N`, the number in the log), Anthropic errors have `request_id`, and a refusal's log line ends
+> with the number. A full queue answers with `Retry-After: 5`; a model that cannot be loaded and a failed generation
+> with `x-should-retry: false`. Tested without a model.
 
 > **A `<tool_call>` named in prose no longer stops the stream (dev89).** In both native servers a marker starts a tool
 > call only when `{` or `<function=` follows it; otherwise it is streamed as text. A whole call quoted after such a
@@ -179,8 +221,14 @@ and its live stage with seeds 1, 2 and 3).
 > `sink_emit` captures from a marker only when `call_follows` sees `{` or `<function=` after it; an undecided marker
 > waits in `pending`, and `scan_from` skips the markers that were text.
 
+`CLAUDE.md`, item 5 of *Architecture*, after the threads:
+
+> Request ids (dev89): `answering`, thread-local, holds the number of the request the thread writes for
+> (`handle_connection`, the worker, `ping_queued`, `turn_away`); a new thread that writes an answer must set it.
+> `send_response` and `sse_headers` send it as `request-id` and `x-request-id`.
+
 `docs/README.md`, in the table:
 
-> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose |
+> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose, request ids and retry advice |
 
 `docs/ROADMAP.md` and `docs/WHAT_DID_NOT_WORK.md`: nothing.
