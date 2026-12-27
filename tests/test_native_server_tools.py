@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 from test_native_server import FakeServer, NATIVE, _compiler, parse_sse
@@ -275,21 +276,67 @@ class ToolCallTests(unittest.TestCase):
         emitted = {fmt: self.search_call(fmt, "a") + tail for fmt, tail in unfinished.items()}
         self.every_answer(emitted, unfinished, [("search", {"query": "a"})])
 
+    def test_a_call_that_lost_a_tag_does_not_run_into_the_next(self):
+        """dev89: an XML call without </parameter> or </function> before a good one: no call may swallow the other."""
+        good = self.search_call("xml", "y")
+        broken = {"no </function>": "<tool_call>\n<function=search>\n<parameter=query>\nx\n</parameter>\n</tool_call>",
+                  "no </parameter>": "<tool_call>\n<function=search>\n<parameter=query>\nx\n</function>\n</tool_call>",
+                  "neither": "<tool_call>\n<function=search>\n<parameter=query>\nx\n</tool_call>"}
+        for name, text in broken.items():
+            emitted = text + "\n" + good
+            for anthropic in (False, True):
+                for stream in (False, True):
+                    with self.subTest(name, anthropic=anthropic, stream=stream):
+                        self.assertEqual(self.answer("xml", anthropic, stream, emitted),
+                                         ("end_turn" if anthropic else "stop", emitted, []))
+            with self.subTest(name, after="a good call"):
+                self.assertEqual(self.answer("xml", False, False, good + "\n" + emitted),
+                                 ("tool_calls", "\n" + emitted, [("search", {"query": "y"})]))
+
+    def test_a_short_form_parameter_the_tool_does_not_declare(self):
+        """dev89: only a declared <KEY> ends the value before it."""
+        head = "<tool_call>\n<function=search>\n<parameter=query>\n1\n</parameter>\n<zz>\n2\n"
+        tail = "\n</function>\n</tool_call>"
+        for text, wanted in (
+                (head + "</zz>" + tail, {"query": "1", "zz": "2"}),   # the last one: none is followed so, the first
+                (head + "</zz>\n<parameter=r>\n3\n</parameter>" + tail,
+                 {"query": "1\n</parameter>\n<zz>\n2\n</zz>\n<parameter=r>\n3"}),
+                (head + "</parameter>" + tail, {"query": "1\n</parameter>\n<zz>\n2"})):
+            with self.subTest(text=text):
+                self.assertEqual(self.answer("xml", False, False, text), ("tool_calls", "", [("search", wanted)]))
+
+    def test_many_closing_tags_are_parsed_in_time(self):
+        """dev89: the search for a value's end has a budget. At -O2 on an M4 Max this took 10.5 s without it, 0.07 s with it."""
+        tool = {"type": "function", "function": {"name": "many", "parameters": {
+            "type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(200)}}}}
+        emitted = ("<tool_call>\n<function=many>\n" + "<k>1</k>\n" * 4000 + "</parameter><x" * 4000
+                   + "\n</function>\n</tool_call>")
+        start = time.monotonic()
+        status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + emitted}], [tool], max_tokens=60000)
+        self.assertEqual(status, 200)
+        self.assertEqual(out["choices"][0]["message"]["content"], emitted)
+        self.assertLess(time.monotonic() - start, 5.0)
+
     def test_a_cut_after_a_call_runs_no_call(self):
         """dev89: max_tokens inside a second call: an agent must not run the first of two. The fake's token is 3 bytes."""
         for fmt in ("json", "xml"):
             first = self.search_call(fmt, "a")
             two = first + "\n" + self.search_call(fmt, "b")
             n = len(first) // 3 + 10
-            with self.subTest(fmt=fmt):
-                self.assertEqual(self.answer(fmt, False, False, two, max_tokens=n), ("length", two[:3 * n], []))
-            with self.subTest(fmt=fmt, cut_in="white space"):   # whole calls only, at the limit
-                self.assertEqual(self.answer(fmt, False, False, first + "\n" * 12, max_tokens=len(first) // 3 + 2),
-                                 ("tool_calls", "", [("search", {"query": "a"})]))
+            for anthropic in (False, True):
+                for stream in (False, True):
+                    with self.subTest(fmt=fmt, anthropic=anthropic, stream=stream):
+                        self.assertEqual(self.answer(fmt, anthropic, stream, two, max_tokens=n),
+                                         ("max_tokens" if anthropic else "length", two[:3 * n], []))
+                    with self.subTest(fmt=fmt, anthropic=anthropic, stream=stream, cut_in="white space"):
+                        # whole calls only, at the limit
+                        self.assertEqual(self.answer(fmt, anthropic, stream, first + "\n" * 12, max_tokens=len(first) // 3 + 2),
+                                         ("tool_use" if anthropic else "tool_calls", "", [("search", {"query": "a"})]))
 
     def test_markers_inside_a_value(self):
         values = {"json": ["a </tool_call> b"],
-                  "xml": ["a </tool_call> b", "one\n</parameter>\ntwo", "x</parameter>\n<div>y</div>"]}
+                  "xml": ["a </tool_call> b", "one\n</parameter>\ntwo", "x</parameter>\n<div>y</div>",
+                          "x</parameter>\n<queryx>y"]}   # <queryx> is not the declared <query>
         for fmt, texts in values.items():
             for value in texts:
                 self.every_answer({fmt: self.search_call(fmt, value)}, {fmt: ""}, [("search", {"query": value})])
@@ -300,13 +347,9 @@ class ToolCallTests(unittest.TestCase):
         self.assertEqual(json.loads(call["function"]["arguments"]), {"city": "Rome", "days": 2})
 
     def test_seventeen_calls_send_sixteen(self):
-        for fmt in ("json", "xml"):
-            emitted = "\n".join(self.search_call(fmt, str(i)) for i in range(17))
-            with self.subTest(fmt=fmt):
-                finish, content, calls = self.answer(fmt, False, False, emitted)
-                self.assertEqual(finish, "tool_calls")
-                self.assertEqual(calls, [("search", {"query": str(i)}) for i in range(16)])
-                self.assertEqual(content, "\n" + self.search_call(fmt, "16"))
+        emitted = {fmt: "\n".join(self.search_call(fmt, str(i)) for i in range(17)) for fmt in ("json", "xml")}
+        self.every_answer(emitted, {fmt: "\n" + self.search_call(fmt, "16") for fmt in ("json", "xml")},
+                          [("search", {"query": str(i)}) for i in range(16)])
 
     def test_a_stop_sequence_in_the_text_after_a_call(self):
         emitted = {fmt: self.search_call(fmt, "a") + "\nDone END more" for fmt in ("json", "xml")}

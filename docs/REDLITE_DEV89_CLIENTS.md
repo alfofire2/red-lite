@@ -19,6 +19,9 @@ observed. Release 0.11.0 has the same parser (read in its source, not run).
 | `</parameter>` on a line of its own inside a value, or before HTML (XML) | the call, with the whole value | the same |
 | 17 calls | the first 16, and the 17th as content | `test_seventeen_calls_send_sixteen` |
 
+A review of the change found that it ran a call that had lost a tag, with the whole next call inside its argument. That
+answer was text before the change and is text now (`test_a_call_that_lost_a_tag_does_not_run_into_the_next`).
+
 The rules, for both routes, with and without a stream:
 
 - The calls are the whole ones the captured answer begins with, 16 at most. What follows the last of them is content,
@@ -29,25 +32,42 @@ The rules, for both routes, with and without a stream:
 - When `max_tokens` cut the answer and text is left after the calls (after the stop sequences), no call is sent: all of
   it is text and the finish reason is `length`. An agent must not run the first of two calls when the second was cut
   (`test_a_cut_after_a_call_runs_no_call`).
-- An XML call ends at the first `</tool_call>` that `</function>` stands before. An XML value ends at the first
-  `</parameter>` followed by `<parameter=`, `</function>` or `<KEY>`, KEY a property of the tool's schema. A JSON call
-  ends after its JSON value. Where none of these is found, the first closing tag counts, as before.
+- An XML call ends at the first `</tool_call>` that `</function>` stands before. It never runs past a `</tool_call>`
+  that `<tool_call>` and `<function=` follow: a call that lost `</function>` or its last `</parameter>` before another
+  call is not whole, so it and what follows it are content. This goes beyond the plan's decision 7.
+- An XML value ends at the first `</parameter>` followed by `<parameter=`, `</function>` or `<KEY>`, KEY a property of
+  the tool's schema. The search has a budget for each call (`VALUE_MAX_LOOKS`, 16 million bytes and properties); past
+  it the first `</parameter>` counts. Without the budget an answer of about 90 KB with 4000 short-form parameters and
+  4000 closing tags, on a tool with 200 properties, held the worker for 10.5 s; with it 0.07 s (echo backend built with
+  `-O2`, M4 Max 48 GiB, 2026-12-27).
+- A JSON call ends after its JSON value.
+- Where none of these is found, the first closing tag counts, as before.
 
 What this accepts:
 
 - The text after the calls reaches the client before them, on both routes. The replayed turn is then not what the model
   wrote, and the next request cannot extend the state: by the code, both real servers go back to the mark they leave
   after a prompt (Qwen3-Next only with one slot). Not measured.
-- A value that holds a whole `</function>`, a newline and `</tool_call>` still ends the call there.
-- A change for one form: a parameter the tool does not declare, written in the short form (`<KEY>`) and closed by
-  `</parameter>`, after another parameter. It is now part of the value before it; before, it was an argument of its own
-  (both seen on the echo backend). The same parameter closed by `</KEY>` is read as before.
+- A value that holds a whole `</function>`, a newline and `</tool_call>` still ends the call there. A value that holds
+  `</tool_call>`, `<tool_call>` and `<function=` in a row makes the call not whole: it is content, as before.
+- A call that lost its `</tool_call>` as well, so that the first one in the answer is the next call's, still takes that
+  call into its value and is sent. This is unchanged: the parser before this change does the same.
+- A change for the short form (`<KEY>`) of a parameter the tool does not declare: it no longer ends a value before it
+  that is closed by `</parameter>`. Seen on the echo backend, before and after:
+  - closed by `</parameter>`, it is now part of the value before it; before, it was an argument of its own;
+  - closed by `</KEY>`, it is read as before when it is the last parameter. When a `<parameter=...>` closed by
+    `</parameter>` follows it, the value before now runs on to that one, and both parameters are inside it: an argument
+    the tool declares can be lost.
 
-The fuzz's live stage has seven more scripted outputs: text after a call and an unfinished second call in both formats,
+  A tool the request does not declare has no declared parameter, so `<q>1</parameter><r>2</parameter>` was two
+  arguments and is now one. Whether to take any `<KEY>` when the tool or its properties are not declared would change
+  the plan's decision 8: left to the plan's owner.
+
+The fuzz's live stage has eight more scripted outputs: a call that lost `</parameter>` and `</function>` before a good one (XML), text after a call and an unfinished second call in both formats,
 `</tool_call>` inside a value in both, and `</parameter>` inside a value (XML).
 
 Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
-(`test_native_server*.py`, 188 tests, 15 skipped), `scripts/build_server.sh` with its selftest and fuzz,
+(`test_native_server*.py`, 191 tests, 15 skipped), `scripts/build_server.sh` with its selftest and fuzz,
 `scripts/build_qwen4_server.sh`, `redlite-server-fuzz --stage live`, and an ASan and UBSan build of the echo server and
 the fuzz (the tool tests, the fuzz, and its live stage with three more seeds).
 
@@ -67,14 +87,16 @@ the fuzz (the tool tests, the fuzz, and its live stage with three more seeds).
 > **A tool call is no longer lost to what surrounds it (dev89).** In both native servers, an answer with whole tool
 > calls followed by anything else (text, an unfinished call, more than 16 calls) went to the client as text with
 > `finish_reason` `stop`. The whole calls are now sent, the rest as content; a call is not sent when `max_tokens` cut
-> what follows it. `</tool_call>` or `</parameter>` inside a value no longer ends the call or the value
+> what follows it. `</tool_call>` or `</parameter>` inside a value no longer ends the call or the value, and an XML
+> call never runs into the next one
 > (`docs/REDLITE_DEV89_CLIENTS.md`). Tested without a model.
 
 `CLAUDE.md`, item 5 of *Architecture*, after the tool arguments of the two XML formats:
 
 > Tool calls in the output (dev89): `parse_tool_calls` returns the whole calls the captured answer begins with and where
 > they end; the rest is content, and `max_tokens` with a rest sends no call. `call_end` and `value_end` decide where a
-> call and an XML value end: a closing tag inside a value does not.
+> call and an XML value end: a closing tag inside a value does not, and an XML call never runs into the next one.
+> `value_end` has a budget per call (`VALUE_MAX_LOOKS`).
 
 `docs/README.md`, in the table:
 

@@ -1339,6 +1339,7 @@ static const fz_output fz_outputs[] = {
     {W("<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"a </tool_call> b\"}}\n</tool_call>"), 0},
     {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na </tool_call> b\n</parameter>\n</function>\n</tool_call>"), 0},
     {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</parameter>\n<div>b</div>\n</parameter>\n<days>\n2\n</parameter>\n</function>\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</tool_call>\n" CALL_XML), 0},
 };
 #define FZ_OUTPUTS (sizeof(fz_outputs) / sizeof(fz_outputs[0]))
 
