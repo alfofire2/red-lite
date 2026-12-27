@@ -33,8 +33,9 @@ def _compiler() -> str | None:
     return None
 
 
-# how AddressSanitizer, LeakSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer begin a report
-SANITIZER_REPORT = re.compile(r"(ERROR|WARNING): \w+Sanitizer|runtime error: ")
+# how AddressSanitizer, LeakSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer begin a report; not in a line
+# of the server's own log, which starts with "[" and can hold a client's text
+SANITIZER_REPORT = re.compile(r"^(?!\[).*?((ERROR|WARNING): \w+Sanitizer|runtime error: )", re.M)
 
 
 class FakeServer:
@@ -539,6 +540,12 @@ class FakeServerStopTests(unittest.TestCase):
                      "==1==ERROR: LeakSanitizer: detected memory leaks", "WARNING: ThreadSanitizer: data race (pid=1)"):
             with self.subTest(line=line), self.assertRaisesRegex(AssertionError, "Sanitizer: |runtime error: "):
                 self.stand_in(f'echo "{line}" >&2; exit 0').stop()
+
+    def test_the_words_of_a_report_in_the_servers_own_log_pass(self):
+        line = "[redlite-server] request 1: unparsed tool call: "   # what follows is text of the client or the model
+        for text in ("a runtime error: x", "==1==ERROR: AddressSanitizer: heap"):
+            with self.subTest(text=text):
+                self.assertEqual(self.stand_in(f'echo "{line}{text}" >&2; exit 0').stop(), 0)
 
     def test_a_class_whose_server_ends_badly_is_not_successful(self):
         bad, good = self.stand_in("exit 23"), self.stand_in("exit 0")
