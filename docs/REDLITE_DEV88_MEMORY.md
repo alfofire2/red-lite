@@ -23,6 +23,9 @@ Work of [REDLITE_DEV88_PLAN_C_MEMORY.md](REDLITE_DEV88_PLAN_C_MEMORY.md). Everyt
   again, and one prompt with K and V in half, Metal against Metal ("Checks"). The refusals of C3 were made with a limit set
   for the test (512 positions, or a budget of 1 MiB). The real budget refused only in a walk of grows without a conversation
   ("The budget"); no request of a server has reached it.
+- **Accepted as it is, and open** (2026-12-27): the budget does not count the scratch of a prompt chunk, so a prompt
+  that fills a float32 context of 262144 as a server's first request can pass it (about 34 GiB computed, not run;
+  "What it does not see").
 - **Not covered:** one machine and one model file. Nothing here says anything about a Mac of 24 GiB.
 
 ## What a shared buffer costs
@@ -67,8 +70,8 @@ Verdicts, by the plan's three rules:
 | 2048 | 2209 | 4258 | 4258 | 161 | 188.2 | 48.7 |
 
 With the verdict "late", C2 reports the transient of a grow (`max_footprint_gib` less `requests[0].footprint_gib`) and C3's
-budget counts the old buffers as still held during a grow. At `release_now_mib` one of the three buffers is already gone and
-two are still counted.
+budget leaves room for two replaced buffers, twice the longest one ("The budget" below). At `release_now_mib` one of
+the three buffers is already gone and two are still counted.
 
 **From a warm baseline.** The reviewer of C0 measured this one, on the same Mac and day: the same probe with one 16 KiB
 buffer filled by the GPU before the baseline is read, 1024 MiB buffers, one run. The 161 MiB are gone from every line, so
@@ -306,19 +309,20 @@ no room for it.
 
 **The decision.** By the plan's rule the default of C2 was 0. On 2026-12-26 the integrator turned the step on by default,
 with these limits missed: about 0.3 GiB more for a moment, at the last grow of a full context, is accepted for 4.77 GiB
-less at 21,579 tokens. The same day the full context ran again with `--mtp`, now with the cell C2 had not measured (one run
-each, 128,421 tokens, the three passphrases found, the same texts in both and in C2's three runs):
+less at 21,579 tokens. The same day the full context ran again with `--mtp`, now with the cell C2 had not measured:
+one pair by the implementer and one by the reviewer of C2b (128,421 tokens, the three passphrases found, the same
+texts in all four runs and in C2's three):
 
 | 128,421 tokens, `--mtp` | Date | Maximum | After |
 |---|---|---:|---:|
-| Whole context (`RL_QWEN4_GROW=0`) | 2026-12-26 | 26.208 GiB | 26.205 GiB |
+| Whole context (`RL_QWEN4_GROW=0`), two runs | 2026-12-26 | 26.208 GiB in both | 26.205 GiB in both |
 | Step 16384, the default | 2026-12-26 | 26.395 GiB | 26.205 GiB |
+| Step 16384, the default (the reviewer's run) | 2026-12-26 | 26.469 GiB | 26.205 GiB |
 | Step 16384 | 2026-12-25 | 26.468 GiB | 26.207 GiB |
 
-So the default costs 0.19 GiB above the whole context in this pair, and 0.26 with the run of the day before. The new run
-is 0.005 GiB under the limit of 26.4 that the other one missed. One run on each side of a limit does not meet it: it stays
-missed. The spread fits the late release of the old buffers. A run of the 21,579-token prompt at the default, nothing set
-but `RL_QWEN4_GROW_LOG=1`, had a maximum of 21.245 GiB and the texts of the pairs.
+So the default costs 0.19 to 0.26 GiB above the whole context with `--mtp`, and it is over the limit of 26.4 in two
+runs of three: the limit stays missed. The spread fits the late release of the old buffers. A run of the 21,579-token
+prompt at the default, nothing set but `RL_QWEN4_GROW_LOG=1`, had a maximum of 21.245 GiB and the texts of the pairs.
 
 ## The pause of a grow
 
@@ -426,8 +430,8 @@ turn until the context itself refuses the next turn (a script of the review, one
 | 262144 | f16 | 8 | 28.7 GiB | 27.36 GiB | 400 past 229,376 positions |
 
 At the default context with one large prompt (tag `full`, 128,421 tokens, `--mtp`, one run, under the first rule, which was the stricter
-one): not refused, one grow, `25.9 of 33.6 GiB of GPU memory allocated`, a lifetime maximum of 26.210 GiB (26.395 and 26.468 with the seven
-grows of C2), the three passphrases found.
+one): not refused, one grow, `25.9 of 33.6 GiB of GPU memory allocated`, a lifetime maximum of 26.210 GiB (26.395 to
+26.469 with the seven grows of C2), the three passphrases found.
 
 **What it does not see.** The scratch of a prompt chunk is allocated by the first long prompt, after the room was made. At 131072 that
 is the difference between 25.9 GiB in the line above and 27.3 in the walk. So a prompt that fills a float32 context of 262144 as the very
@@ -503,99 +507,4 @@ bit-identity results are not affected.
 
 ## Entries for shared files
 
-For the integrator. Each sentence that calls the growing state opt-in is quoted with its new wording.
-
-**`CHANGELOG.md`**, "Memory (dev88)": the entry "**A state that grows, opt-in:** ..." becomes:
-
-> - **A state that grows with the context in use, on by default:** `redlite-qwen4-server` and `redlite-qwen4 ... --metal`
->   take memory in steps of 16384 positions (`RL_QWEN4_GROW=N`; `RL_QWEN4_GROW=0` is the whole context at open, as
->   before). A 21,579-token prompt peaks at 21.25 GiB instead of 26.02, outputs bit-identical. No loss of speed above the
->   2 % allowed, in two series of three alternated pairs (2026-12-26). A full context peaks 0.2 to 0.3 GiB higher for a
->   moment, while the state grows for the last time: two of the plan's limits were missed, and the step is the default
->   anyway.
-
-The paragraph's first sentence says "on 2026-12-25": now "on 2026-12-25 and 2026-12-26".
-
-**`CLAUDE.md`**, the command list, the line "`RL_QWEN4_GROW=0|N ...   # dev88 opt-in: ...`" becomes:
-
-```
-RL_QWEN4_GROW=0|N ...   # dev88 A/B: the Qwen4 Metal state for the whole context at open (0) / grown in steps of N positions (default 16384, bit-identical; docs/REDLITE_DEV88_MEMORY.md); RL_QWEN4_GROW_LOG=1 prints each grow, RL_QWEN4_GROW_MAX=N and RL_QWEN4_GROW_FAIL=K make one fail (tests); nothing grows before 16384 positions at the default: with a small N qwen4_metal_check.sh --long (1024) and qwen4_server_check.py (128, --state 1024) fail unless the state grew
-```
-
-**`docs/FINDINGS.md`**, section 12:
-
-| Now | New wording |
-|---|---|
-| "**A state that grows with the conversation** (`RL_QWEN4_GROW=16384` in the server's environment) brings it to 21.2 GiB, median of three, with the same texts." | "**A state that grows with the conversation**, the default since 2026-12-26, brings it to 21.2 GiB, median of three, with the same texts. `RL_QWEN4_GROW=0` in the server's environment gives the whole context at open." |
-| "**It is opt-in, for two reasons.** With the context nearly full (128,421 tokens) it saves nothing and peaks higher, because old and new buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, one run each. With one draft it reached 26.47 GiB, above the limit of 26.4 set before the work. And its cost in speed is not settled." | "**It saves nothing on a full context.** With 128,421 tokens it peaks higher for a moment, because old and new buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, 26.395 and 26.468 (two runs) against 26.208 with one draft. That missed the limits set before the work, and it is the default anyway. Speed: in two series of three alternated pairs (2026-12-26, 21,579 tokens) the medians were 2.9 and 4.5 % higher for the prefill, which is order and not a gain, and 0.3 and 0.8 % lower for the decode." |
-| "**Because the GPU was held back:** the speed cost of the growing state (three pairs showed no difference, but on the slowed Mac, so they do not count), five xhard runs per engine, and ... Neither of the last two was started." | Drop the growing state from the list: it was measured on 2026-12-26. |
-| The table row "a Qwen4 state that grows with the context, as the default (dev88) ... opt-in until its speed is measured (section 12)" | Remove the row from the table of what was not kept, or end it with "the default since 2026-12-26 with that cost accepted (section 12)". |
-
-**`README.md`**, "Measured performance": "After 0.11.0 a 21.6K-token prompt peaks at 26.0 GiB (median of three, 2026-12-25), or 21.2
-with the opt-in `RL_QWEN4_GROW=16384`, whose speed is not settled (`docs/REDLITE_DEV88_MEMORY.md`)." becomes "After 0.11.0 a
-21.6K-token prompt peaks at 21.2 GiB (median of three, 2026-12-25), because the state now grows with the context in use; it was
-26.0 with the whole context from the start, which `RL_QWEN4_GROW=0` still gives (`docs/REDLITE_DEV88_MEMORY.md`)."
-
-**`docs/ROADMAP.md`**, "Next", item 2: "A state that grows with the used context is built and opt-in ... Whether it becomes the
-default is open: ..." becomes "A state that grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less
-at 21,579 tokens, 0.2 to 0.3 GiB more for a moment at the peak of a full context
-([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory")."
-
-**`docs/README.md`**, the row of this page: "(opt-in) and why it is not the default" becomes "(the default) and what it costs on a
-full context".
-
-**`docs/WHAT_DID_NOT_WORK.md`**, "A growing Qwen4 state as the default (dev88): two memory limits of a full context missed."
-stays: the limits stay missed. In it "(`RL_QWEN4_GROW=16384`, opt-in)" becomes "(`RL_QWEN4_GROW`, steps of 16384)", and
-it ends with: "The integrator made it the default on 2026-12-26 with that cost accepted. That day one more run with `--mtp`
-peaked at 26.395 GiB, 0.187 above the whole context (26.208): a single run just under the limit, which does not undo the
-miss."
-
-**`benchmarks/charts.json`**, `qwen4_context_memory`: in `note`, "Whole context: the default. Growing: opt-in, RL_QWEN4_GROW=16384."
-becomes "Growing: the default since 2026-12-26. Whole context: RL_QWEN4_GROW=0." and "the long prompt with a draft has no
-whole-context run" is no longer true: a bar "128,421 tokens, one draft" can be added with 26.208 and 26.395. Then run
-`scripts/dev/make_charts.py`.
-
-**`benchmarks/m4max-dev88-qwen4-memory.json`**: in `note`, "No speed is recorded here" is no longer true once the pairs are in.
-Two runs to add to `context_state.runs`, both `prompt_tokens` 128421, `mtp` true, `runs` 1, `date` "2026-12-26",
-`idle_gib` 17.757: the whole context (`maximum_gib` 26.208, `after_second_turn_gib` 26.205) and the step 16384 as the default
-(26.395, 26.205). And a new object `growing_state_speed` with `date` "2026-12-26", `command` (the baseline one), `rule` ("no median more than
-2 % below the whole context"), `gpu_check` ("redlite-gpu-clamp 10: verdict full before and after each series") and `series`, two
-objects with these fields, each list in the order of the runs (whole and growing alternated, whole first):
-
-| Field | First series, 10:19 | Second series, 10:40 |
-|---|---|---|
-| `whole_prefill_tok_s` | 878.0, 939.3, 983.2 | 895.1, 979.6, 1001.2 |
-| `growing_prefill_tok_s` | 900.7, 996.3, 981.7 | 962.1, 1007.7, 1011.0 |
-| `whole_decode_tok_s` | 86.8, 85.2, 85.9 | 84.1, 83.4, 85.5 |
-| `growing_decode_tok_s` | 85.6, 84.7, 87.3 | 83.2, 83.4, 85.4 |
-| `whole_maximum_gib` | 26.015, 26.015, 26.016 | 26.015, 26.015, 26.013 |
-| `growing_maximum_gib` | 21.246, 21.245, 21.246 | 21.245, 21.246, 21.245 |
-| `gpu_ms_per_buffer` (before, after) | 11.68, 11.66 | 11.65, 11.71 |
-
-### Entries of C3 (2026-12-26)
-
-**`CHANGELOG.md`**, "Memory (dev88)", a new entry:
-
-> - **Room before the first token:** `redlite-qwen4-server` makes room for a request before it starts and answers 400
->   `context_length_exceeded` when the prompt has no room; an answer that finds no more memory ends with `length` and the
->   conversation stays; the state never grows past 70 % of the Mac's memory or Metal's own limit; `redlite serve --qwen4
->   --native` prints what the state costs now and when full.
-
-**`CLAUDE.md`**, the command list, two lines and one addition:
-
-```
-python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --reserve [--mtp ...]   # dev88: a state that finds no memory to grow: 400 for a longer prompt, "length" for a longer answer, the conversation kept (sets RL_QWEN4_GROW=256 and RL_QWEN4_GROW_MAX=512 itself)
-RL_QWEN4_GROW_BUDGET_MIB=N ...   # dev88 (tests): the memory budget of a grow (default: the smaller of Metal's recommended limit and 70 % of the memory, 33.6 GiB on 48 GiB; a grow counts the bytes added and twice the longest buffer replaced: 196608 f32 and 262144 f16 fill up, 262144 f32 stops at 229376 when it grows by steps)
-```
-
-In the line of `RL_QWEN4_GROW`, after "RL_QWEN4_GROW_LOG=1 prints each grow": "and the budget".
-
-**`docs/ROADMAP.md`**, "Next": "A default context above 131072 for the native Qwen4 server is the owner's question. Measured once on
-the M4 Max 48 GiB (2026-12-26, float32, `--mtp`, 193,864 tokens in a context of 196608): 29.52 GiB of footprint, 33.8 GiB wired,
-no swap, 305 s to read the prompt, 79 tok/s in the second turn. A conversation that grows to it by steps fits the memory budget too:
-30.9 GiB allocated of 33.6 ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "The budget")."
-
-**`docs/WHAT_DID_NOT_WORK.md`**, a new entry: "**A memory budget that counts old and new buffers together (dev88): replaced.** It was
-expected to let 196608 float32 positions fill up. One large prompt did; a conversation that grew 16384 positions at a time was
-refused at 147456, and `--kv f16 --context 262144` at 245760, with 27.3 GiB of 33.6 allocated (M4 Max 48 GiB, 2026-12-26). A grow
-now counts the bytes it adds and twice the longest buffer it replaces, and both fill up."
+The entries of C2b and C3 for the shared files were applied on 2026-12-27.

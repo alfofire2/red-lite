@@ -187,8 +187,9 @@ release_1s_mib=N
 - **Rule 3, is a released buffer given back at once:** "small" means at most 5 % of the three buffers (154 MiB of 3072),
   by the median of the three runs. `release_now_mib` small: **at once**. Otherwise, `release_100ms_mib` or
   `release_1s_mib` small: **late**; C2 then reports the transient of a grow (`max_footprint_gib` less
-  `requests[0].footprint_gib`) and C3's budget counts the old buffers as still held. None of the three small: stop after C1 and report,
-  because a grow would hold the old and the new state together.
+  `requests[0].footprint_gib`) and C3's budget counts the old buffers as still held (corrected 2026-12-27 after C3:
+  the budget counts twice the longest buffer replaced, not all the old buffers). None of the three small: stop after
+  C1 and report, because a grow would hold the old and the new state together.
 - What moves into `qwen4_ctx_mem.py` is the whole private runner: the `rusage`, `swap_mib` and `vm` readers, the watcher
   thread with its two limits (footprint above `--limit-gib`, swap grown by more than 1 GiB: the server is killed and
   `killed` says why), the needle request of 64 tokens and the second turn of 300. What changes:
@@ -1043,8 +1044,14 @@ start: report.
     (`docs/WHAT_DID_NOT_WORK.md`, "`redlite gpu-limit` on 48 GiB Macs"). 0.70 is `NATIVE_WORKING_SET_FRACTION` of
     `redlite/planner.py`, the limit behind the launcher's warning; name it in the comment. By this page's estimates it lets
     131072 (about 29 GiB) and 196608 (32.5) fill up, and stops a float32 262144 (36) before its end.
+    (corrected 2026-12-27 after C3: with the bytes counted as first written in the next point, a conversation that
+    grows by steps was refused at 147456 positions of 196608. With the corrected count 196608 fills up, and a float32
+    262144 stops at 229376 when it grows by steps, but not when a server's first prompt fills it: the prefill scratch
+    is not counted.)
   - The bytes the grow adds: over the attention layers and the MTP block, the new sizes by the formulas of C2 minus the
     lengths of the buffers there. If C0's rule 3 said "late", do not subtract: the old buffers still count.
+    (corrected 2026-12-27 after C3: The bytes the grow adds: the new sizes minus the lengths there, plus twice the
+    longest buffer replaced (rule 3: late).)
   - `RL_QWEN4_GROW_BUDGET_MIB=N` replaces the budget (tests). The last number of the `RL_QWEN4_GROW_LOG` line becomes the
     budget in use instead of `recommendedMaxWorkingSetSize`.
 - **The launcher.** After the line that starts `[redlite] native Qwen4 server:` it prints

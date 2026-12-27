@@ -203,10 +203,16 @@ python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 
 
 | | |
 | --- | --- |
-| Footprint, model loaded | 24.61 GiB |
+| Footprint, model loaded, the whole context at open | 24.61 GiB |
 | Footprint, unloaded, cycles 1, 2, 3 | 0.22, 0.22, 0.22 GiB |
 | Reload (server log), four of them | 2794, 2613, 2620, 2603 ms |
 | Time to first token of the turn after a reload, 88 tokens, 63 of them restored from disk | 3532, 3707, 3379 ms |
+
+Since 2026-12-26 the state grows with the context in use by default, and 24.61 GiB no longer describes a server
+started without options (`RL_QWEN4_GROW=0` gives the state of this run). The reviewer of that change ran the check
+once at the default with one draft (`--mtp --unload`, 2026-12-26, same Mac and files): 18.99 GiB loaded, 0.22 to 0.23
+unloaded. Another job ran beside it, so its times are not used. With two drafts it was not measured at the default
+step.
 
 The file cache was warm: a reload after macOS has dropped the file from memory has to read it from the SSD and is not measured.
 The times come from a day on which this Mac's GPU was held back (about 40 instead of 74 tokens/s in a separate probe,
@@ -325,8 +331,8 @@ a speed claim. MODEL is ISTA-DASLab IQ3_S, part 1; TABLE the n-gram table of UD-
 | the launcher (a script outside the repository, below) | `LAUNCHER CHECK: YES` |
 | `redlite delegate` (a script outside the repository, below) | `DELEGATE CHECK: YES` |
 
-- **Unload:** footprint 24.61 GiB loaded, 0.22 GiB after each of three unloads; four reloads of 2565 to 2691 ms; first token
-  after a reload 3280 to 3766 ms.
+- **Unload:** footprint 24.61 GiB loaded (the whole context at open, the default then), 0.22 GiB after each of three
+  unloads; four reloads of 2565 to 2691 ms; first token after a reload 3280 to 3766 ms.
 - **Metal:** without `--long`. The long form ran on B1's branch (15 of 15); the two runtime files it tests have not changed
   since. A first call without `REDLITE_QWEN4_PLE` ended before any GPU work: this build has no part 2 beside it.
 - **Launcher:** `redlite serve --qwen4 ista-iq3s --native --idle-unload 20`; one greedy answer of 48 tokens; a second `serve`

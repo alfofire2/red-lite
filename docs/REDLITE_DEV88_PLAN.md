@@ -92,9 +92,9 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | B4 | `setup-pi --base-url`, the Tailscale Serve recipe | CPU | M | B3 | same | merged, pull requests 104 and 108 |
 | C0 | Probe: what a Metal buffer costs; the memory runner in the repository | GPU | M | | `dev88/state-growth` | merged, pull request 116 |
 | C1 | Four small memory fixes in the Qwen4 Metal state | GPU | H | C0 | same | merged, pull request 116 |
-| C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (opt-in, `RL_QWEN4_GROW`, off by default) |
-| C2b | The growing state on by default (decided on 2026-12-26, after speed pairs on a healthy GPU) | GPU | M | C2 | `dev88/context-default` | in work |
-| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | in work since 2026-12-26: the speed pairs were measured on a GPU at full speed, the growing state becomes the default |
+| C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (off by default there; on since C2b) |
+| C2b | The growing state on by default (decided on 2026-12-26, after speed pairs on a healthy GPU) | GPU | M | C2 | `dev88/memory-c3` | merged, pull request PR_OF_TRACK_C |
+| C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/memory-c3` | merged, pull request PR_OF_TRACK_C (the default context stays 131072) |
 | D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
 | D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
 | D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | in work since 2026-12-26 (the GPU is at full speed again since the restart of that day); the results come with the track's pull request |
