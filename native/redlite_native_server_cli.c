@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #ifndef REDLITE_VERSION
@@ -542,6 +543,18 @@ int main(int argc, char **argv) {
         if (!rl_server_read_api_key(key_file, api_key, sizeof(api_key), error, sizeof(error))) { fprintf(stderr, "%s\n", error); return 2; }
         scfg.api_key = api_key;
     }
+    /* dev88: as redlite-qwen4-server, what can be refused without the model is refused before it loads */
+    if (state_dir && !*state_dir) state_dir = NULL;
+    if (state_dir) {
+        struct stat sb;
+        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); return 1; }
+        if (!rl_statecache_dir_ok(state_dir)) {
+            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
+            return 1;
+        }
+    }
+    scfg.listen_fd = rl_server_bind(&scfg, error, sizeof(error));
+    if (scfg.listen_fd < 0) { fprintf(stderr, "server failed: %s\n", error); return 1; }
     const double t_open = now_ms();
     cfg.enable_cpu = use_cpu;
     cfg.enable_gpu = !use_cpu;
@@ -577,7 +590,6 @@ int main(int argc, char **argv) {
     pthread_mutex_init(&ctx.mu, NULL);
     pthread_cond_init(&ctx.cv, NULL);
     ctx.states.dir = state_dir;
-    if (state_dir && !rl_statecache_dir_ok(state_dir)) fprintf(stderr, "warning: --state-dir %s is not a directory of yours that group and others cannot write: nothing is stored or restored\n", state_dir);
     {
         double pre_ms = 0.0;
         ctx.speculate = !use_cpu && rl_engine_mtp_enabled(e) && rl_engine_experts_preloaded(e, &pre_ms);

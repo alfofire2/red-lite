@@ -110,5 +110,56 @@ class RefusedValueTests(unittest.TestCase):
             self.assertTrue(err.startswith("unknown option --no-such-option\n"), err)
 
 
+class BeforeTheModelTests(unittest.TestCase):
+    """What redlite-server can refuse without its model it refuses first: the model here does not exist.
+    --cpu: off macOS it takes no other backend."""
+
+    def setUp(self):
+        self.other = socket.socket()
+        self.addCleanup(self.other.close)
+        self.other.bind(("127.0.0.1", 0))
+        self.other.listen()
+        self.port = str(self.other.getsockname()[1])
+
+    def test_a_busy_port(self):
+        self.assertEqual(refused("redlite-server", "--cpu", "--port", self.port),
+                         (1, f"server failed: cannot listen on 127.0.0.1:{self.port}: Address already in use\n"))
+
+    def test_an_empty_host(self):
+        code, err = refused("redlite-server", "--cpu", "--host", "")
+        self.assertEqual(code, 1)
+        self.assertIn("server failed: --host is empty", err)
+
+    def test_a_state_dir_it_could_not_use(self):
+        with tempfile.TemporaryDirectory() as d:
+            shared = Path(d) / "shared"
+            shared.mkdir()
+            shared.chmod(0o777)
+            for path, why in ((f"{d}/none", f"--state-dir {d}/none is not a directory\n"),
+                              (str(shared), f"--state-dir {shared} must be a directory of yours that group and others cannot "
+                                            "write (chmod go-w): its files hold prompts and are loaded as state\n")):
+                with self.subTest(path=path):
+                    self.assertEqual(refused("redlite-server", "--cpu", "--port", "0", "--state-dir", path), (1, why))
+            code, err = refused("redlite-server", "--cpu", "--port", "0", "--state-dir", d)   # a good one: the model is next
+            self.assertIn("engine open failed: open /nonexistent.gguf failed", err)
+            self.assertEqual(code, 1)
+
+    def test_serve_native_looks_at_the_port_as_serve_qwen4_does(self):
+        with mock.patch.object(cli, "run_native_server", return_value=0) as run, \
+                mock.patch.object(cli, "run_qwen4_server", return_value=0):
+            native = launch("serve", "--native", "MODEL", "--cache-mib", "4096", "--port", self.port)
+            qwen4 = launch("serve", "--qwen4", "MODEL", "--native", "--port", self.port)
+            run.assert_not_called()
+            self.assertEqual((native[0], native[2]), (2, qwen4[2]))
+            self.assertIn(f"127.0.0.1:{self.port} is in use", native[2])
+            for argv in (["--port", self.port, "--dry-run"], ["--port", str(free_port())]):   # a dry run does not look
+                run.reset_mock()
+                self.assertEqual(launch("serve", "--native", "MODEL", "--cache-mib", "4096", *argv)[0], 0)
+                run.assert_called_once()
+            code, _, err = launch("serve", "--native", "MODEL", "--cache-mib", "4096", "--host", "x" * 70)
+            self.assertEqual(code, 2)
+            self.assertIn("not a valid host name", err)
+
+
 if __name__ == "__main__":
     unittest.main()

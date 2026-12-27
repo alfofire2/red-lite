@@ -1074,6 +1074,14 @@ def _serve_native(args) -> int:
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
     _warn_open_host(_open_host(args.host, key, []))
+    if not args.dry_run:   # dev88: as _serve_qwen4, a second server is refused before it reads the model
+        from . import service
+        try:
+            busy = service.port_busy(args.host, args.port)
+        except service.PortError as e:
+            busy = str(e)
+        if busy:
+            _die(busy)
     try:
         return run_native_server(
             str(model), args.host, args.port, context, cache_mib,
