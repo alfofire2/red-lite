@@ -164,22 +164,25 @@ on a full queue 3 requests in 1.3 to 1.4 s and then the error, and with a model 
 - A stream that was pinged while it waited has its 200 already: it gets the `error` event, with the id headers that
   went out with the first ping and with neither `Retry-After` nor `x-should-retry`.
 
+- Two requests that the worker does not run now have a log line with their number: `request N: the model could not be
+  loaded` (the reason is on the `model load failed` line before it) and `request N: not answered, the server is shutting
+  down`, for a request still queued at shutdown. The plan does not ask for these lines; the message of that 500 sends
+  the user to the log.
+
 Status codes, messages and the existing fields of every body are unchanged.
 
-Tests: `test_every_answer_has_a_request_id` and `test_retry_advice` (`tests/test_native_server_clients.py`), the failed
-load in `tests/test_native_server_idle.py`, the full readers, and for each SDK
+Tests: `test_every_answer_has_a_request_id`, `test_each_request_in_flight_has_its_own_id` (a stream pinged while it
+waits, `/health` and the request ahead of them, on both routes) and `test_retry_advice`
+(`tests/test_native_server_clients.py`), the failed load in `tests/test_native_server_idle.py`, the full readers, and for each SDK
 `test_a_model_that_cannot_be_loaded_is_not_retried` (`tests/test_native_server_sdk.py`). Two older tests were changed:
 the one that compares two raw streams leaves the id out, and the one on dropped log lines expects the request number.
 
 Run on 2026-12-27 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
-(`test_native_server*.py`, 200 tests, 17 skipped), `scripts/build_server.sh` with its selftest and fuzz,
+(`test_native_server*.py`, 201 tests, 17 skipped), `scripts/build_server.sh` with its selftest and fuzz,
 `scripts/build_qwen4_server.sh`, `redlite-server-fuzz` at its default iterations and `--stage live`, `ruff check redlite
 tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server and the fuzz (all server tests, the fuzz,
 and its live stage with seeds 1, 2 and 3). The two SDK tests were not run here: the SDKs are not installed, so they
 were skipped, and they have not been seen to fail before the change.
-
-**Open.** A request that got the 500 of a model that could not be loaded has no log line with its number: the line
-says why the load failed and not for whom. The same holds for the 503 of a queued request at shutdown.
 
 ## Scope boundary
 
@@ -205,7 +208,8 @@ says why the load failed and not for whom. The same holds for the 503 of a queue
 > **A request id on every answer, and advice on retrying (dev89).** Both native servers send `request-id` and
 > `x-request-id` (`req_N`, the number in the log), Anthropic errors have `request_id`, and a refusal's log line ends
 > with the number. A full queue answers with `Retry-After: 5`; a model that cannot be loaded and a failed generation
-> with `x-should-retry: false`. Tested without a model.
+> with `x-should-retry: false` when the answer has not started yet (a stream that is already open gets the error event
+> only). Tested without a model.
 
 > **A `<tool_call>` named in prose no longer stops the stream (dev89).** In both native servers a marker starts a tool
 > call only when `{` or `<function=` follows it; otherwise it is streamed as text. A whole call quoted after such a
