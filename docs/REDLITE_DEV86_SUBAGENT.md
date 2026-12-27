@@ -386,6 +386,8 @@ longer one once six copies are written. A grid from about 24 by 24 on, and a tab
 about 2000 characters whose lines differ in one word, can still be taken for one.
 Chinese, Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never
 found before). A loop in one long run of Latin characters or digits without any space is not found.
+The 12 words a passage is found by must match exactly: a loop with a counter that is new in every copy is found only
+at a check where the counter is not among them, and never when its passage is 12 words or shorter.
 
 The first rule counted any run of 12 words that occurred 6 times in those 20,000 characters. Measured on the event
 logs kept from the evaluation runs (47 reasoning blocks of 4000 characters or more: xhard r1 of three files and the

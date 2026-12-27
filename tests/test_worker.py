@@ -1387,6 +1387,23 @@ while True:
                 for pid in pids:
                     self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
 
+    def test_a_signal_while_delegate_waits_for_the_output_of_an_ended_pi_leaves_nothing(self):
+        # pi answers and exits; what it left in its own process group still holds its output open
+        ended = self.FAKE_PI_THAT_HANGS.replace("import os,", "import json, os,").replace(
+            '"1000"], start_new_session=True', '"703"]').replace("time.sleep(1000)", """
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                  "content": [{"type": "text", "text": "all done"}]}}))""")
+        for sig, code in self.STOPS:   # a long STOP_WAIT: a slow runner still sends the signal inside it
+            with self.subTest(sig=sig), self.running_delegate(ended, setup="worker.STOP_WAIT = 20") as (proc, pids, _):
+                pi, left = pids
+                self.wait_for(lambda: self.gone(pi), 60, "pi did not exit")   # so delegate has seen its exit
+                time.sleep(0.5)   # and gets to the wait for the output
+                self.assertFalse(self.gone(left), "nothing held the output open")
+                self.assertIsNone(proc.poll(), "delegate did not wait for the output")
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(60), code)
+                self.wait_for(lambda: self.gone(left), 30, f"process {left} was left behind")
+
     def test_a_hangup_ignored_at_the_start_stays_ignored(self):
         waits = """#!/usr/bin/env python3
 import os, time
