@@ -35,7 +35,7 @@ one of those: change it there.
 7. I6: how to update and how to remove Red Lite (PK9).
 8. I7: `--native` by itself when llama.cpp for Qwen4 is missing (PK3, second half; waits for the owner).
 
-## In work: downloads
+## I0, in work: downloads
 
 - **Source**: PK1 step 1, PK2 option A, PK5, PK6, PK7 (and CP6 of track L).
 - **State**: in work since 2026-12-27 on branch `dev89/download-models`, which reaches `main` through

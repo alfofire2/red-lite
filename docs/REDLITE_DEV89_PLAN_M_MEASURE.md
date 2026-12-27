@@ -54,7 +54,8 @@ If only one speed package can be done, do M1 and M2 and decide after them. In wo
 series of 7 servers took 8 to 9). **Depends on**: nothing. **Owner**: none.
 
 **What is wrong today** (read, not run)
-- D2 of dev88 measured the same two binaries twice: +2.58 % and +1.58 %, on both sides of its bar of +2.0 %.
+- D2 of dev88 measured the same switch, off against on, in two series: +2.58 % and +1.58 %, on both sides of its bar
+  of +2.0 %.
 - BENCH gives an agent turn of 28 tokens one eighth of the weight of the geometric mean. Without it: +2.62 and +2.01
   %.
 - BENCH prints medians of three rounds and no spread. No series of two equal variants exists for it.

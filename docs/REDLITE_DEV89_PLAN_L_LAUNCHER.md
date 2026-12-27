@@ -39,7 +39,7 @@ Used in every work package:
 
 L1, L2, L3 and L4 edit neighbouring functions of `redlite/cli.py` and `redlite/planner.py`: one after the other.
 
-## In work: swap telemetry and its sentences
+## L0a, in work: swap telemetry and its sentences
 
 - **Source**: CP1, NEW1.
 - **State**: in work since 2026-12-27 on branch `dev89/swap-locale`, which reaches `main` through
@@ -51,7 +51,7 @@ L1, L2, L3 and L4 edit neighbouring functions of `redlite/cli.py` and `redlite/p
   llama.cpp printed.
 - **For the owner**: does he remember setting that limit on 2026-09-02? See L8 for the 4096 default built on it.
 
-## In work: what is not a servable model file
+## L0b, in work: what is not a servable model file
 
 - **Source**: CP6.
 - **State**: in work since 2026-12-27 on branch `dev89/download-models` (then `dev89/first-fixes`), with PK7 of
