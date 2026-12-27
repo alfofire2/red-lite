@@ -25,8 +25,8 @@ redlite service uninstall [--dry-run] # logs and models stay
 
 The part after `--` is what one would type after `redlite serve`; every check and note of `serve` applies to it. All
 paths in the plist are absolute. An `--engine-args` value that names a relative path is refused. A path in a
-folder macOS protects (Desktop, Documents, Downloads, iCloud Drive, `/Volumes`) gets a note, also when a link leads there;
-the plist keeps the link. Without
+folder macOS protects (Desktop, Documents, Downloads, iCloud Drive, `/Volumes`) gets a note, also when a link leads
+there; the plist keeps the link. Without
 `--api-key-file` the install needs `--no-api-key` and a loopback `--host`; both are read from the built command, since
 the engine takes the last `--host`. A port another program holds is refused before anything is written.
 
@@ -113,9 +113,9 @@ all the others.
 
 An independent review of the merged code; each fix has a test with the fake `launchctl`.
 
-1. A taken port would have reloaded the native model every minute: `install` refused `--native` until B1; and `/health`
-   from another server is no longer reported as our own (the job must be running). That held for `install` only until
-   2026-12-27: `status` is covered too now.
+1. A taken port would have reloaded the native model every minute: `install` refused `--native` until B1; and
+   `/health` from another server is no longer reported as our own (the job must be running). That held for
+   `install` only until 2026-12-27: `status` is covered too now.
 2. `uninstall` deleted the plist of a job still loaded: it keeps it, says what to try and exits 1.
 3. A failed or interrupted `install` left launchd retrying silently: it says so, and stops waiting once the server was started twice.
 4. `status` advised a `restart` that kills a load in progress: it says the model may still be loading.
