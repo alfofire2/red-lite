@@ -219,7 +219,7 @@ class ClientTests(unittest.TestCase):
         resp, data = self.post(srv, CHAT, "hi", reasoning_effort="\x1b[31m\nFAKE\x7f")
         self.assertEqual(resp.status, 400, data)   # queued, then refused by the backend: not a refusal line
         forged = "[redlite-server] forged line"
-        call = f"__emit__:<tool_call>\x1b]0;pwn\x07\x9b\n{forged} </tool_call>"
+        call = f"__emit__:<tool_call><function=\x1b]0;pwn\x07\x9b\n{forged} </tool_call>"
         self.assertEqual(self.post(srv, CHAT, call, tools=[WEATHER_OAI], reasoning_effort="off")[0].status, 200)
         log = self.log(srv)
         self.assertRegex(log, r"request \d+ failed: reasoning_effort ")

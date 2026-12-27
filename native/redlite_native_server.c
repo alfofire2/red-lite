@@ -1849,9 +1849,11 @@ typedef struct {
     char *const *stops;
     uint32_t stop_count;
     int stop_matched;  /* a stop sequence ended the completion */
-    int tools_on;      /* dev59: the request has tools: <tool_call> switches the rest of the output to capture */
+    int tools_on;      /* dev59: the request has tools: the <tool_call> of a call switches the rest of the output to capture */
     int capturing;
-    sb calls;          /* the output from the first <tool_call> on */
+    sb calls;          /* the output from the first <tool_call> that a call follows on */
+    int tool_format;   /* dev89: what follows the marker of a call: RL_TOOLS_JSON or an XML format */
+    size_t scan_from;  /* dev89: the marker search in pending starts here, after the markers that were text */
     /* dev86 (Qwen4 with thinking on): the output starts inside the prompt's <think>; up to </think> it goes out as
      * reasoning_content (whitespace around it dropped), then the content starts after the whitespace that follows */
     int thinking;
@@ -2065,6 +2067,17 @@ static int client_closed(int fd) {
     return r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
+/* dev89: is a call written after <tool_call>? 1 yes, 0 the bytes do not say yet, -1 no: the marker is text */
+static int call_follows(const char *p, size_t n, int format) {
+    static const char xml[] = "<function=";
+    while (n && is_space(*p)) p++, n--;
+    if (!n) return 0;
+    if (format == RL_TOOLS_JSON) return *p == '{' ? 1 : -1;
+    const size_t m = sizeof(xml) - 1u;
+    if (memcmp(p, xml, n < m ? n : m) != 0) return -1;
+    return n < m ? 0 : 1;
+}
+
 static int sink_emit(void *user, const char *bytes, size_t len) {
     sink_state *s = (sink_state *)user;
     if (s->stop_matched) return 0;
@@ -2086,16 +2099,25 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
     }
     sb_put(&s->pending, bytes, len);
     if (s->pending.oom) return 0;
-    size_t k = s->pending.len;
+    size_t k = s->pending.len, scan = s->pending.len;   /* scan: how far stop sequences are looked for */
+    int undecided = 0;   /* dev89: a marker, and the bytes after it do not say yet whether a call follows */
     if (s->tools_on) {
         char *marker[1] = {(char *)RL_TOOL_OPEN};
-        size_t tcut = 0, scut = SIZE_MAX;
-        const int found = rl_stop_scan(s->pending.data, s->pending.len, marker, 1u, &tcut);
-        /* dev88: a stop sequence comes first when it is complete before the marker is, or with it and began before it */
-        const size_t whole = tcut + sizeof(RL_TOOL_OPEN) - 1u;
-        const int stop_first = found && s->stop_count && (rl_stop_scan(s->pending.data, whole - 1u, s->stops, s->stop_count, &scut) ||
-                               (rl_stop_scan(s->pending.data, whole, s->stops, s->stop_count, &scut) && scut < tcut));
-        if (found && !stop_first) {
+        size_t tcut = 0, whole = 0;
+        int found, stop_first, follows;
+        for (;;) {
+            size_t scut = SIZE_MAX;
+            found = rl_stop_scan(s->pending.data + s->scan_from, s->pending.len - s->scan_from, marker, 1u, &tcut);
+            tcut += s->scan_from;
+            /* dev88: a stop sequence comes first when it is complete before the marker is, or with it and began before it */
+            whole = tcut + sizeof(RL_TOOL_OPEN) - 1u;
+            stop_first = found && s->stop_count && (rl_stop_scan(s->pending.data, whole - 1u, s->stops, s->stop_count, &scut) ||
+                         (rl_stop_scan(s->pending.data, whole, s->stops, s->stop_count, &scut) && scut < tcut));
+            follows = found && !stop_first ? call_follows(s->pending.data + whole, s->pending.len - whole, s->tool_format) : 0;
+            if (follows >= 0) break;
+            s->scan_from = whole;   /* dev89: the marker is text; the next one */
+        }
+        if (found && !stop_first && follows) {
             /* the content before the call, without the one newline the template puts back between them: a model that
              * leaves a blank line (".\n\n<tool_call>", Qwen3-Next does) keeps ".\n", so the turn renders back
              * exactly as written and the next request reuses the state (dev59b) */
@@ -2107,11 +2129,15 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
             s->pending.len = 0;
             return ok && !s->calls.oom;
         }
-        if (tcut < k) k = tcut;   /* a partial <tool_call> is held back */
+        /* dev89: the stop sequences behind an undecided marker wait with it; one that ends with the marker must not count
+         * before the call does, so its last byte is left out */
+        undecided = found && !stop_first;
+        if (undecided) scan = whole - 1u;
+        if (tcut < k) k = tcut;   /* a partial or an undecided <tool_call> is held back */
     }
     if (s->stop_count) {
         size_t cut = 0;
-        if (rl_stop_scan(s->pending.data, s->pending.len, s->stops, s->stop_count, &cut)) {
+        if (rl_stop_scan(s->pending.data, scan, s->stops, s->stop_count, &cut)) {
             /* the text before the stop sequence is complete UTF-8 (the stop sequence starts a character) */
             s->stop_matched = 1;
             const char *hit = NULL;   /* of two that begin here the shorter one was complete first */
@@ -2127,11 +2153,14 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
     }
     if (s->tools_on) while (k && is_space(s->pending.data[k - 1u])) k--;   /* whitespace may precede a call */
     const size_t u = rl_utf8_complete_prefix(s->pending.data, k);
-    if (!u) return 1;
-    const int ok = sink_out(s, s->pending.data, u);
-    memmove(s->pending.data, s->pending.data + u, s->pending.len - u);
-    s->pending.len -= u;
-    return ok;
+    int ok = 1;
+    if (u) {
+        ok = sink_out(s, s->pending.data, u);
+        memmove(s->pending.data, s->pending.data + u, s->pending.len - u);
+        s->pending.len -= u;
+        s->scan_from -= u < s->scan_from ? u : s->scan_from;
+    }
+    return ok && undecided && s->ping_ms ? sse_ping(s) : ok;
 }
 
 /* ------------------------------------------------------------------ dev59: tool calls in the output */
@@ -2549,6 +2578,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     s.stop_count = req.stop_count;
     const int include_usage = req.include_usage;
     s.tools_on = req.tools != NULL;
+    s.tool_format = backend->tool_format;
     if (backend->tool_format == RL_TOOLS_QWEN4) {   /* dev86: an effort the template refuses is the backend's 400 */
         const char *effort = rl_server_qwen4_effort(&req, NULL, 0);
         s.thinking = effort && strcmp(effort, "off") != 0;

@@ -362,6 +362,60 @@ class ToolCallTests(unittest.TestCase):
         emitted = {fmt: self.search_call(fmt, "a") + "\nDone END more" for fmt in ("json", "xml")}
         self.every_answer(emitted, {"json": "\nDone ", "xml": "\nDone "}, [("search", {"query": "a"})], stop=["END"])
 
+    PROSE = "The tag\n<tool_call> opens a call. " + "It is only named here, so this is prose. " * 8
+
+    def test_a_marker_in_prose_does_not_stop_the_stream(self):
+        """dev89: <tool_call> not followed by a call is text, and is streamed as it comes."""
+        for fmt, srv in (("json", self.json_srv), ("xml", self.xml_srv)):
+            with self.subTest(fmt=fmt):
+                resp, data = srv.request("POST", "/v1/chat/completions", {
+                    "messages": [{"role": "user", "content": "__emit__:" + self.PROSE}], "tools": [SEARCH],
+                    "max_tokens": 4000, "stream": True})
+                events, done = parse_sse(data)
+                self.assertTrue(done)
+                contents = [e["choices"][0]["delta"].get("content") for e in events]
+                contents = [c for c in contents if c]
+                self.assertGreater(len(contents), 20)
+                self.assertEqual("".join(contents), self.PROSE)
+                self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_a_call_after_a_marker_in_prose_is_a_call(self):
+        prose = "The <tool_call> tag opens a call."
+        emitted = {fmt: prose + "\n" + self.search_call(fmt, "a") for fmt in ("json", "xml")}
+        self.every_answer(emitted, {"json": prose, "xml": prose}, [("search", {"query": "a"})])
+
+    def test_a_call_split_at_every_byte_still_parses(self):
+        """dev89: the fake's token is 3 bytes, so three paddings cut the marker and what follows it at every byte."""
+        for fmt in ("json", "xml"):
+            self.every_pad(fmt, self.search_call(fmt, "a"))
+
+    def every_pad(self, fmt, call):
+        for pad in ("x", "xx", "xxx"):
+            self.every_answer({fmt: pad + call}, {fmt: pad}, [("search", {"query": "a"})])
+
+    def test_an_answer_that_ends_after_a_marker_is_text(self):
+        """dev89: nothing but white space, or the start of <function=, follows: the answer is text, newline and all."""
+        for fmt, tails in (("json", ("", "\n \n")), ("xml", ("", "\n \n", "\n<func"))):
+            for tail in tails:
+                for anthropic in (False, True):
+                    for stream in (False, True):
+                        emitted = "Use this:\n<tool_call>" + tail
+                        with self.subTest(fmt=fmt, tail=tail, anthropic=anthropic, stream=stream):
+                            self.assertEqual(self.answer(fmt, anthropic, stream, emitted),
+                                             ("end_turn" if anthropic else "stop", emitted, []))
+
+    def test_a_stop_sequence_and_an_undecided_marker(self):
+        """dev89: a stop sequence behind a marker counts once the marker is known to be text, not before."""
+        for fmt in ("json", "xml"):
+            spaced = self.search_call(fmt, "a").replace("<tool_call>\n", "<tool_call>\n\n\n\n")
+            self.every_answer({fmt: spaced}, {fmt: ""}, [("search", {"query": "a"})], stop=["\n\n"])
+            for emitted, stop, content in (("a <tool_call>\n\nb", "\n\n", "a <tool_call>"),
+                                           ("a <tool_call> b END c", "END", "a <tool_call> b "),
+                                           ("a <tool_call> b", "<tool_call>", "a ")):
+                for stream in (False, True):
+                    with self.subTest(fmt=fmt, emitted=emitted, stream=stream):
+                        self.assertEqual(self.answer(fmt, False, stream, emitted, stop=[stop]), ("stop", content, []))
+
     def test_without_tools_the_text_is_untouched(self):
         emitted = 'a <tool_call> b'
         status, out = self.chat(self.json_srv, [{"role": "user", "content": "__emit__:" + emitted}])
