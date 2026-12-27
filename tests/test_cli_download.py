@@ -267,13 +267,33 @@ class FakeMac(unittest.TestCase):
             self.assertIn("\n[redlite] ", "\n" + out)
 
 
+SKIP = " (REDLITE_SKIP_SIZE_CHECK=1 starts it as it is)"
+
+
 class DamagedModelTests(FakeMac):
+    def test_a_larger_file_passes(self):   # as after a new upload under the same name
+        sparse(self.models / resolve_variant("24gb").filename, 19_400_000_000)
+        self.assertRuns("chat", "--dry-run")
+        self.assertRuns("serve", "--native", "--dry-run")
+        v = resolve_variant("qwen4")
+        for name, size in zip((v.filename, *v.extra_files), (24_719_106_144, 11_600_000_000)):
+            sparse(self.models / "qwen4" / name, size)
+        self.assertRuns("serve", "--qwen4", "--dry-run")
+
+    def test_the_variable_starts_a_cut_file(self):
+        sparse(self.models / resolve_variant("24gb").filename, 50_000_000)
+        with mock.patch.dict(os.environ, {"REDLITE_SKIP_SIZE_CHECK": "1"}):
+            self.assertRuns("chat", "--dry-run")
+            self.assertRuns("serve", "--native", "--dry-run")
+        with mock.patch.dict(os.environ, {"REDLITE_SKIP_SIZE_CHECK": "0"}):
+            self.assertEqual(run_main("chat", "--dry-run")[0], 2)
+
     def test_a_cut_qwen3_file(self):
         f2 = self.models / resolve_variant("24gb").filename
         for size, gib in ((0, "0.00"), (50_000_000, "0.05"), (19_300_000_000, "17.97")):
             sparse(f2, size)
             text = (f"{f2} is damaged or incomplete ({gib} GiB, expected about 17.99 GiB): delete it and run "
-                    "redlite download 24gb")
+                    f"redlite download 24gb{SKIP}")
             for argv in (["chat"], ["chat", str(f2)], ["serve", "--native"], ["serve", "--native", str(f2)]):
                 self.assertRefused([*argv, "--dry-run"], text)
         sparse(f2, 19_319_615_936)   # the real size
@@ -289,7 +309,7 @@ class DamagedModelTests(FakeMac):
                      ["service", "install", "--no-api-key", "--dry-run", "--", "--qwen4"]):
             self.assertRefused([*argv, *([] if argv[0] == "service" else ["--dry-run"])],
                                f"{part1} (2 parts) is damaged or incomplete (27.68 GiB, expected about 33.75 GiB): "
-                               "delete it and run redlite download qwen4")
+                               f"delete it and run redlite download qwen4{SKIP}")
         sparse(part2, 11_520_258_240)
         self.assertRuns("serve", "--qwen4", "--dry-run")
 
@@ -299,7 +319,7 @@ class DamagedModelTests(FakeMac):
         sparse(table, 1)
         self.assertRefused(["serve", "--qwen4", "--native", "--dry-run"],
                            f"{table} is damaged or incomplete (0.00 GiB, expected about 10.73 GiB): delete it and run "
-                           "redlite download qwen4-table")
+                           f"redlite download qwen4-table{SKIP}")
         sparse(table, 11_520_258_240)
         self.assertRuns("serve", "--qwen4", "--native", "--dry-run")
 

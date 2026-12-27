@@ -396,18 +396,22 @@ def _is_whole(v, size: int | None) -> bool:
 
 
 def _check_catalog_size(model: Path) -> None:
-    """dev89: exits when a file the catalog knows by name is far from its size, all parts together: a copy that was cut
-    keeps its whole header and used to be announced as fully resident. A cut of less than 10 MB passes."""
+    """dev89: exits when a file the catalog knows by name is smaller than it says, all parts together: a copy that was cut
+    keeps its whole header and used to be announced as fully resident. A cut of less than 10 MB passes, and so does a
+    larger file (a new upload). REDLITE_SKIP_SIZE_CHECK=1 skips the check."""
+    if os.environ.get("REDLITE_SKIP_SIZE_CHECK") == "1":
+        return
     v = next((v for v in VARIANTS.values() if Path(v.filename).name == model.name), None)
     if v is None:
         return
     size = _catalog_bytes([model.with_name(Path(name).name) for name in (v.filename, *v.extra_files)])
-    if size is None or _is_whole(v, size):   # a missing part is the caller's to report: another build's may stand in
+    # a missing part is the caller's to report: another build's may stand in
+    if size is None or v.nominal_gb - size / 1e9 <= 0.01:
         return
     parts = f" ({1 + len(v.extra_files)} parts)" if v.extra_files else ""
     name = next((alias for alias, key in ALIASES.items() if key == v.key), v.key)
     _die(f"{model}{parts} is damaged or incomplete ({size / GIB:.2f} GiB, expected about {v.nominal_gb * 1e9 / GIB:.2f} "
-         f"GiB): delete it and run redlite download {name}")
+         f"GiB): delete it and run redlite download {name} (REDLITE_SKIP_SIZE_CHECK=1 starts it as it is)")
 
 
 def cmd_download(args) -> int:
