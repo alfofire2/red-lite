@@ -600,9 +600,9 @@ their words, but on both branches the first one reads `34 tok/s with the default
 **Decisions.** Old words, then the new sentence:
 - `about 34 tok/s decode with the default settings`: "about 34 tok/s decode with the default settings of that
   release".
-- `(4 October 2026)†, with nothing to configure`: "(4 October 2026, the default settings of that release)†". On the
-  site line 42, `with nothing to configure (file F2, 4 October 2026;` becomes "with the default settings of that
-  release (file F2, 4 October 2026;"; line 914 stays: that nothing has to be configured is true.
+- `(4 October 2026)†, with nothing to configure`: "(4 October 2026, the default settings of that release)†".
+  On the site line 42, `with nothing to configure (file F2, 4 October 2026;` becomes "with the default settings
+  of that release (file F2, 4 October 2026;"; line 914 stays: that nothing has to be configured is true.
 - `On a 24 GiB Mac 64K no longer fits next to every expert with the float KV cache, so the server streams experts`:
   "On a 24 GiB Mac at the default GPU limit, or with `--kv f32`, the server streams experts from the SSD at 64K
   (slower)."
