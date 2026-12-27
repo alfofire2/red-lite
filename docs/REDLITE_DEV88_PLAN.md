@@ -94,11 +94,11 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | C1 | Four small memory fixes in the Qwen4 Metal state | GPU | H | C0 | same | merged, pull request 116 |
 | C2 | State that grows with the context in use | GPU | H | C1 | same | merged, pull request 116 (opt-in, `RL_QWEN4_GROW`, off by default) |
 | C3 | Server reserve, memory budget, launcher default context | GPU | M | C2, A8, B2 | `dev88/context-default` | in work since 2026-12-26: the speed pairs were measured on a GPU at full speed, the growing state becomes the default |
-| D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | measured 2026-12-26: neither the concurrent encoder nor the fusion explains it, pull request pull request 130 |
-| D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | the kill test passed (1.0 ms per three-token pass, the same bits); the code is not merged, the page comes with pull request pull request 130 |
-| D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | not kept alone: +2.58 % and +1.58 % on requests in two series, the bar is more than +2.0 %; the branch stays unmerged as the record, the bench and the page are pull request pull request 130 |
-| D3 | Attention rows and the Q5_K split in the same encoder | GPU | H | D2's verdict | same | cancelled by D0's measurement, pull request pull request 130 |
-| D4 | Second-draft experiment (no runtime change) | GPU | M | D0 | none | measured 2026-12-26: without the gate the engines are level in tokens per pass, pull request pull request 130 |
+| D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | measured 2026-12-26: neither the concurrent encoder nor the fusion explains it, pull request 130 |
+| D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | the kill test passed (1.0 ms per three-token pass, the same bits); the code is not merged, the page comes with pull request 130 |
+| D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | not kept alone: +2.58 % and +1.58 % on requests in two series, the bar is more than +2.0 %; the branch stays unmerged as the record, the bench and the page are pull request 130 |
+| D3 | Attention rows and the Q5_K split in the same encoder | GPU | H | D2's verdict | same | cancelled by D0's measurement, pull request 130 |
+| D4 | Second-draft experiment (no runtime change) | GPU | M | D0 | none | measured 2026-12-26: without the gate the engines are level in tokens per pass, pull request 130 |
 | E0 | Agent-suite runner scripts in the repository | CPU | M | | `dev88/eval` | merged, pull request 107 |
 | E1 | Delegate report and skill fixes | CPU | M | E0 | same | merged, pull request 107 |
 | E2 | A clean, restartable `claude` driver | CPU | M | E1 | same | merged, pull request 107 |
