@@ -142,6 +142,7 @@ class IdleUnloadTests(unittest.TestCase):
         resp, data = self.post(srv, CHAT, "hi")
         self.assertEqual((resp.status, json.loads(data)["error"]["message"], json.loads(data)["error"]["type"]), (500, why, "server_error"))
         self.assertEqual(resp.getheader("x-should-retry"), "false")
+        failed = resp.getheader("request-id")
         answers = data.decode()
         resp, data = self.post(srv, MESSAGES, "hi")
         self.assertEqual(resp.getheader("x-should-retry"), "false")
@@ -155,6 +156,7 @@ class IdleUnloadTests(unittest.TestCase):
         self.echo(srv)
         self.assertTrue(self.health(srv)["loaded"])
         log = self.log(srv)
+        self.assertIn("[redlite-server] request %s: the model could not be loaded\n" % failed[4:], log)
         self.assertEqual((log.count("[redlite-server] model load failed: [fake] open /Users/x/\\u001b[31mmodel.gguf failed: "), log.count("[fake] load ")), (3, 4), log)
 
     def test_a_client_that_left_loads_nothing(self):

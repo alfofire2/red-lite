@@ -841,6 +841,7 @@ class ClientTests(unittest.TestCase):
         srv = self.server("--readers", "2", "--reader-wait-ms", "500")   # the default deadlines: 10 s
         stalled = [self.connect(srv, b"POST /v1/chat"), self.connect(srv, self.head(1000) + b"{")]
         time.sleep(0.2)
+        ids = []
         for low, high in ((0.4, 5.0), (0.0, 2.0)):   # the first waits for a reader, the next is turned away at once
             t0 = time.monotonic()
             answer = self.answer(self.connect(srv))   # not read: nothing has to be sent
@@ -850,13 +851,21 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["error"]["type"], "overloaded_error")
             rid = json.loads(body)["request_id"]
             self.assertTrue(re.fullmatch(r"req_\d+", rid), answer)
+            ids.append(rid)
             self.assertIn(b"\r\nrequest-id: %s\r\nx-request-id: %s\r\n" % (rid.encode(), rid.encode()), head)
         for sock in stalled:
             sock.close()
         deadline = time.monotonic() + 5
-        while srv.request("GET", "/health")[0].status != 200:
+        others = []   # a number taken for a refusal is not handed to the next connection
+        while (resp := srv.request("GET", "/health")[0]).status != 200:
+            others.append(resp.getheader("request-id"))
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
+        others.append(self.request_id(resp))
+        self.assertEqual(len(set(ids + others)), len(ids + others), (ids, others))
+        log = self.log(srv)
+        for rid in ids:
+            self.assertIn("too many requests are being read (request %s)\n" % rid[4:], log)
 
     def test_what_arrived_before_the_close_does_not_reset_the_answer(self):
         # the request is all there before the server closes: the connection waits for a reader, then is turned away.
@@ -1032,16 +1041,54 @@ class ClientTests(unittest.TestCase):
         for path, rid in refused.items():
             self.assertRegex(log, r"refused POST %s 400: .* \(request %s\)\n" % (path, rid[4:]))
 
+    def raw_id(self, head: str) -> str:
+        m = re.search(r"\r\nrequest-id: (req_\d+)\r\nx-request-id: \1\r\n", head)
+        self.assertIsNotNone(m, head)
+        return m[1]
+
+    def test_each_request_in_flight_has_its_own_id(self):
+        for path, ping in PINGS.items():
+            srv = self.server("--prefill-ms", "1500", "--ping-ms", "100")
+            ahead = self.open(srv, path, "hi")
+            queued = self.open(srv, path, "__fail__", stream=True)
+            early = b""
+            while ping.encode() not in early:   # its headers go out with the first ping, from the accepting thread
+                chunk = queued.recv(4096)
+                self.assertTrue(chunk, early)
+                early += chunk
+            health = self.request_id(srv.request("GET", "/health")[0])   # a reader, while the worker has the first
+            self.assertEqual(select.select([ahead], [], [], 0)[0], [], "the request ahead had already finished")
+            first = self.answer(ahead).decode()
+            head, body = (early + self.answer(queued)).decode().split("\r\n\r\n", 1)
+            log = self.log(srv)
+            first_id = "req_" + re.search(r"request (\d+): prompt=", log)[1]
+            queued_id = "req_" + re.search(r"request (\d+) queued behind", log)[1]
+            self.assertEqual((self.raw_id(first), self.raw_id(head + "\r\n")), (first_id, queued_id), log)
+            self.assertNotIn(health, (first_id, queued_id))
+            self.assertTrue(head.startswith("HTTP/1.1 200 "), head)
+            for header in ("Retry-After", "x-should-retry"):   # the 200 went out before the failure
+                self.assertNotIn(header, head)
+            self.assertIn("fake backend failure", body)
+            if path == MESSAGES:
+                event, error = parse_events(body.encode())[-1]
+                self.assertEqual((event, error["request_id"]), ("error", queued_id))
+
     def test_retry_advice(self):
         for path in (CHAT, MESSAGES):
             srv = self.server("--queue", "1", "--token-delay-ms", "20")
             self.open(srv, path, "x" * 3000)   # 20 s of answer: it runs until the server is stopped
-            self.open(srv, path, "waits")
+            waiting = self.open(srv, path, "waits")
             resp, data = self.post(srv, path, "third")
             self.assertEqual((resp.status, resp.getheader("Retry-After"), resp.getheader("x-should-retry")), (503, "5", None), data)
+            srv.proc.send_signal(signal.SIGINT)   # the one still waiting is told, with no advice against trying again
+            text = self.answer(waiting).decode()
+            self.assert_shutdown_status(text, path)
+            head = text.split("\r\n\r\n", 1)[0]
+            self.assertNotIn("x-should-retry", head)
+            self.assertIn("request %s: not answered, the server is shutting down\n" % self.raw_id(head)[4:], self.log(srv))
         srv = self.server()
         for path in (CHAT, MESSAGES):
-            for content, status, advice in (("__fail__", 500, "false"), (5, 400, None)):
+            for content, status, advice in (("__fail__", 500, "false"), ("__too_long__", 400, None), (5, 400, None)):
                 resp, data = self.post(srv, path, content)
                 self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (status, advice, None), data)
 

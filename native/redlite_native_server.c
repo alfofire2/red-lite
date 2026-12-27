@@ -2867,6 +2867,7 @@ static void *chat_worker(void *user) {
         answering = job->request_no;
 
         if (q->stop && *q->stop) {
+            fprintf(stderr, "[redlite-server] request %lu: not answered, the server is shutting down\n", job->request_no);
             if (job->sink.headers_sent) sse_error(&job->sink, 503, "server is shutting down");
             else send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic, "");
             rl_chat_request_free(&job->req);
@@ -2876,6 +2877,7 @@ static void *chat_worker(void *user) {
         } else if (!loaded) {
             /* not the reason: a loader's message can hold the path of the model */
             static const char msg[] = "the model could not be loaded (the reason is in the server's log)";
+            fprintf(stderr, "[redlite-server] request %lu: the model could not be loaded\n", job->request_no);
             if (job->sink.headers_sent) sse_error(&job->sink, 500, msg);
             else send_api_error(job->fd, 500, msg, job->req.anthropic, NO_RETRY);
             rl_chat_request_free(&job->req);
