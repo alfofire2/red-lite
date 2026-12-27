@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from pathlib import Path
+import re
+import shlex
 from typing import Any
 
 from .hardware import HardwareInfo, GIB
@@ -76,12 +78,35 @@ def _resident_status(headroom_gib: float) -> str:
     return "SAFE"
 
 
+def _model_parts(p: Path) -> list[Path]:
+    """dev89: every file of a split GGUF (NAME-00001-of-00003.gguf), from the name of any of them; else the file itself."""
+    m = re.fullmatch(r"(.*)-(\d{5})-of-(\d{5})\.gguf", p.name)
+    if not m or not 1 <= int(m[2]) <= int(m[3]):
+        return [p]
+    return [p.with_name(f"{m[1]}-{i:05d}-of-{m[3]}.gguf") for i in range(1, int(m[3]) + 1)]
+
+
+def refuse_qwen4(model: Path) -> None:
+    """dev89: ValueError for a file whose header says Qwen4, which the Qwen3 commands cannot run. A header that cannot be
+    read is not an answer; of a split build only the first part names the architecture."""
+    from .expert_map import read_architecture
+    first = _model_parts(model)[0]
+    if read_architecture(first) == "qwen4exp":
+        raise ValueError(f"this is a Qwen4 file: redlite serve --qwen4 {shlex.quote(str(first))} [--native]")
+
+
 def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = None, force_mode: str = "auto") -> Plan:
     p = Path(model_path).expanduser()
     if not p.exists():
         raise FileNotFoundError(f"Model not found: {p.absolute()}")
-    size = p.stat().st_size
-    model_gib = size / GIB
+    if p.is_dir():
+        raise ValueError(f"{p} is a folder, not a GGUF file")
+    refuse_qwen4(p)
+    parts = _model_parts(p)
+    missing = next((part for part in parts if not part.is_file()), None)
+    if missing:
+        raise ValueError(f"{p.name} is one part of a split model and {missing} is missing")
+    model_gib = sum(part.stat().st_size for part in parts) / GIB
     ram_gib = hw.ram_gib
     ctx = context or _default_context(ram_gib, model_gib, hw.chip)
     if ctx <= 0:

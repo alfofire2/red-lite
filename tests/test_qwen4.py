@@ -365,6 +365,7 @@ class Qwen4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
                 mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
                 mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                mock.patch.object(cli, "_check_catalog_size"), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             with self.assertRaises(SystemExit) as stop:
