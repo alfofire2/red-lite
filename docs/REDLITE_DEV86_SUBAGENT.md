@@ -136,8 +136,8 @@ call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
 - `## The local model's report`: the model's last text message, its own summary;
 - `## Files changed (N)`: the `git status --porcelain` lines that are new since the start, or, outside a git work
   tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed; after a stop
-  at the time limit, one more line (dev89): the file the worker's `write` or `edit` tool changed last and when, or that
-  those tools changed none (with `--review`, when the fix wrote nothing, the last write before that review);
+  at the time limit, one more line (dev89): the file the worker's `write` or `edit` tool changed last and when, or
+  that those tools changed none (with `--review`, when the fix wrote nothing, the last write before that review);
 - `## Review i` for each self-review;
 - `## Run`: wall time, turns, tool calls and how many failed, tokens written, characters of reasoning, tool calls
   killed by the timeout, retries and why, and the session name to continue.
