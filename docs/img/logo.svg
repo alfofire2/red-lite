@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img"
-     aria-label="DwarfStar Red Lite: a red dwarf star with 48 rays, one per model layer">
+     aria-label="Red Lite: a red dwarf star with 48 rays, one per model layer">
   <defs>
     <radialGradient id="limb" cx="0.46" cy="0.44" r="0.58">
       <stop offset="0" stop-color="#FFB070"/>

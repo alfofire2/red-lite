@@ -216,8 +216,9 @@ the skill quotes.
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context
 defaults to 262144, llama.cpp's, or to 32768 on a Mac under 40 GiB of RAM that also runs the server (a loopback
-`--host`, no `--base-url`); pass `--context 131072` for the native server
-(65536 under 40 GiB). Then
+`--host`, no `--base-url`). When that Mac has Red Lite's own server and no llama.cpp for Qwen4, it takes the native
+server's context, 131072 or 65536 under 40 GiB, and the start line it prints has `--native`; with both installed pass
+`--context 131072` for the native server (65536 under 40 GiB). Then
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
 template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
 top-p 0.8, presence penalty 1.5 with thinking off.

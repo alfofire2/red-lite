@@ -202,7 +202,7 @@ restart):
     launchctl bootout gui/\$(id -u)/com.redlite.server
     rm ~/Library/LaunchAgents/com.redlite.server.plist
 
-Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
+Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
 The formula has no bottle, so Homebrew wants Command Line Tools that support your macOS: if it says they are too old,
 update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF

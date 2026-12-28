@@ -736,7 +736,7 @@ id<MTLLibrary> rl_metal_prefill_library(id<MTLDevice> dev, NSError **err) {
     NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kPrefillSource];
     free(iq3);
     const double t0 = rl_engine_now_ms();
-    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:err];
+    id<MTLLibrary> lib = redmetal_memo_library(dev, src, err);
     redmetal_open_times_add(RL_OPEN_PREFILL, rl_engine_now_ms() - t0);
     return lib;
 }
@@ -754,7 +754,7 @@ static struct rl_metal_prefill *prefill_create(rl_engine *e, rl_metal_engine *m,
     if (!iq3) { set_error(error, ecap, "IQ3 Metal source allocation failed"); rl_metal_prefill_destroy(pf); return NULL; }
     NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kPrefillSource];
     free(iq3);
-    pf->lib = [m->dev newLibraryWithSource:src options:nil error:&le];
+    pf->lib = redmetal_memo_library(m->dev, src, &le);
     if (!pf->lib) {
         snprintf(error, ecap, "Metal prefill library compile failed: %s", le.localizedDescription.UTF8String ?: "unknown");
         rl_metal_prefill_destroy(pf); return NULL;
@@ -1532,7 +1532,7 @@ int rl_metal_prefill_attn_bench_standalone(uint32_t B, uint32_t position0, char 
         NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kPrefillSource];
         free(iq3);
         NSError *le = nil;
-        id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&le];
+        id<MTLLibrary> lib = redmetal_memo_library(dev, src, &le);
         id<MTLComputePipelineState> pipe = lib ? make_pipe(dev, lib, @"attn_fa_b2", error, cap) : nil;
         if (!pipe) { if (!lib) set_error(error, cap, "prefill library compile failed"); return 0; }
         const uint32_t head_dim = 256u, qheads = 16u, kvheads = 2u, kvlen = position0 + B + 64u;
@@ -1582,7 +1582,7 @@ int rl_metal_prefill_gemm_bench_standalone(uint32_t rows, uint32_t K, uint32_t B
         NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kPrefillSource];
         free(iq3);
         NSError *le = nil;
-        id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&le];
+        id<MTLLibrary> lib = redmetal_memo_library(dev, src, &le);
         id<MTLComputePipelineState> pipe = lib ? make_pipe(dev, lib, [NSString stringWithUTF8String:kernel], error, cap) : nil;
         if (!pipe) { if (!lib) set_error(error, cap, "prefill library compile failed"); return 0; }
         const int tg = strcmp(kernel, "rl_gemm_tg") == 0;
