@@ -372,6 +372,50 @@ class ContextAwareFitTests(unittest.TestCase):
         self.assertIn("MTP off", out.getvalue())
 
 
+class MtpUnderGpuLimitTests(unittest.TestCase):
+    """dev89 L4: under a raised GPU limit MTP is checked with a given --batch and when no plan fits"""
+
+    def _run(self, wired: int, command: str, *extra: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf"
+            model.write_bytes(b"GGUF")
+            (Path(tmp) / "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf").write_bytes(b"x")
+            out = io.StringIO()
+            with patch("redlite.cli.detect", return_value=_hw(24)), \
+                 patch("redlite.cli.gpu_wired_limit_mib", return_value=wired), \
+                 patch("redlite.planner.native_residency", return_value=NativeResidency(17316, 1083 * 1024 * 1024)), \
+                 patch("redlite.runner.native_generate", return_value=Path("/x/redlite-generate")), \
+                 patch("redlite.runner.native_server", return_value=Path("/x/redlite-server")), \
+                 patch.dict(os.environ, {"REDLITE_SKIP_SIZE_CHECK": "1"}), \
+                 contextlib.redirect_stdout(out):
+                os.environ.pop("RL_KV_F16", None)
+                self.assertEqual(main([command, str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+
+    def test_mtp_is_checked_with_a_given_batch(self):
+        for batch in ("512", "2048"):
+            with self.subTest(batch=batch):
+                text = self._run(21741, "chat", "-c", "32768", "--batch", batch)
+                self.assertIn("MTP off: it does not fit the GPU limit (21741 MiB) at context 32768", text)
+                self.assertNotIn(" --mtp ", text)
+                self.assertIn(f"--batch {batch}", text)
+                self.assertNotIn("prefill chunks of", text)
+        self.assertIn(" --mtp ", self._run(21741, "chat", "-c", "4096", "--batch", "512"))
+
+    def test_mtp_goes_when_nothing_fits(self):
+        text = self._run(21000, "chat", "-c", "65536", "--kv", "f32", "--cache-mib", "17316")
+        self.assertIn("MTP off", text)
+        self.assertNotIn(" --mtp ", text)
+        self.assertIn("--batch 512", text)
+
+    def test_the_mtp_check_counts_both_slots(self):
+        serve = ("serve", "--native", "--batch", "512", "-c", "16384")
+        self.assertIn(" --mtp ", self._run(21741, *serve))
+        text = self._run(21741, *serve, "--parallel", "2")
+        self.assertIn("MTP off", text)
+        self.assertNotIn(" --mtp ", text)
+
+
 class MtpMaxContextTests(unittest.TestCase):
     def test_limit_only_below_40gb(self):
         from redlite.planner import native_mtp_max_context

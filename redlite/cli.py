@@ -739,15 +739,14 @@ def _gpu_tuning(model, cache_mib, args, context: int):
     batch = args.batch
     parallel = getattr(args, "parallel", 1) or 1
     where = f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
-    if wired > 0 and full and batch is None:
-        plan = native_gpu_plan(res, wired, context, head is not None)
-        if plan is not None:
-            batch, use_mtp = plan
-            if head and not use_mtp:
-                print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
-                head = None
-            if batch != 2048:
-                print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
+    if wired > 0 and full:
+        # dev89: also with --batch, and when nothing fits (the need is an estimate: the run is not refused)
+        batch, use_mtp = native_gpu_plan(res, wired, context, head is not None, batch) or (batch or 512, False)
+        if head and not use_mtp:
+            print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
+            head = None
+        if args.batch is None and batch != 2048:
+            print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
     if wired == 0 and full and head:   # dev64: at the default limit, MTP must fit the RAM rule at this context too
         from .planner import native_full_residency_fits
         if not native_full_residency_fits(detect(Path(model).parent).ram_bytes, res, 0, context, mtp=True):

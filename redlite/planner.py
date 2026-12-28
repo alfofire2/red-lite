@@ -308,11 +308,13 @@ def native_plan_context(context: int, parallel: int = 1) -> int:
     return context * parallel + round(NATIVE_SLOT_STATE_MIB / native_kv_mib_per_pos()) * (parallel - 1)
 
 
-def native_gpu_plan(residency: NativeResidency, wired_mib: int, context: int, mtp_available: bool) -> tuple[int, bool] | None:
-    """dev55: under a raised GPU limit, the (prefill chunk, MTP) that fits, preferring MTP, then 2048-token chunks."""
-    for batch, mtp in ((2048, True), (512, True), (2048, False), (512, False)):
-        if (mtp_available or not mtp) and native_full_residency_mib(residency, context, batch, mtp) <= wired_mib:
-            return batch, mtp
+def native_gpu_plan(residency: NativeResidency, wired_mib: int, context: int, mtp_available: bool,
+                    batch: int | None = None) -> tuple[int, bool] | None:
+    """dev55: under a raised GPU limit, the (prefill chunk, MTP) that fits, preferring MTP, then 2048-token chunks.
+    dev89: with a `batch`, only that chunk is tried."""
+    for chunk, mtp in ((2048, True), (512, True), (2048, False), (512, False)) if batch is None else ((batch, True), (batch, False)):
+        if (mtp_available or not mtp) and native_full_residency_mib(residency, context, chunk, mtp) <= wired_mib:
+            return chunk, mtp
     return None
 
 
