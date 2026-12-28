@@ -425,7 +425,7 @@ You need the Command Line Tools (`xcode-select -p` prints a path), Python 3.10 o
 "Install"). Times are computed for 100 Mbit/s.
 
 ```bash
-git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
+git clone https://github.com/alfofire2/red-lite && cd red-lite
 git checkout COMMIT_WE_NAMED
 ./bin/redlite download bartowski-24gb --dir models     # 19.30 GB, 26 min
 ./bin/redlite download qwen4-ista-iq3s --dir models    # 16.61 GB, 22 min

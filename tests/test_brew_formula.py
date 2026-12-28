@@ -13,7 +13,7 @@ brew_formula = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(brew_formula)
 
 BLOCK = ('  bottle do\n'
-         '    root_url "https://github.com/alfofire2/dwarfstar-red-lite/releases/download/bottles-1.2.3"\n'
+         '    root_url "https://github.com/alfofire2/red-lite/releases/download/bottles-1.2.3"\n'
          '    sha256 cellar: :any_skip_relocation, arm64_sequoia: "' + "a" * 64 + '"\n'
          '  end\n')
 

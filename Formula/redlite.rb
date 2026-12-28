@@ -1,7 +1,7 @@
 class Redlite < Formula
   desc "Native Metal runtime for Qwen3-Next-80B-A3B and Qwen4-35B-A3B on Apple Silicon Macs"
-  homepage "https://github.com/alfofire2/dwarfstar-red-lite"
-  url "https://github.com/alfofire2/dwarfstar-red-lite/releases/download/v0.11.0/redlite-0.11.0-macos-arm64.tar.gz"
+  homepage "https://github.com/alfofire2/red-lite"
+  url "https://github.com/alfofire2/red-lite/releases/download/v0.11.0/redlite-0.11.0-macos-arm64.tar.gz"
   version "0.11.0"
   sha256 "95414bc7d11a575e9e93aad3d8598d061e0433648a4da824be589fbf75f7c696"
   license "MIT"

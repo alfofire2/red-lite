@@ -10,7 +10,7 @@ REPO="https://github.com/ggml-org/llama.cpp.git"
 PIN="3a4d30417d94d6856b60ea3fcf9d4817dd512c58"
 
 if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
-  echo "error: DwarfStar Red Lite supports Apple Silicon macOS only." >&2
+  echo "error: Red Lite supports Apple Silicon macOS only." >&2
   exit 2
 fi
 for tool in git cmake clang; do
