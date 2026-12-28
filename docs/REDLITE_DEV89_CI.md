@@ -81,6 +81,8 @@ by name.
   found`; a missing kernel is reported by the pipeline that wanted it.
 - **The gain on the hosted runner is not measured yet.** This Mac keeps what it has compiled, so its times cannot
   show it. The rule stands: a hosted suite less than 20 % shorter than the 296 to 367 s of 2026-12-27 reverts this.
+- Also run there on the same day: `scripts/dev/local_ci.sh` (PASS) and `scripts/regress_m4.sh --quick` on the
+  Qwen3-Next IQ2_XXS file (pass=57 fail=0 skip=1).
 
 ## Scope boundary
 
