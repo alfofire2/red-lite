@@ -1,6 +1,6 @@
 # dev89: the time the CI takes
 
-Track J of [REDLITE_DEV89_PLAN_J_CI.md](REDLITE_DEV89_PLAN_J_CI.md). J1 and J2 are implemented. The hosted
+Track J of [REDLITE_DEV89_PLAN_J_CI.md](REDLITE_DEV89_PLAN_J_CI.md). J1, J2 and J3 are implemented. The hosted
 figures below are of their first complete run, 52326569600 of 2026-12-28 on pull request 136 (`macos-latest`).
 
 ## J1: the hosted log says where the time goes
@@ -64,12 +64,47 @@ two reruns, so the run ended an hour after its first macOS job was offered. No r
 **Branch protection** (looked up on 2026-12-28): `main` has no protection and no ruleset, so GitHub requires no job
 by name.
 
+## J3: the Python test files side by side
+
+- `scripts/dev/run_tests.py [-j N] [--dir DIR] [PATTERN]` runs each test file in a process of its own, four at a
+  time by default, longest first. A file's output is printed whole when it ends, after `== FILE (S s)`. The last line
+  is `run_tests: F files, N tests, K skipped, OK` or `... FAILED: a.py b.py`; a file without a test counts as failed.
+  Exit 0, 1 or 2 (no file matches). On Ctrl-C, TERM or HUP it ends every child, prints what the running files had
+  written and exits 130, 143 or 129.
+- `make test` and the server tests of `make sanitize` use it. The CI step on silences prints the `== FILE` lines of
+  `sanitize` and `test`: with the output printed at once, the time stamps say nothing about a single test there.
+- Two files run alone, after the others: `test_gpu_job.py` (windows of milliseconds) and
+  `test_native_cli_options.py`. The second failed once in ten runs side by side
+  (`test_serve_native_looks_at_the_port_as_serve_qwen4_does`, `2 != 0`): the test takes a free port, closes it and
+  asks the launcher to use it. That another process took the port is the reading of exit 2; the message was not kept.
+- `test_native_server_clients.py` is two files; the second half is `test_native_server_clients2.py`.
+
+**Measured** on the Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-28, in the worktree without built tools, each
+`make test` through the GPU job lock. **The hosted time is not measured yet.**
+
+| `make test` | Wall clock | Tests, skipped |
+| --- | --- | --- |
+| before (one process), one run | 414 s | 708, 40 |
+| after the switch, before the split, one run | 168 s | 710, 40 (two tests of the CI step are new) |
+| after the split, ten runs in a row | 161 to 185 s | 710, 40 in each |
+| one more, against the sanitized server (`REDLITE_SERVER_FAKE_BIN`) | 159 s | 710, 40 |
+
+The longest files in one run of the split suite: `test_worker.py` 74 s, `test_gpu_job.py` 72 s (alone),
+`test_native_server_idle.py` 54 s, the two client files 51 s and 47 s.
+
+A first sequence of the same eleven runs had the one failure above (run 8). The sequence in the table is the one
+after `test_native_cli_options.py` was made to run alone. After it, `run_tests.py` got SIGINT and then SIGTERM 25 s
+into the suite: exit 130 and 143, and none of the 9 processes below it was still alive one second later.
+
+Not checked: Python 3.10 (not on this Mac; the script's tests ran on 3.12.3 and 3.14), and Linux.
+
 ## Scope boundary
 
-- Implemented: J1 and J2. J3 to J8 are not.
+- Implemented: J1, J2 and J3. J4 to J8 are not. J3 has not run on a hosted runner.
 - Tested without a model on the Apple M4 Max 48 GiB, macOS 27.3.1: `local_ci.sh` against fake `ruff`, `make` and
   `python3` (`tests/test_local_ci.py`), `release.sh` against a fake `gh` (`tests/test_release_script.py`), the text
-  of `ci.yml` (`tests/test_workflows.py`), the open times with the synthetic model.
+  of `ci.yml` (`tests/test_workflows.py`), the open times with the synthetic model,
+  `run_tests.py` on small test files of its own (`tests/test_run_tests.py`).
 - Hosted: one run on a pull request, all four jobs green. Not run there yet: the packaging step, which only `main` and
   a manual run have. `scripts/package_release.sh` with the changed line was run on the M4 Max (2026-12-28).
 - Measured: the times above, each in one run on shared machines. The local open times are a field observation.
