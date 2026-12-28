@@ -107,7 +107,8 @@ class ToolCallTests(unittest.TestCase):
     def rendered(self, srv, messages, tools):
         status, out = self.chat(srv, messages + [{"role": "user", "content": "__prompt__"}], tools, max_tokens=100000)
         self.assertEqual(status, 200, out)
-        return bytes.fromhex(out["choices"][0]["message"]["content"]).decode("utf-8")
+        msg = out["choices"][0]["message"]   # Qwen4 with thinking on returns it all as reasoning_content
+        return bytes.fromhex(msg["content"] or msg.get("reasoning_content", "")).decode("utf-8")
 
     @unittest.skipUnless(jinja2, "jinja2 not installed")
     def test_prompt_matches_the_jinja_templates(self):
@@ -443,12 +444,30 @@ class ToolCallTests(unittest.TestCase):
             for history in histories:
                 with self.subTest(last=history[-1]):
                     empty = history[:-1] + [{**history[-1], "content": ""}]
-                    self.assertEqual(self.rendered(srv, history, [SEARCH]), self.rendered(srv, empty, [SEARCH]))
+                    prompt = self.rendered(srv, history, [SEARCH])
+                    self.assertIn("__prompt__", prompt)
+                    self.assertEqual(prompt, self.rendered(srv, empty, [SEARCH]))
         # /v1/messages took a tool result without content already
         resp, data = self.json_srv.request("POST", "/v1/messages", {"model": "redlite", "max_tokens": 4, "messages": [
             go, {"role": "assistant", "content": [{"type": "tool_use", "id": "c", "name": "search", "input": {}}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c"}]}]})
         self.assertEqual(resp.status, 200, data)
+
+    def test_the_other_roles_need_content_and_a_repeated_key_counts_last(self):
+        """dev89"""
+        refusal = 'every message needs "content" (only an assistant or tool message may leave it out)'
+        for role in ("user", "system", "developer"):
+            for message in ({"role": role}, {"role": role, "content": None}):
+                with self.subTest(message=message):
+                    status, out = self.chat(self.json_srv, [message])
+                    self.assertEqual((status, out["error"]["message"]), (400, refusal))
+        resp, data = self.json_srv.request("POST", "/v1/chat/completions", raw=(
+            b'{"max_tokens":100000,"messages":[{"role":"assistant","content":"abc","content":null},'
+            b'{"role":"user","content":null,"content":"__prompt__"}]}'))
+        self.assertEqual(resp.status, 200, data)
+        prompt = bytes.fromhex(json.loads(data)["choices"][0]["message"]["content"]).decode()
+        self.assertIn("__prompt__", prompt)
+        self.assertNotIn("abc", prompt)
 
     def test_long_agent_sessions_are_accepted(self):
         """dev62: an agent session past 256 messages (two per tool call) was rejected with "too many messages"."""
