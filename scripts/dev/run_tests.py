@@ -22,7 +22,9 @@ LONGEST = ("test_gpu_job.py", "test_native_server_idle.py", "test_native_server_
            "test_release_script.py", "test_service.py", "test_agent_eval.py")
 # these run alone, after the others have ended. A file that turns out unstable side by side goes here, with the
 # reason; its deadlines are not made longer
-SERIAL = ("test_gpu_job.py",)   # it times windows of milliseconds
+SERIAL = ("test_gpu_job.py",        # it times windows of milliseconds
+          # it takes a free port, closes it and asks the launcher for it: another process took it once in ten runs
+          "test_native_cli_options.py")
 GRACE = 5.0   # seconds from a signal to SIGKILL
 
 
