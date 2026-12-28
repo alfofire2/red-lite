@@ -118,6 +118,8 @@ python3 scripts/dev/agent_eval.py --qwen4 --driver claude --supervisor-model ID 
 python3 scripts/dev/agent_eval.py --driver alone --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR --server-log /dev/null ...   # dev88: the planner without the worker
 scripts/release.sh check|build|publish X.Y.Z   # dev88: a release, checked first; build runs a Metal self-test (GPU job lock); publish only prints without --yes (--notes FILE)
 gh workflow run bottle.yml -f version=X.Y.Z   # dev88: Homebrew bottle, a dry run; -f dry_run=false publishes (owner, every release)
+scripts/dev/local_ci.sh [ruff|compileall|native|sanitize|test ...]   # dev89: the named steps only; without arguments all, as before
+RL_METAL_OPEN_TIMES=1 ...   # dev89: one line "[redlite open]" on stderr per open of the Qwen4 Metal backend and per expert pool of the kernel self-test: milliseconds by library, pipeline set and the rest (docs/REDLITE_DEV89_CI.md)
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 
@@ -171,13 +173,13 @@ bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py 
 Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when the repository went public): a Linux
 job (portable native subset, sanitizers, tests, ruff, and since 2026-12-28 the SDK suite in the environment of
 `scripts/dev/sdk_venv.sh`: `make test` and `make sanitize` skip that suite when their Python has no SDKs, as on
-the hosted runners) and a macOS job
-that runs `scripts/dev/local_ci.sh`. Before every merge run `scripts/dev/local_ci.sh` (ruff, compileall,
+the hosted runners) and three macOS jobs, `macOS / native`, `macOS / sanitize` and `macOS / test`, that each run one
+long step of `scripts/dev/local_ci.sh`. Before every merge run `scripts/dev/local_ci.sh` (ruff, compileall,
 `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes. The hosted CI runs pushes only
-on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed. The macOS job takes 41 to 47
-minutes on a pull request and 58 to 67 on a push to `main`, of its 90 (eight runs of 2026-12-27 and 2026-12-28):
-one that GitHub shows as cancelled inside a step ran out of time, a rerun does not help. On a pull request it
+on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed. Each macOS job has a limit of 90
+minutes: one that GitHub shows as cancelled inside a step ran out of time, a rerun does not help. A release wants a
+success of all three (`MACOS_JOBS` in `scripts/release.sh`). On a pull request it
 runs the Qwen4 Metal test once, not three times (`REDLITE_QWEN4_METAL_RUNS=default`, read
 by `scripts/build_qwen4_metal.sh`); a push to `main` and a local build run all three.
 `scripts/package_release.sh` builds the arm64 release tarball (Qwen3 and Qwen4 binaries, the launcher, the

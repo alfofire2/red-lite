@@ -444,6 +444,11 @@ makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic`
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
 
+**CI (dev89).** The hosted macOS job is three jobs, `macOS / native`, `macOS / sanitize` and `macOS / test`, and
+`scripts/release.sh` wants all three. `scripts/dev/local_ci.sh [STEP...]` runs the steps it is asked for.
+`RL_METAL_OPEN_TIMES=1` says what each open of the Qwen4 Metal backend costs; the hosted log sets it, and names
+Python tests that take 2 s or more (`docs/REDLITE_DEV89_CI.md`).
+
 **Agent clients (dev89).** What an agent gets from `redlite-server` and `redlite-qwen4-server`
 (`docs/REDLITE_DEV89_CLIENTS.md`), from the same study. Release 0.11.0 behaves as each entry says it was before.
 

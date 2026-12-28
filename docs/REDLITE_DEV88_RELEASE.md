@@ -81,7 +81,8 @@ What changed in `.github/workflows/ci.yml`, checked by reading and a YAML load o
 - A manual run takes the macOS runner label (`macos_runner`, default `macos-latest`).
 - On `main` and on a manual run the macOS job also runs `scripts/package_release.sh`; its limit is 90 minutes (45
   before the track, 60 until 2026-12-26, when a run was cancelled at 60). The time packaging adds on a hosted runner
-  has not been measured.
+  has not been measured. Since dev89 there are three macOS jobs; the test job packages, and `release.sh` wants all
+  three ([REDLITE_DEV89_CI.md](REDLITE_DEV89_CI.md)).
 - A macOS job cancelled with "The job was not acquired by Runner" never ran: rerun it, change nothing.
 
 Trap: `tests/test_site.py` renders every `docs/*.md`, so a broken link in a plan or result page turns the run red.
