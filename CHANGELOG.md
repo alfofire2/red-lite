@@ -12,6 +12,8 @@
   and 53.9 minutes).
 - **Phones:** no page of the site or the documentation scrolls sideways at 375 px in Chrome (59 of 137 did); Docs is
   reachable from the top bar; the benchmark table shows the generation speed first.
+- **Order:** installation and the fit check come right after the first screen; the scrolling strip and the numbers on
+  the design cards are gone.
 - **Icon:** a simpler drawing for small sizes (`docs/img/icon.svg`, from `scripts/dev/make_logo.py`), a `favicon.ico`
   and a home-screen icon. The logo has not changed.
 - **Also:** a page for wrong addresses, a readable page without JavaScript, more contrast for small text, and a search
