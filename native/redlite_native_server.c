@@ -2289,8 +2289,9 @@ static int starts(const char *p, const char *end, const char *with) {
 
 /* dev89: where a value ends: the first </parameter> that another parameter or </function> follows, so that a value can
  * hold the tag. <KEY> counts only when the tool declares KEY: a value can hold HTML. <tool_call> counts too: this call lost
- * its closing tags, and parse_xml_call refuses it there instead of taking the next call into the value. When none is
- * followed so, or looks (what is left of VALUE_MAX_LOOKS) runs out, the first: degenerate output costs one scan to it. */
+ * its closing tags, and parse_xml_call refuses it there instead of taking the next call into the value. The first too when
+ * <function= stands between it and that one: a value that ran on would hold the next call. When none is followed so, or
+ * looks (what is left of VALUE_MAX_LOOKS) runs out, the first: degenerate output costs one scan to it. */
 static const char *value_end(const char *v, const char *end, const struct rl_json *props, uint32_t *looks) {
     static const char tag[] = "</parameter>";
     const char *first = find(v, end, tag), *seen = v, *at = first;
@@ -2298,12 +2299,13 @@ static const char *value_end(const char *v, const char *end, const struct rl_jso
     while (spend(looks, (size_t)((at ? at : end) - seen) + 1u) && at) {
         const char *q = at + sizeof(tag) - 1u;
         while (q < end && is_space(*q)) q++;
-        if (starts(q, end, "<parameter=") || starts(q, end, "</function>") || starts(q, end, RL_TOOL_OPEN)) return at;
+        if (starts(q, end, "<parameter=") || starts(q, end, "</function>") || starts(q, end, RL_TOOL_OPEN))
+            return find(first, at, "<function=") ? first : at;
         for (uint32_t i = 0; props && props->type == 'o' && i < props->count && starts(q, end, "<"); ++i) {
             const char *k = props->keys[i], *t = q + 1;   /* no strlen: a long name costs what matches of it */
             while (t < end && *k && *t == *k) t++, k++;
             if (!spend(looks, (size_t)(t - q))) return first;
-            if (!*k && t < end && *t == '>') return at;
+            if (!*k && t < end && *t == '>') return find(first, at, "<function=") ? first : at;
         }
         seen = at;
         at = find(at + 1, end, tag);

@@ -1347,6 +1347,7 @@ static const fz_output fz_outputs[] = {
     /* dev89: no call of these is sent: a value cut at an example call, both closing tags lost, a marker after 17 calls */
     {W("<tool_call>\n<function=get_weather>\n<parameter=city>\nExample:\n" CALL_XML "\nThe end.\n</parameter>\n</function>\n</tool_call>"), 0},
     {W(CALL_XML "\n<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo\n</parameter>\n" CALL_XML), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo\n</parameter>\nNow the next one.\n" CALL_XML), 0},
     {W(FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) CALL_JSON "\nsee </parameter>"), 0},
     {W("The tag\n<tool_call> opens a call. It is only named here, so this is prose."), 0},   /* dev89: the marker is text */
 };

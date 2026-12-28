@@ -321,7 +321,12 @@ class ToolCallTests(unittest.TestCase):
         argument of its own."""
         good, lost = self.search_call("xml", "y"), "<tool_call>\n<function=search>\n<parameter=query>\nx\n</parameter>\n"
         for text in (lost + good, good + "\n" + lost + good, lost.rstrip() + good, lost + "\n \n" + good,
-                     "<tool_call>\n<function=search>\n" + good):   # the last one lost its parameter too
+                     "<tool_call>\n<function=search>\n" + good,   # this one lost its parameter too
+                     lost + "Now the next one.\n" + good, good + "\n" + lost + "Now the next one.\n" + good,
+                     lost + good.removeprefix("<tool_call>\n"),   # the next one lost its <tool_call>
+                     lost + good + "\n" + good, lost + "Next.\n" + lost + good,
+                     # a declared <KEY> after the next call's first </parameter> does not end the value either
+                     lost + "Next.\n" + good.replace("<parameter=query>", "<parameter=zz>\n1\n</parameter>\n<query>")):
             self.no_answer_has_a_call({"xml": text, "qwen4": text})
 
     def test_a_quoted_whole_call_at_top_level_is_a_call(self):
@@ -419,6 +424,11 @@ class ToolCallTests(unittest.TestCase):
                     with self.subTest(fmt=fmt, anthropic=anthropic, stream=stream):
                         self.assertEqual(self.answer(fmt, anthropic, stream, two, max_tokens=n),
                                          ("max_tokens" if anthropic else "length", two[:3 * n], []))
+                    with self.subTest(fmt=fmt, anthropic=anthropic, stream=stream, cut_in="prose"):
+                        # no marker after the call: only the cut says that the turn is not whole
+                        prose = first + "\nDone, and more prose than the limit lets through."
+                        self.assertEqual(self.answer(fmt, anthropic, stream, prose, max_tokens=n),
+                                         ("max_tokens" if anthropic else "length", prose[:3 * n], []))
                     with self.subTest(fmt=fmt, anthropic=anthropic, stream=stream, cut_in="white space"):
                         # whole calls only, at the limit
                         self.assertEqual(self.answer(fmt, anthropic, stream, first + "\n" * 12, max_tokens=len(first) // 3 + 2),
