@@ -175,9 +175,10 @@ the hosted runners) and a macOS job
 that runs `scripts/dev/local_ci.sh`. Before every merge run `scripts/dev/local_ci.sh` (ruff, compileall,
 `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes. The hosted CI runs pushes only
-on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed. The macOS job takes 50 to 58
-minutes of its 90 (2026-12-26): one that GitHub shows as cancelled inside a step ran out of time, a rerun does not
-help. On a pull request it runs the Qwen4 Metal test once, not three times (`REDLITE_QWEN4_METAL_RUNS=default`, read
+on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed. The macOS job takes 41 to 47
+minutes on a pull request and 58 to 67 on a push to `main`, of its 90 (eight runs of 2026-12-27 and 2026-12-28):
+one that GitHub shows as cancelled inside a step ran out of time, a rerun does not help. On a pull request it
+runs the Qwen4 Metal test once, not three times (`REDLITE_QWEN4_METAL_RUNS=default`, read
 by `scripts/build_qwen4_metal.sh`); a push to `main` and a local build run all three.
 `scripts/package_release.sh` builds the arm64 release tarball (Qwen3 and Qwen4 binaries, the launcher, the
 `redlite-worker` skill under `python/integrations`; `-mcpu=apple-m1`,

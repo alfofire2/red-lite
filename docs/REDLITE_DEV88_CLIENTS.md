@@ -271,13 +271,13 @@ sequences, request fields, errors (overflow, wrong key) and the model list. `scr
 environment they need in `.deps/venv-sdk` (outside git) and downloads the two packages with their dependencies from
 PyPI. On 2026-12-25, on the Apple M4 Max, it printed `python 3.12.3, openai 3.76.1, anthropic 2.25.0` and the suite
 ran 15 tests, `OK`, none skipped. It passed as written in the plan: no test and no server code was changed for it.
-Without the SDKs (`make test`, `make sanitize`, hosted CI) it is skipped.
+Without the SDKs (`make test`, `make sanitize`, and until 2026-12-28 all of the hosted CI) it is skipped.
 
 Since 2026-12-28 the hosted Linux job has a step of its own that makes that environment and runs the suite, and the
 step fails when a test is skipped or none runs (`make test` on the same runner still skips it). On its first run
-the step printed `python 3.12.16, openai 3.76.1, anthropic 2.25.0` and ran 15 tests, `OK`. Until then the suite had
-run nowhere since the two runs of 2026-12-25 on this page, while at least five later pull requests changed the
-server core (117, 124, 125, 127, 129).
+the step printed `python 3.12.16, openai 3.76.1, anthropic 2.25.0` and ran 15 tests, `OK`. No run of the suite is on
+record between 2026-12-25 (the last one at `8dcb959`, below) and then, while six later pull requests changed the
+server core (115, 117, 124, 125, 127, 129).
 
 ```bash
 bash scripts/dev/sdk_venv.sh
