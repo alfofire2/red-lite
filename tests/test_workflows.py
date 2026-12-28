@@ -32,6 +32,12 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'", self.text)
         self.assertIn("scripts/package_release.sh", self.text)
 
+    def test_the_silences_step_reads_every_long_log(self):
+        script = (ROOT / "scripts" / "dev" / "local_ci.sh").read_text()
+        steps = [line.split()[1] for line in script.splitlines() if line.startswith("step ")]
+        words = self.text.split("for step in ")[1].split(";")[0].split()
+        self.assertEqual(words, [s for s in steps if s not in ("ruff", "compileall")])
+
 
 class BottleWorkflowTests(unittest.TestCase):
     def test_only_a_dispatch_starts_it_and_the_default_is_a_dry_run(self):
