@@ -127,6 +127,27 @@ def _api_key_file(args) -> str | None:
     return _check_key_file(Path(value).expanduser())
 
 
+def _worker_tools(args) -> dict:
+    """delegate --skill and --mcp-config: checked before anything starts; pi resolves paths from the task's directory."""
+    skills = [Path(p).expanduser().absolute() for p in args.skill]
+    for p in skills:
+        if not (p.is_file() or (p / "SKILL.md").is_file()):
+            _die(f"--skill {p}: no SKILL.md there")
+    if args.mcp_config is None:
+        return {"skills": [str(p) for p in skills], "mcp_config": None}
+    path = Path(args.mcp_config).expanduser().absolute()
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        _die(f"--mcp-config: cannot read {path}: {e.strerror}")
+    except ValueError:   # not the parser's message: it can quote the file
+        _die(f"--mcp-config {path}: not JSON")
+    servers = config.get("mcpServers") if isinstance(config, dict) else None
+    if not isinstance(servers, dict) or not servers:
+        _die(f'--mcp-config {path}: no servers in it; it needs {{"mcpServers": {{"NAME": {{"command": ...}}}}}}')
+    return {"skills": [str(p) for p in skills], "mcp_config": str(path)}
+
+
 def _require_apple(hw) -> None:
     if not hw.is_apple_silicon:
         _die(f"Apple Silicon required (detected {hw.system}/{hw.machine}).")
@@ -1170,7 +1191,7 @@ def cmd_delegate(args) -> int:
         ram = detect(ROOT).ram_bytes
         kw["context"] = (qwen4_native_context(ram) if args.native
                          else 131072 if ram / GIB >= 40 else QWEN4_SMALL_CONTEXT)
-    kw.update(native=args.native, api_key_file=_api_key_file(args))
+    kw.update(native=args.native, api_key_file=_api_key_file(args), **_worker_tools(args))
     if served:
         given = [flag for flag, value in (("--build", args.build), ("--context", args.context), ("--native", args.native),
                                           ("--state-dir", args.state_dir), ("--idle-unload", args.idle_unload)) if value]
@@ -1589,6 +1610,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
     s.add_argument("--no-loop-guard", action="store_true", help="do not stop a run whose reasoning repeats itself")
     s.add_argument("--no-context-files", action="store_true", help="do not load AGENTS.md / CLAUDE.md of the directory")
+    s.add_argument("--skill", action="append", default=[], metavar="DIR",
+                   help="a skill folder (with its SKILL.md) the model may use; can be given more than once (default: none)")
+    s.add_argument("--mcp-config", metavar="FILE",
+                   help="the MCP servers whose tools the model may use: a JSON file with \"mcpServers\", as Claude Code's "
+                        "--mcp-config takes it (default: none). The model calls them without asking: list only servers "
+                        "the task needs. The --review conversation does not get them")
     s.add_argument("--json", action="store_true", help="print the report as JSON")
     s.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     s.set_defaults(func=cmd_delegate)
