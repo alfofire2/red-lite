@@ -352,6 +352,15 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("time limit", worker.format_report({**base, "ok": False, "exit": 124, "stopped": "timeout"}))
         self.assertIn("--session s1", worker.format_report({**base, "session": "s1"}))
         self.assertTrue(worker.format_report({"ok": False, "error": "no server"}).startswith("DELEGATE FAILED: no server"))
+        stopped = {**base, "ok": False, "exit": 124, "stopped": "timeout"}
+        self.assertIn(" M a.py\nThe worker's write and edit tools changed no file (changes made by shell commands are "
+                      "not seen).\n", worker.format_report({**stopped, "last_write": None}))
+        wrote = {"path": "port.c", "at_s": 181.2, "run_s": 1200.3}
+        self.assertIn(" M a.py\nThe last write or edit was port.c, 181 s into a run of 1200 s: none in the last 1019 s "
+                      "(changes made by shell commands are not seen).\n",
+                      worker.format_report({**stopped, "last_write": wrote}))
+        for other in (stopped, {**base, "last_write": wrote}, {**stopped, "stopped": "loop", "last_write": wrote}):
+            self.assertNotIn("write", worker.format_report(other))
 
     def test_the_help_lists_the_exit_codes_of_an_interruption(self):
         from redlite.cli import DELEGATE_EPILOG
@@ -372,7 +381,7 @@ class WorkerTests(unittest.TestCase):
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
         self.assertEqual((args.task, args.thinking, args.port, args.session), (["fix", "the", "bug"], "high", 8080, "s"))
-        self.assertEqual(args.tool_timeout, 600)
+        self.assertIsNone(args.tool_timeout)   # no option: delegate takes it from the time left
         self.assertEqual(build_parser().parse_args(["delegate", "--tool-timeout", "0", "x"]).tool_timeout, 0)
 
     def run_fake_pi(self, ends_after_kill: bool):
@@ -1167,12 +1176,204 @@ while True:
         self.assertEqual([c[3:] for c in r["changed"]], ["made.py"])
         self.assertEqual(self.left, [])
 
+    def test_a_run_stopped_by_the_limit_names_the_last_write(self):
+        r = self.run_fake("""
+say(type="tool_execution_start", toolCallId="1", toolName="write", args={"path": "port.c", "content": "x"})
+say(type="tool_execution_end", toolCallId="1", toolName="write", isError=False)
+say(type="tool_execution_start", toolCallId="2", toolName="edit", args={"path": "b.c"})
+say(type="tool_execution_end", toolCallId="2", toolName="edit", isError=True)
+say(type="tool_execution_start", toolCallId="3", toolName="edit", args={"path": "last.c"})
+say(type="tool_execution_end", toolCallId="3", toolName="edit", isError=False)
+say(type="tool_execution_start", toolCallId="4", toolName="read", args={"path": "read.c"})
+say(type="tool_execution_end", toolCallId="4", toolName="read", isError=False)
+time.sleep(60)""", timeout=3)
+        self.assertEqual((r["exit"], r["stopped"]), (124, "timeout"))
+        self.assertEqual(r["last_write"]["path"], "last.c")   # the last, an edit counts, a read does not
+        self.assertLess(r["last_write"]["at_s"], 2)
+        self.assertGreaterEqual(r["last_write"]["run_s"], 3)
+        self.assertIn("The last write or edit was last.c, ", worker.format_report(r))
+
+    # the task writes a file, the review finds a defect, and FIX is what the fix does before it is done or stopped
+    REVIEWED = """
+def wrote(path):
+    say(type="tool_execution_start", toolCallId=path, toolName="write", args={"path": path})
+    say(type="tool_execution_end", toolCallId=path, toolName="write", isError=False)
+if sys.argv[-1].startswith("You are reviewing"):
+    answer("1. task.py: wrong")
+elif sys.argv[-1].startswith("A reviewer"):
+    FIX
+else:
+    wrote("task.py"), answer("did it")
+"""
+
+    def test_a_fix_that_wrote_nothing_keeps_the_write_from_before_the_review(self):
+        r = self.run_fake(self.REVIEWED.replace("FIX", "time.sleep(60)"), call=worker.delegate_reviewed, timeout=3)
+        self.assertEqual((r["exit"], r["stopped"]), (124, "timeout"))
+        self.assertEqual((r["last_write"]["path"], r["last_write"]["before_review"]), ("task.py", True))
+        text = worker.format_report(r)
+        self.assertRegex(text, r"\nThe last write or edit before the last review was task\.py, \d+ s into a run of "
+                               r"\d+ s; the fix after that review made none \(changes made by shell")
+        self.assertNotIn("changed no file", text)
+
+    def test_the_last_write_of_a_fix_replaces_the_tasks(self):
+        r = self.run_fake(self.REVIEWED.replace("FIX", "wrote('fix.py'), time.sleep(60)"),
+                          call=worker.delegate_reviewed, timeout=3)
+        self.assertEqual((r["last_write"]["path"], "before_review" in r["last_write"]), ("fix.py", False))
+        self.assertIn("The last write or edit was fix.py, ", worker.format_report(r))
+
     def test_a_pi_that_ignores_sigterm_is_killed_after_a_hung_tool_call(self):
         with mock.patch.object(worker, "TOOL_GRACE", 1.0):
             r = self.run_fake("say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'x'})"
                               + self.STUBBORN, tool_timeout=0.5)
         self.assertEqual((r["exit"], r["stopped"], r["tool_timeouts"]), (126, "tool call hung", 1))
         self.assertEqual(self.left, [])
+
+    def test_the_tool_limit_follows_the_time_left(self):
+        r = self.run_fake("""say(type="tool_execution_start", toolCallId="1", toolName="bash", args={"command": "sleep 1000"})
+child = subprocess.Popen(["sleep", "1000"], start_new_session=True)
+note(child.pid)
+child.wait()
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)
+answer("it hung, moved on")""", timeout=8)
+        self.assertEqual(r["exit"], 0)
+        self.assertEqual((r["tool_timeouts"], r["final"]), (1, "it hung, moved on"))
+
+    def test_a_call_with_its_own_timeout_gets_more(self):
+        # `true` is no number: the limit of 0.5 s prints as 0, a `true` counted as 1 s would print as 1
+        def timeout(value):
+            return '{"command": "x", "timeout": %s}' % value
+
+        for base, args, printed, least in ((1, timeout("60"), "3", 2.5), (0.5, timeout("true"), "0", 0.0),
+                                           (1, timeout("2"), "2", 1.5),      # between the two: as asked
+                                           (1, timeout("0.1"), "1", 0.5),    # never less than the base
+                                           (1, timeout('"60"'), "1", 0.5),   # no number
+                                           (1, "[1]", "1", 0.5)):            # no object
+            with self.subTest(args=args):
+                body = f"""
+say(type="tool_execution_start", toolCallId="1", toolName="bash", args=json.loads({args!r}))
+child = subprocess.Popen(["sleep", "703"], start_new_session=True)
+note(child.pid)
+child.wait()
+say(type="tool_execution_end", toolCallId="1", toolName="bash", isError=True)"""
+                fake = self.bin / "pi.py"
+                fake.write_text(self.HEAD + body)
+                lines = []
+                self.addCleanup(self.kill_all)
+                t0 = time.monotonic()
+                _, rc, _, killed = worker.run_pi([sys.executable, str(fake)], self.work, str(self.work), timeout=60,
+                                                 progress=lines.append, tool_timeout=base, own_limit=3)
+                elapsed = time.monotonic() - t0
+                self.assertEqual((rc, killed), (0, 1))
+                self.assertIn(f"still running after {printed} s:", "\n".join(lines))
+                self.assertGreater(elapsed, least)
+                self.assertLess(elapsed, 30)
+
+    def test_an_explicit_tool_limit_is_used_as_given(self):
+        got = []
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
+            got.append((tool_timeout, own_limit))
+            return "", 0, "", 0
+
+        with mock.patch.object(worker, "run_pi", run_pi):
+            for given in (700, 0, None):
+                self.run_fake("", tool_timeout=given, timeout=1200)
+            self.run_fake("", tool_timeout=None, timeout=3600)
+        for value, expected in zip(got[3], (600, 1800)):   # the ceiling of the limit
+            self.assertAlmostEqual(value, expected, delta=1)
+        self.assertEqual(got[:2], [(700, 0), (0, 0)])
+        for value, expected in zip(got[2], (300, 600)):   # a quarter and a half of the time left
+            self.assertAlmostEqual(value, expected, delta=1)
+
+    def test_the_worker_is_told_the_tool_limit(self):
+        got = []
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
+            got.append(cmd[-1])
+            return "", 0, "", 0
+
+        def told(n, own=""):
+            return (f"task\n\nA command that runs longer than {n} s{own} is killed and shows exit code 137: that is the "
+                    "time limit, not memory.")
+
+        with mock.patch.object(worker, "run_pi", run_pi):
+            for given in (None, 700, 0, float("inf"), 2.9):   # 0 and inf never kill
+                self.run_fake("", tool_timeout=given, timeout=1200)
+        own = " without a timeout of its own"
+        self.assertIn(got[0], (told(299, own), told(300, own)))
+        self.assertEqual(got[1:], [told(700), "task", "task", told(2)])   # rounded down
+
+    def stopped_and_retried(self, timeout, first_takes, writes_at=((), ()), **kw):
+        """`delegate` with a patched run_pi and clock: the first attempt takes `first_takes` seconds and is stopped as a
+        loop, the second reaches the time limit at once; each makes the writes `writes_at` gives it, as (seconds into
+        it, path). Returns the report and per attempt (prompt, tool limit, limit of a call that asks for more)."""
+        calls, clock, real = [], [0.0], time.monotonic
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
+            calls.append((cmd[-1], tool_timeout, own_limit))
+            writes.extend(writes_at[len(calls) - 1])
+            if len(calls) == 1:
+                clock[0] += first_takes
+                return "", 125, "loop", 0
+            return "", 124, "timeout", 0
+
+        with mock.patch.object(worker, "run_pi", run_pi), \
+                mock.patch.object(time, "monotonic", lambda: real() + clock[0]):
+            report = self.run_fake("", timeout=timeout, retries=1, **kw)
+        return report, calls
+
+    def test_a_retry_takes_its_numbers_from_the_time_left(self):
+        _, calls = self.stopped_and_retried(1230, 610, note="{minutes}")
+        for (prompt, limit, own), left, minutes in zip(calls, (1230, 620), (20, 10)):
+            self.assertAlmostEqual(limit, left / 4, delta=1)
+            self.assertAlmostEqual(own, left / 2, delta=1)
+            self.assertIn(f"longer than {int(limit)} s ", prompt)
+            self.assertTrue(prompt.endswith(f"\n\n{minutes}"), prompt)
+        self.assertEqual(len(calls), 2)
+
+    def test_the_minutes_of_a_note_are_rounded_down_and_at_least_one(self):
+        for timeout in (59, 119):
+            with self.subTest(timeout=timeout):
+                _, calls = self.stopped_and_retried(timeout, 0, note="{minutes}")
+                self.assertTrue(calls[0][0].endswith("\n\n1"), calls[0][0])
+
+    def test_the_last_write_counts_over_all_attempts(self):
+        for writes_at, path, at in ((([(1.0, "first")], []), "first", 1),
+                                    (([(1.0, "first")], [(2.0, "second")]), "second", 102)):
+            with self.subTest(path=path):
+                report, _ = self.stopped_and_retried(1200, 100, writes_at)
+                self.assertEqual(report["last_write"]["path"], path)
+                self.assertAlmostEqual(report["last_write"]["at_s"], at, delta=1)
+
+    def test_a_note_ends_the_prompt_of_every_attempt_and_the_review_gets_no_text(self):
+        cmds = []
+
+        def run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout, own_limit=0, writes=None):
+            cmds.append(cmd)
+            if len(cmds) == 1 and looped:
+                return "", 125, "loop", 0
+            text = "1. a.py: wrong" if cmd[-1].startswith("You are reviewing") else "did it"
+            return json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                                                                  "content": [{"type": "text", "text": text}]}}), 0, "", 0
+
+        with mock.patch.object(worker, "run_pi", run_pi):
+            looped = True
+            self.run_fake("", note="N {minutes} {x}", timeout=125, retries=1)
+            for c in cmds:   # the task, the tool limit, the note
+                self.assertIn("task\n\nA command that runs longer than ", c[-1])
+                self.assertTrue(c[-1].endswith("that is the time limit, not memory.\n\nN 2 {x}"), c[-1])
+            self.assertEqual(len(cmds), 2)
+            looped, cmds[:] = False, []
+            self.run_fake("", call=worker.delegate_reviewed, note="NOTE", append_system="SYSTEM")
+        first, review, fix = cmds
+        self.assertTrue(review[-1].startswith("You are reviewing"))
+        self.assertFalse([a for a in review if "NOTE" in a or "SYSTEM" in a])
+        self.assertNotIn("--append-system-prompt", review)
+        for cmd in cmds:   # the review and the fix are told the tool limit too
+            self.assertIn("exit code 137", cmd[-1])
+        for cmd in (first, fix):
+            self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "SYSTEM")
+            self.assertTrue(cmd[-1].endswith("\n\nNOTE"), cmd[-1])
 
     def test_a_pi_that_ignores_sigterm_is_killed_after_a_loop(self):
         r = self.run_fake("""signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1250,7 +1451,8 @@ else:
                 self.assertEqual(r["reviews"][0]["changed"], [" M keep.py"])
                 self.assertIn(f"{verdict}\n(the reviewer changed 1 file(s) itself)\n M keep.py\n", worker.format_report(r))
                 logs = [Path(p).read_text() for p in r["logs"]]
-                self.assertEqual(sorted(json.loads(t.split("\n")[0])["text"][:8].strip() for t in logs), sorted(prompts))
+                heads = [json.loads(t.split("\n")[0])["text"].split("\n")[0][:8].strip() for t in logs]   # first line
+                self.assertEqual(sorted(heads), sorted(prompts))
                 self.assertIn(f'"text": "{final}"', logs[-1])   # the file a capped report names
 
     def test_the_reviewers_files_are_capped_as_the_main_list_is(self):

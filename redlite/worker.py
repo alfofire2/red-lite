@@ -34,6 +34,7 @@ LOOP_CHARS = 2000
 # Khmer, Chinese and Japanese with their punctuation), where a word would be a whole sentence.
 NO_SPACES = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3001-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff9f\U00020000-\U0003ffff"
 UNIT = re.compile(rf"[{NO_SPACES}]|[^\s{NO_SPACES}]+")
+TOOL_TIMEOUT = 600.0   # seconds: the most the tool limit that `delegate` takes from the time left can be
 STOP_WAIT = 5.0        # seconds pi gets to obey a SIGTERM before SIGKILL, and its output to end once it has exited
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
@@ -45,6 +46,8 @@ COUNTERS = ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars"
             "pi_input_tokens", "pi_cached_tokens")
 RETRY_NOTE = ("A previous attempt at this task in this directory was stopped ({why}). Files may already be partly "
               "changed: look at the current state first, then finish the task.\n\nThe task:\n")
+KILL_NOTE = ("A command that runs longer than {n} s{own} is killed and shows exit code 137: that is the time limit, "
+             "not memory.")
 
 
 def repeats(text: str, words: int = LOOP_WORDS) -> int:
@@ -471,13 +474,16 @@ def kill_descendants(pid: int) -> int:
 
 
 def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard: bool = True,
-           progress=None, tool_timeout: float = 600, grace: float | None = None) -> tuple[str, int, str, int]:
+           progress=None, tool_timeout: float = 600, grace: float | None = None,
+           own_limit: float = 0, writes: list | None = None) -> tuple[str, int, str, int]:
     """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason, tool timeouts): reason
     is "" or "timeout" or "loop" (the reasoning ended in LOOP_REPEATS copies of one passage: the run is stopped, pi's work so
     far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
-    processes below pi killed, so that the call returns an error the model can react to; when it still does not end
-    within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
-    pi cannot obey the first while a file it reads never opens (a FIFO)."""
+    processes below pi killed, so that the call returns an error the model can react to. A call that asks for a longer
+    `timeout` in its arguments gets it, up to `own_limit` seconds (0: what it asks is not looked at). When a killed
+    call still does not end within `grace` seconds (TOOL_GRACE) the run is stopped. A stop is a SIGTERM, then a SIGKILL after STOP_WAIT seconds:
+    pi cannot obey the first while a file it reads never opens (a FIFO).
+    `writes` receives (seconds since this pi started, path) for every `write` or `edit` call that ended without error."""
     grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
     said = tempfile.TemporaryFile()   # pi's stderr: a pipe nobody reads until the end blocks pi once it is full
@@ -499,7 +505,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
             pass
 
     import threading
-    running: dict[str, list] = {}     # toolCallId -> [started, killed at or None]
+    running: dict[str, list] = {}     # toolCallId -> [started, killed at or None, limit in seconds]
     lock = threading.Lock()
     done = threading.Event()
     failed: list[BaseException] = []
@@ -510,15 +516,15 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
         while not done.wait(min(1.0, tool_timeout / 4)):
             now = time.monotonic()
             with lock:
-                for call, (started, killed) in list(running.items()):
-                    if killed is None and now - started >= tool_timeout:
+                for call, (started, killed, limit) in list(running.items()):
+                    if killed is None and now - started >= limit:
                         # ponytail: kills every process below pi, so a parallel tool call would go too; pi runs one
                         # bash at a time in practice. Upgrade: match the command line of the call's `args`.
                         n = kill_descendants(proc.pid)
                         running[call][1] = now
                         tool_timeouts += 1
                         if progress:
-                            progress(f"{now - t0:6.0f} s  tool call still running after {tool_timeout:.0f} s: "
+                            progress(f"{now - t0:6.0f} s  tool call still running after {limit:.0f} s: "
                                      f"killed {n} process(es)")
                     elif killed is not None and now - killed >= grace and not reason:
                         stop("tool call hung")
@@ -529,6 +535,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     def read() -> None:
         thinking = ""
         updates: dict[str, int] = {}   # toolCallId -> where its newest update is in `lines`
+        editing: dict[str, str] = {}   # toolCallId of a `write` or `edit` still running -> its path
         try:
             for line in proc.stdout:
                 lines.append(line)
@@ -540,11 +547,19 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
                     continue
                 kind = e.get("type")
                 if kind == "tool_execution_start":
+                    args = e.get("args")   # pi sends them before it validates them: anything can be there
+                    asked = args.get("timeout") if isinstance(args, dict) else None
+                    limit = max(tool_timeout, min(asked, own_limit)) if type(asked) in (int, float) else tool_timeout
                     with lock:
-                        running[str(e.get("toolCallId"))] = [time.monotonic(), None]
+                        running[str(e.get("toolCallId"))] = [time.monotonic(), None, limit]
+                    if e.get("toolName") in ("write", "edit"):
+                        editing[str(e.get("toolCallId"))] = str(args.get("path", "?")) if isinstance(args, dict) else "?"
                 elif kind == "tool_execution_end":
                     with lock:
                         running.pop(str(e.get("toolCallId")), None)
+                    path = editing.pop(str(e.get("toolCallId")), None)
+                    if writes is not None and path is not None and not e.get("isError"):
+                        writes.append((time.monotonic() - t0, path))
                 elif kind == "tool_execution_update":   # up to ten a second, each with the last 50 KB of output
                     call = str(e.get("toolCallId"))
                     if call in updates:
@@ -638,14 +653,20 @@ def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1"
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
              timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
-             progress=None, exclude_tools: str | None = None, tool_timeout: float = 600, retries: int = 0,
+             progress=None, exclude_tools: str | None = None, tool_timeout: float | None = None, retries: int = 0,
              log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None,
-             native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> dict:
+             native: bool = False, state_dir: str | None = None, api_key_file: str | None = None,
+             note: str | None = None) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard,
     by a hung tool call or by an answer cut at the output limit is started again up to `retries` times within the
     same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
+    With `tool_timeout` None the limit of a tool call is a quarter of the time the run has left, at most TOOL_TIMEOUT,
+    and a call that asks for more gets up to half of it; a number is used as it is.
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
-    `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
+    `api_key_file` also reaches pi, which reads the file itself: only its path passes through here.
+    When a tool limit is on, the prompt of every attempt says what it is and that exit code 137 is that limit.
+    `note` ends the prompt of every attempt, after an empty line, with `{minutes}` replaced by the whole minutes the
+    attempt has left (at least 1)."""
     if not os.path.isdir(cwd):   # before a server is started for it
         return {"ok": False, "error": f"--cwd {cwd}: not a directory"}
     if not shutil.which("pi"):
@@ -682,12 +703,24 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         sess = (str(sdir), session)
     t0 = time.monotonic()
     prompt, retried, logs, total, tool_timeouts, max_repeat = task, [], [], dict.fromkeys(COUNTERS, 0), 0, 0
+    last_write = None   # (seconds since t0, path) of the newest `write` or `edit`, over all attempts
     while True:
         left = max(1.0, timeout - (time.monotonic() - t0))
         with tempfile.TemporaryDirectory() as agent_dir:
             write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
-            cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
-            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, tool_timeout)
+            limit, own = (min(TOOL_TIMEOUT, left / 4), left / 2) if tool_timeout is None else (tool_timeout, 0)
+            sent = prompt
+            if 0 < limit < float("inf"):   # in the user prompt: the system prompt must not change with the time left
+                sent += "\n\n" + KILL_NOTE.format(n=int(limit),
+                                                   own=" without a timeout of its own" if tool_timeout is None else "")
+            if note:   # replace, not format: the text can hold other braces
+                sent += "\n\n" + note.replace("{minutes}", str(max(1, int(left // 60))))
+            cmd = pi_command(model_id, sent, thinking, sess, append_system, context_files, exclude_tools)
+            writes, since = [], time.monotonic() - t0
+            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own,
+                                              writes=writes)
+        if writes:
+            last_write = (since + writes[-1][0], writes[-1][1])
         logs.append(save_log(text, log_dir))
         report = read_pi_events(text)
         tool_timeouts += killed
@@ -710,9 +743,11 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     report.pop("answer")
     report.pop("cut")
     report.update(total)
+    wall_s = round(time.monotonic() - t0, 1)
     report.update({
         "max_repeat": max_repeat, "retried": retried, "logs": logs,
-        "ok": rc == 0, "exit": rc, "wall_s": round(time.monotonic() - t0, 1),
+        "last_write": last_write and {"path": last_write[1], "at_s": round(last_write[0], 1), "run_s": wall_s},
+        "ok": rc == 0, "exit": rc, "wall_s": wall_s,
         "stopped": reason if rc in STOP_CODES.values() else "",
         "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
         "changed": changed_files(cwd, before_git, before, head), "cwd": str(cwd), "session": session or "",
@@ -739,7 +774,8 @@ the task names, and try the edge cases the task mentions. Then answer in one of 
 
 def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: str | None = "high", **kw) -> dict:
     """The offline supervised variant: the model does the task, then a second conversation with no memory of the
-    first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most."""
+    first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most.
+    `append_system` and `note` are for the one who works, not for the one who reviews."""
     session = kw.pop("session", None) or f"auto-{int(time.time())}-{os.getpid()}"
     head = git_head(cwd)
     report = delegate(task, cwd, session=session, **kw)
@@ -748,7 +784,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
     for _ in range(rounds):
         if not report.get("ok"):
             break
-        kw_review = {**kw, "thinking": review_thinking, "context_files": False, "exclude_tools": "edit,write"}
+        kw_review = {**kw, "thinking": review_thinking, "context_files": False, "exclude_tools": "edit,write",
+                     "append_system": None, "note": None}
         review = delegate(REVIEW_PROMPT.format(task=task), cwd, **kw_review)
         total += review.get("wall_s", 0.0)
         verdict = (review.get("final") or "").strip()
@@ -762,6 +799,7 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["logs"] = logs[:-1] + review.get("logs", []) + logs[-1:]
         if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
             break
+        written = report.get("last_write")
         fix = delegate("A reviewer checked your work against the task and found these defects. Fix each one, run the "
                        "verification again, and report what you changed.\n\n" + verdict, cwd, session=session, **kw)
         total += fix.get("wall_s", 0.0)
@@ -771,7 +809,10 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         for k in ("retried", "logs"):
             report[k] = report.get(k, []) + fix.get(k, [])
-        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands") if k in fix})
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "last_write")
+                       if k in fix})
+        if written and "last_write" in fix and not fix["last_write"]:   # else the report would say no file was changed
+            report["last_write"] = {**written, "before_review": True}
         report["commits"] = head_range(cwd, head) or ""   # the task's commits too, not only the fix's
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
@@ -818,6 +859,19 @@ def format_report(r: dict) -> str:
     lines += listed(r["changed"]) or ["(none)"]
     if r.get("commits"):
         lines.append(f"HEAD moved during the run: {r['commits']}")
+    if r.get("stopped") == "timeout" and "last_write" in r:
+        unseen = "(changes made by shell commands are not seen)."
+        if w := r["last_write"]:
+            at, run = round(w["at_s"]), round(w["run_s"])
+            path = w["path"].replace("\n", " ")
+            if w.get("before_review"):   # its times are those of the run before that review
+                lines.append(f"The last write or edit before the last review was {path}, {at} s into a run of {run} s; "
+                             f"the fix after that review made none {unseen}")
+            else:
+                lines.append(f"The last write or edit was {path}, {at} s into a run of {run} s: none in the last "
+                             f"{run - at} s {unseen}")
+        else:
+            lines.append(f"The worker's write and edit tools changed no file {unseen}")
     if "commands" in r:
         lines += ["", "## Last commands"]
         lines += [f"- {c['status']}: {c['command']}" for c in r["commands"]] or ["(the worker ran no command)"]

@@ -88,7 +88,8 @@ class XhardRunTests(unittest.TestCase):
             self.port = str(s.getsockname()[1])
         self.out = t / "out"
         self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("REDLITE_MAIN", "REDLITE_MODELS", "REDLITE_EVAL_BUILD", "REDLITE_EVAL_TASKS")}
+                    if k not in ("REDLITE_MAIN", "REDLITE_MODELS", "REDLITE_EVAL_BUILD", "REDLITE_EVAL_TASKS",
+                                 "REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT")}
         self.env.update(REDLITE_EVAL_PORT=self.port, REDLITE_EVAL_OUT=str(self.out), REDLITE_EVAL_NAME="T1")
         self.addCleanup(self.kill_leftovers)
 
@@ -129,6 +130,7 @@ class XhardRunTests(unittest.TestCase):
                      ["--context", "131072"], ["--timeout", "1200"], ["--json", str(out / f"xhard_{tag}.json")],
                      ["--keep", str(out / "transcripts" / f"xhard_{tag}")]):
             self.assertEqual(eval_argv[eval_argv.index(pair[0]) + 1], pair[1])
+        self.assertFalse([a for a in eval_argv if a.startswith("--append")])   # no trial text, no option for one
         self.assertIn(f"== xhard {tag} start", r.stdout)
         self.assertIn("rc 1", r.stdout)
         self.assert_dead(int((self.t / "engine.pid").read_text()))
@@ -149,6 +151,42 @@ class XhardRunTests(unittest.TestCase):
         eval_argv = self.argv("eval_argv.json")
         self.assertEqual(eval_argv[eval_argv.index("--tasks") + 1], "a,b")
         self.assertEqual((self.t / "serve_models").read_text(), f"{self.t}/models")
+
+    def test_the_trial_texts_are_passed_on(self):
+        system, prompt = self.t / "a system.txt", self.t / "prompt.txt"
+        system.write_text("s")
+        prompt.write_text("p")
+        r = self.run_script("native", "1", REDLITE_EVAL_APPEND_SYSTEM=str(system),
+                            REDLITE_EVAL_APPEND_PROMPT=str(prompt))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        eval_argv = self.argv("eval_argv.json")
+        self.assertEqual(eval_argv[eval_argv.index("--append-system") + 1], str(system))
+        self.assertEqual(eval_argv[eval_argv.index("--append-prompt") + 1], str(prompt))
+
+    def test_a_trial_text_that_is_not_there_or_has_no_name_starts_nothing(self):
+        text = self.t / "prompt.txt"
+        text.write_text("p")
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(self.t / "nowhere")})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"{var}: no such file", r.stdout)
+        del self.env["REDLITE_EVAL_NAME"]
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(text)})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("set REDLITE_EVAL_NAME: a run with a trial text needs a name of its own", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(self.out.exists())
+
+    def test_an_empty_trial_text_starts_nothing(self):
+        empty = self.t / "empty.txt"
+        empty.write_text("")
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(empty)})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"{var}: the file is empty: {empty}", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(self.out.exists())
 
     def test_a_rerun_keeps_the_earlier_server_log(self):
         self.out.mkdir()

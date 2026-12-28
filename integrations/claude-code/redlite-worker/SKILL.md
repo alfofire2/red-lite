@@ -31,12 +31,16 @@ TASK
   worth it: on ten hard tasks (one run per setting) it passed no more than `high` and took about twice the time; if
   you pick it, pass a longer `--timeout`.
 - The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, the model's reasoning was looping, or its
-  answer was cut at the output limit: its partial work stays in the directory), or `DELEGATE FAILED`. A command the worker starts that never returns (a
-  server in the foreground, a prompt waiting on input) is killed after `--tool-timeout` seconds (default 600) so the
-  worker can go on, and if its tool call still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a
-  loop, a hung tool call or a cut answer the command starts the task again once by itself (`--retries`, within the same
-  `--timeout`); a `DELEGATE STOPPED` you see is what was left after that. Then the worker's own summary, the files
-  changed, and the run's numbers.
+  answer was cut at the output limit: its partial work stays in the directory), or `DELEGATE FAILED`. A command the
+  worker starts that never returns (a server in the foreground, a prompt waiting on input) is killed after
+  `--tool-timeout` seconds (default: a quarter of the time the run has left, at most 600, so 135 s with `--timeout
+  540`; a command that asks for more time itself gets up to half of it) so the worker can go on, and if its tool call
+  still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a loop, a hung tool call or a cut answer
+  the command starts the task again once by itself (`--retries`, within the same `--timeout`); a `DELEGATE STOPPED`
+  you see is what was left after that. Then the worker's own summary, the files changed, and the run's numbers. A run
+  stopped by the time limit also says, under the files changed, when the worker's write or edit tool last changed a
+  file, or that those tools changed none (what its shell commands changed is not seen; with `--review`, when the fix
+  that hit the limit wrote nothing, the line names the last write from before that review).
 - If no server answers on the port, the command starts one (`redlite serve --qwen4`, detached; it keeps running
   after the task). It prints one line on stderr, `no server on port P: starting one, waiting up to 600 s`, with the
   server's log path, then nothing until the model is loaded: 3 to 17 s in 39 starts on the M4 Max 48 GiB during
