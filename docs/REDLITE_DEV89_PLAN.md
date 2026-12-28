@@ -113,14 +113,14 @@ the I and L pages; their sizes are given here only.
 | L10 | kill and Ctrl-C for run, bench and sweep | M | no | L8 question 1 | waits for the owner |
 | L11 | sweep keeps its results and says when it measured nothing | S | no | L8 question 1, dev89/first-fixes | waits for the owner |
 | K1 | Typed tool arguments behind $ref, anyOf, enum | S | no | nothing | merged, pull request 129 |
-| K2 | One bad byte no longer loses the good tool calls of a turn | M | no | K1 | merged, pull request PR_OF_TRACK_K |
-| K3 | A literal <tool_call> in prose does not stop the stream | S | no | K2 (same branch) | merged, pull request PR_OF_TRACK_K |
-| K4 | Retry advice and a request id on every answer | S | no | nothing | merged, pull request PR_OF_TRACK_K |
-| K5 | A missing or null content of an assistant or tool message is empty text | S | no | nothing | merged, pull request PR_OF_TRACK_K |
+| K2 | One bad byte no longer loses the good tool calls of a turn | M | no | K1 | merged, pull request 134 |
+| K3 | A literal <tool_call> in prose does not stop the stream | S | no | K2 (same branch) | merged, pull request 134 |
+| K4 | Retry advice and a request id on every answer | S | no | nothing | merged, pull request 134 |
+| K5 | A missing or null content of an assistant or tool message is empty text | S | no | nothing | merged, pull request 134 |
 | K6 | A fuzz stage that storms the queue, the readers and the unload | M | no | nothing; before K11 | open |
 | K7 | A named tool is really called (Qwen4) | M | server check with one forced call, under 5 minutes | K1, K2 | open |
 | K8 | response_format and logprobs: refuse instead of silence | S | no | the owner's answer; better after K7 | waits for the owner |
-| K9 | Times and draft counts in the core's log line | S | no | nothing | merged, pull request PR_OF_TRACK_K |
+| K9 | Times and draft counts in the core's log line | S | no | nothing | merged, pull request 134 |
 | K10 | A side request does not cost a long conversation its state | M | state and unload checks, about 20 minutes (estimate) | C3 of dev88; its own measurement first | open |
 | K11 | A slow reader does not hold the worker, Ctrl-C does not wait for one | M | no | K6 | open |
 | W1 | The evaluation keeps the names of the failed cases and the work | S | no | nothing | merged, pull request 132 |
