@@ -353,18 +353,18 @@ above 0.
 
 On the Apple M4 Max 48 GiB (macOS 27.3.1), on 2026-12-28, without a model:
 
-- **At commit `4c0d738`**, one sequence through the GPU job lock: `scripts/build_server.sh` and
+- **At commit `c35ccde`**, one sequence through the GPU job lock: `scripts/build_server.sh` and
   `scripts/build_qwen4_server.sh`; `redlite-server-fuzz` at its default iterations and `--stage live`; the SDK suite,
-  17 tests, none skipped; `scripts/dev/local_ci.sh`, which ended with `LOCAL CI: PASS` (`make test`: 665 tests, 17
-  skipped; `make sanitize`: the server tests under ASan and UBSan, 214, 17 skipped). The commits after it change only
-  pages. The same sequence had passed at `63fe37f`, before the last correction of where a value ends.
+  17 tests, none skipped; `scripts/dev/local_ci.sh`, which ended with `LOCAL CI: PASS` (`make test`: 666 tests, 17
+  skipped; `make sanitize`: the server tests under ASan and UBSan, 215, 17 skipped). The commits after it change only
+  pages. The same sequence had passed at `63fe37f` and at `4c0d738`; the server core is the one of `4c0d738`.
 - **A first run of that sequence, at `de7c85e`, failed** in `make sanitize`: two new tests with answers of about 1 MB
   ran past the test client's 10 s, and two more timed out behind them. The echo backend copied its whole state for
   every token under ASan. It now grows its buffer by doubling, and one of the two tests has a shorter answer; the
   server core did not change.
 - **The SDK suite** ran with Python 3.12.3, openai 3.76.1 and anthropic 2.25.0: at `d4b8b26` (the tip of K4), after
-  the merge of `main` (`5e19310`), at `63fe37f` and at `4c0d738`; 17 tests each time, `OK`, none skipped. This closes
-  K4's acceptance: one load for one `create()` with the SDKs' default retries.
+  the merge of `main` (`5e19310`), at `63fe37f`, `4c0d738` and `c35ccde`; 17 tests each time, `OK`, none skipped. This
+  closes K4's acceptance: one load for one `create()` with the SDKs' default retries.
 
 ## Scope boundary
 
