@@ -554,6 +554,113 @@ class GpuLimitCliTests(unittest.TestCase):
         self.assertNotIn("redlite gpu-limit", chat(48))
 
 
+class GpuLimitNeedTests(unittest.TestCase):
+    """dev89 L1: gpu-limit covers every 24 GiB native file, 64K windows and MTP at 16K (inputs: the plan's table)"""
+    F2 = "Qwen3-Next-80B-A3B-Instruct-RedLite-F2.gguf"
+    CF2 = "Qwen3-Coder-Next-RedLite-CF2.gguf"
+    IQ2 = "Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf"
+    HEAD = "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf"
+    RES = {F2: NativeResidency(16992, 1433 * 1024 * 1024), CF2: NativeResidency(16992, 1433 * 1024 * 1024),
+           IQ2: NativeResidency(17316, 1089 * 1024 * 1024)}
+
+    @contextlib.contextmanager
+    def _mac(self, *files: str, ram_gib: float = 24, wired: int = 0):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in files:
+                (Path(tmp) / name).write_bytes(b"")
+            with patch("redlite.cli.detect", return_value=_hw(ram_gib)), \
+                 patch("redlite.cli.NATIVE_MODELS_DIR", Path(tmp)), \
+                 patch("redlite.cli.gpu_wired_limit_mib", return_value=wired), \
+                 patch("redlite.cli.GPU_LIMIT_DAEMON", Path(tmp) / "daemon.plist"), \
+                 patch("redlite.cli.subprocess.run", side_effect=AssertionError("no command may run")), \
+                 patch("redlite.planner.native_residency", side_effect=lambda p: self.RES.get(Path(p).name)), \
+                 patch("redlite.runner.native_server", return_value=Path("/x/redlite-server")), \
+                 patch("redlite.runner.native_generate", return_value=Path("/x/redlite-generate")), \
+                 patch.dict(os.environ, {"REDLITE_SKIP_SIZE_CHECK": "1"}):
+                os.environ.pop("RL_KV_F16", None)
+                yield Path(tmp)
+
+    def _main(self, *argv: str) -> str:
+        out, kv = io.StringIO(), os.environ.get("RL_KV_F16")
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main([*argv, "--dry-run"]), 0)
+        if kv is None:
+            os.environ.pop("RL_KV_F16", None)   # --kv f16 sets it for the engine
+        return out.getvalue()
+
+    def test_need_of_the_files_present(self):
+        for files, want in (((self.CF2,), (20741, None)), ((self.F2,), (20741, None)),
+                            ((self.F2, self.HEAD), (20741, 21756)), ((self.IQ2, self.HEAD), (20721, 21741)),
+                            ((self.F2, self.CF2), (20741, None))):
+            with self.subTest(files=files), self._mac(*files):
+                self.assertEqual(cli._gpu_limit_need(_hw(24)), want)
+
+    def test_the_value_printed_is_enough(self):
+        with self._mac(self.F2, self.CF2):
+            target = max(filter(None, cli._gpu_limit_need(_hw(24))))
+        with self._mac(self.F2, self.CF2, wired=target):
+            for flags in ((), ("--coder",)):
+                text = self._main("serve", "--native", "--context", "65536", *flags)
+                self.assertIn("full expert residency", text)
+        with self._mac(self.F2, self.HEAD):
+            target = max(filter(None, cli._gpu_limit_need(_hw(24))))
+        with self._mac(self.F2, self.HEAD, wired=target):
+            for flags in (("--context", "16384"), ("--context", "32768", "--kv", "f16")):
+                text = self._main("serve", "--native", *flags)
+                self.assertIn("--mtp ", text)
+                self.assertNotIn("MTP off", text)
+
+    def test_the_tip_names_the_limit_of_a_longer_context(self):
+        serve = ("serve", "--native", "--coder", "--context")
+        with self._mac(self.CF2, wired=20741):
+            self.assertIn("[redlite] tip: every expert at context 98304 needs a GPU limit of 21309 MiB: "
+                          "redlite gpu-limit --mib 21309", self._main(*serve, "98304"))
+            self.assertNotIn("tip:", self._main(*serve, "98304", "--kv", "f32"))
+        with self._mac(self.CF2, wired=19743):
+            self.assertIn("tip: `redlite gpu-limit` raises", self._main(*serve, "65536"))
+
+    def test_32_and_36_gib_get_no_limit(self):
+        advice = (f"by its size every expert of {self.F2} may fit at the default limit on this Mac (not measured on one): "
+                  "try ")
+        for ram in (32, 36):
+            with self.subTest(ram=ram), self._mac(self.F2, ram_gib=ram) as d:
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                    main(["gpu-limit", "--dry-run"])
+                self.assertEqual(e.exception.code, 2)
+                self.assertIn(f"No GPU limit to set: {advice}redlite chat --cache-mib 16992", err.getvalue())
+                self.assertNotIn("sysctl", out.getvalue())
+                text = self._main("chat", str(d / self.F2))
+                self.assertIn("bounded 4 GiB", text)
+                self.assertIn(f"[redlite] tip: {advice}--cache-mib 16992", text)
+                self.assertNotIn("tip:", self._main("chat", str(d / self.F2), "--cache-mib", "2048"))
+                doctor = io.StringIO()
+                with contextlib.redirect_stdout(doctor):
+                    cli._print_gpu_advice(_hw(ram), 0)
+                self.assertEqual(doctor.getvalue(), f"{advice}redlite chat --cache-mib 16992\n")
+
+    def test_boot_rewrites_a_lower_value(self):
+        def boot(daemon: str) -> str:
+            with self._mac(self.IQ2, self.HEAD, wired=22000) as d:
+                (d / "daemon.plist").write_text(daemon)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(main(["gpu-limit", "--boot", "--dry-run"]), 0)
+                text = out.getvalue()
+                if " install " in text:   # the temporary file the install line names
+                    written = Path(text.split(" install ")[1].splitlines()[0].split()[-2]).read_text()
+                    self.assertIn("iogpu.wired_limit_mb=22000", written)
+                return text
+
+        for daemon in (cli.GPU_LIMIT_PLIST.format(mib=19743), "x"):
+            with self.subTest(daemon=daemon[:5]):
+                text = boot(daemon)
+                for word in ("bootout", " install ", "bootstrap"):
+                    self.assertIn(word, text)
+                self.assertNotIn("sysctl", text)
+        self.assertIn("nothing to do", boot(cli.GPU_LIMIT_PLIST.format(mib=22000)))
+
+
 class AutoHalfKvTests(unittest.TestCase):
     """dev83: with no --kv, serve picks the half KV cache only where it is what lets every expert stay resident"""
 

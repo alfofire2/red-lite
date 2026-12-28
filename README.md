@@ -128,7 +128,8 @@ answer is **exactly** the one plain decoding gives, with any sampler. Typical ga
 +30 % (code, arithmetic). `--no-mtp` turns it off.
 
 **24 GiB Macs: raise the GPU limit for +42–66 %.†** macOS lets the GPU use 17.76 GiB on a 24 GiB Mac, just under
-what every expert needs. `./bin/redlite gpu-limit` (dev79) raises it to the value the model in `models/` needs, with
+what every expert needs. `./bin/redlite gpu-limit` (dev79) raises it to the value the 24 GiB files in `models/` need
+for a 64K window with `--kv f16` and, with an MTP head, for MTP at a 16K context (computed, not measured), with
 `sudo`; `--boot` keeps it at every restart (a LaunchDaemon) and `--off` restores the macOS default. The limit is a
 ceiling, not a reservation. `redlite chat` and `redlite serve --native` then keep every expert resident and use MTP
 when its head is in `models/`; with the bounded cache they suggest the command:
@@ -137,8 +138,8 @@ when its head is in `models/`; with the bounded cache they suggest the command:
 - footprint about 18–20 GiB, so close other heavy apps;
 - **long contexts** (dev55): the prefill chunk and MTP are sized to the limit, so a 32K context runs (without MTP).
   Below 40 GiB, MTP is skipped for answers starting past 8,192 positions, where it stops paying;
-- by hand: `sudo sysctl iogpu.wired_limit_mb=21741` (until the next reboot); `redlite doctor` shows the limit in
-  use and the one each model needs.
+- by hand: `sudo sysctl iogpu.wired_limit_mb=21741` (until the next reboot), the value for Bartowski's IQ2_XXS
+  with the MTP head; F2 with it takes 21756, CF2 20741. `redlite doctor` shows the limit in use and the one needed.
 
 **Long contexts in less memory: `--kv f16`** (dev75). `redlite chat` and `redlite serve --native` take `--kv f16`
 to keep the attention cache in half precision: 24 KiB per position instead of 48 (1.5 GiB instead of 3 at 64K),

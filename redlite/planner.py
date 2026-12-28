@@ -223,11 +223,13 @@ NATIVE_GPU_BASE_MIB = 580                       # pool, scratch and buffers abov
 NATIVE_KV_MIB_PER_POS = 48.0 / 1024.0           # 12 attention layers x K,V x 512 floats per position
 
 
-def native_kv_mib_per_pos() -> float:
+def native_kv_mib_per_pos(half: bool | None = None) -> float:
     """dev75: KV cache MiB per position: 48 KiB, or 24 KiB with the half cache (RL_KV_F16=1, set by --kv f16; the
-    native binaries read the same variable)"""
+    native binaries read the same variable). dev89: `half` decides instead of the variable."""
     import os
-    return NATIVE_KV_MIB_PER_POS / 2 if os.environ.get("RL_KV_F16") == "1" else NATIVE_KV_MIB_PER_POS
+    if half is None:
+        half = os.environ.get("RL_KV_F16") == "1"
+    return NATIVE_KV_MIB_PER_POS / 2 if half else NATIVE_KV_MIB_PER_POS
 NATIVE_BATCH_MIB_PER_TOKEN = 572.0 / 1536.0     # prefill scratch per token of chunk above 512 (2048: +572 MiB)
 NATIVE_MTP_MIB = 1787                           # the resident MTP block (Q8_0 head file)
 # dev31: native models in preference order (better quality first); `redlite chat` without a model path takes the
@@ -276,9 +278,11 @@ def native_residency(model_path: str | Path) -> NativeResidency | None:
     return NativeResidency(-(-total // (1024 * 1024)), max(0, size - emap.total_routed_payload_bytes))
 
 
-def native_full_residency_mib(residency: NativeResidency, context: int = 4096, batch: int = 2048, mtp: bool = False) -> int:
+def native_full_residency_mib(residency: NativeResidency, context: int = 4096, batch: int = 2048, mtp: bool = False,
+                              kv_half: bool | None = None) -> int:
     """GPU memory full residency needs (dev55 model): the value to give iogpu.wired_limit_mb."""
-    need = (residency.cache_mib + residency.dense_bytes / (1024 * 1024) + NATIVE_GPU_BASE_MIB + context * native_kv_mib_per_pos()
+    need = (residency.cache_mib + residency.dense_bytes / (1024 * 1024) + NATIVE_GPU_BASE_MIB
+            + context * native_kv_mib_per_pos(kv_half)
             + max(0, batch - 512) * NATIVE_BATCH_MIB_PER_TOKEN + (NATIVE_MTP_MIB if mtp else 0))
     return int(-(-need // 1))
 
