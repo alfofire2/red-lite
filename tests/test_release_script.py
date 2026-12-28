@@ -91,6 +91,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.write("pyproject.toml", f'[project]\nversion = "{V}"\n')
         self.write("redlite/__init__.py", f'__version__ = "{V}"\n')
         self.write("CHANGELOG.md", f"# Changelog\n\n## {V} - 2026-01-01\n")
+        self.write("README.md", f"tar -xzf {NAME}.tar.gz\n")
         self.write(".gitignore", "dist/\n.deps/\n")
         self.git("remote", "add", "origin", str(origin))
         self.commit_and_push()
@@ -172,6 +173,21 @@ class ReleaseScriptTests(unittest.TestCase):
         self.write("CHANGELOG.md", "# Changelog\n\n## 1x2x3 - 2026-01-01\n")   # the dots are not wildcards
         self.commit_and_push()
         self.refused(f'CHANGELOG.md has no "## {V}" heading')
+
+    def test_a_readme_with_another_version_is_refused(self):
+        for rel in ("README.md", "docs/INSTALL.md"):
+            self.write(rel, f"# Install\n\ntar -xzf {NAME}.tar.gz\ncd redlite-1.2.30-macos-arm64\n")
+            self.commit_and_push()
+            self.refused(f"{rel}:4 names redlite-1.2.30-macos-arm64, not {V}")
+            self.write(rel, f"tar -xzf {NAME}.tar.gz\n")
+
+    def test_a_readme_without_an_install_command_is_refused(self):
+        self.write("README.md", "download the tarball of the release page\n")
+        self.commit_and_push()
+        self.refused(f"no install command names {NAME}")
+        self.write("docs/INSTALL.md", f"tar -xzf {NAME}.tar.gz\n")   # where pull request 110 moves them
+        self.commit_and_push()
+        self.assertEqual(self.release("check", V).returncode, 0)
 
     def test_tag_on_head_is_accepted_and_elsewhere_refused(self):
         self.git("tag", f"v{V}")

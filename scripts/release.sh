@@ -71,7 +71,7 @@ cleanup() {
 trap cleanup EXIT
 
 checks() {
-  local branch status head short a b c ids id some jobs macos found
+  local branch status head short a b c ids id some jobs macos found readmes other
 
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == main ]] || die "not on main (on $branch)"
@@ -97,6 +97,14 @@ checks() {
     die "versions disagree: asked $V, VERSION $a, pyproject.toml $b, redlite/__init__.py $c"
 
   grep -qE "^## ${V//./\\.}( |$)" CHANGELOG.md || die "CHANGELOG.md has no \"## $V\" heading"
+
+  # the install commands name the tarball by version: after a bump they would fetch the previous release
+  readmes=(README.md)
+  [[ ! -f docs/INSTALL.md ]] || readmes+=(docs/INSTALL.md)
+  found="$(grep -noE 'redlite-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64' "${readmes[@]}" /dev/null)" || found=""   # FILE:LINE:NAME
+  other="$(awk -F: -v name="$NAME" 'NF && $3 != name { print $1 ":" $2 " names " $3; exit }' <<<"$found")"
+  [[ -z "$other" ]] || die "$other, not $V"
+  [[ -n "$found" ]] || die "no install command names $NAME"
 
   TAGGED="$(git rev-parse -q --verify "v$V^{commit}")" || TAGGED=""
   [[ -z "$TAGGED" || "$TAGGED" == "$head" ]] ||
