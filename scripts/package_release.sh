@@ -76,7 +76,7 @@ done
 ROOT=$(CDPATH= cd -P -- "$(dirname -- "$self")/.." && pwd)
 export PATH="$ROOT/bin:$PATH"   # the engines of this version, not ones copied elsewhere
 # python3 last: /usr/bin/python3 can be the stub that offers to install developer tools
-for name in python3.13 python3.12 python3.11 python3.10 python3; do
+for name in python3.14 python3.13 python3.12 python3.11 python3.10 python3.15 python3; do
   for python in "$(command -v "$name" || true)" "$(PATH=${REDLITE_PYTHON_DIRS:-/opt/homebrew/bin}; command -v "$name" || true)"; do
     if [ -n "$python" ] && "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
       export PYTHONPATH="$ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
@@ -183,6 +183,6 @@ The formula has no bottle, so Homebrew wants Command Line Tools that support you
 update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF
 
-tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
+COPYFILE_DISABLE=1 tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
 (cd "$OUTDIR" && shasum -a 256 "$NAME.tar.gz" >"$NAME.tar.gz.sha256" && shasum -a 256 -c "$NAME.tar.gz.sha256")
 echo "Packaged $OUTDIR/$NAME.tar.gz ($(du -h "$OUTDIR/$NAME.tar.gz" | cut -f1))"

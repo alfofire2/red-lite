@@ -252,8 +252,8 @@ both runs ended normally, one solution passed its hidden check (16/16), the othe
 
 - **The launcher imports nothing from the folder it is started in.** Started with `python3 -m redlite.cli`, a
   project's own `random.py` or `calendar.py` ran inside `redlite` and could stop it; release 0.11.0 does. The
-  checkout's `bin/redlite`, the tarball's alias, the server `redlite delegate` starts and the Homebrew wrapper (from
-  the next formula on) now start it with `python3 -I -c`.
+  `bin/redlite` of the checkout and of the tarball, the server `redlite delegate` starts and the Homebrew wrapper
+  (from the next formula on) now start it with `python3 -I -c`.
 - **Launcher messages.** `--coder` without a Coder file names `redlite download coder` (and `coder-48gb`), not the
   Instruct download. `serve`, `run`, `bench` and `sweep` without the llama.cpp engines end in one line and exit 2
   instead of a traceback: `redlite bootstrap` in a source checkout, `redlite chat MODEL` and `redlite serve --native
@@ -443,6 +443,15 @@ record were of 2026-12-25, and six later pull requests changed the server core. 
 makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic` 2.25.0) and runs the suite in a step
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
+
+**Install and release (dev89).**
+
+- **The release tarball has a `redlite` command** in `bin/` (Python 3.10 or later), in place of the shell alias; a
+  symbolic link to it works. It uses the engines of its own folder, also with older ones first on PATH.
+- **A missing native engine is named**, with `make native` in a checkout, and PATH or `brew reinstall redlite` in an
+  installed copy.
+- `scripts/release.sh` refuses a tarball without that command, and a README whose install commands name another
+  version or none. The tarball no longer carries macOS's `._` files.
 
 **Agent clients (dev89).** What an agent gets from `redlite-server` and `redlite-qwen4-server`
 (`docs/REDLITE_DEV89_CLIENTS.md`), from the same study. Release 0.11.0 behaves as each entry says it was before.

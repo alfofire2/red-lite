@@ -400,6 +400,17 @@ class PackageCopyTests(unittest.TestCase):
                 r, imported = run_in_shadow(cmd, **env)
                 self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
                 self.assertIn(f"redlite {V}", r.stdout)
+        old = link.parent / "redlite-server"   # an engine of another version, first on PATH
+        self.write(old, "#!/bin/sh\n")
+        old.chmod(0o755)
+        model = link.parent / "a  model.gguf"
+        model.write_bytes(b"GGUF" + bytes(64))
+        r = subprocess.run([str(command), "serve", str(model), "--native", "--dry-run"], capture_output=True, text=True,
+                           env={**os.environ, "PATH": f"{old.parent}{os.pathsep}{on_path}"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(str(command.with_name("redlite-server")), r.stdout)
+        self.assertNotIn(str(old), r.stdout)
+        self.assertIn(str(model), r.stdout)
 
     def test_the_redlite_command_wants_python_310(self):
         command = self.unpacked()
