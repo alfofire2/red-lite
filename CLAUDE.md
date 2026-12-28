@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-DwarfStar Red Lite runs **a few Qwen models on one hardware family**: Qwen3-Next-80B-A3B
+Red Lite runs **a few Qwen models on one hardware family**: Qwen3-Next-80B-A3B
 (sparse MoE, 80B total / ~3B active), targeting 24 GiB unified memory, and, since 0.10.0,
 Qwen4-35B-A3B, both on Apple Silicon Macs. It is not a generic model runner. The reference GGUF is the Bartowski
 `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` (~17.97 GiB), normally kept in
@@ -31,7 +31,7 @@ Version is duplicated in `VERSION`, `pyproject.toml` and `redlite/__init__.py`; 
 ```bash
 ./scripts/install.sh            # pip install -e . ; exposes redlite, redlite-stream, redlite-ffn, redlite-topk
 ./bin/redlite doctor            # run the CLI without installing (sets PYTHONPATH)
-make test                       # PYTHONPATH=. python3 -m unittest discover -s tests -v
+make test                       # PYTHONPATH=. python3 scripts/dev/run_tests.py: each test file in a process of its own, four at a time (dev89; -j N, --dir DIR, PATTERN); test_gpu_job.py and test_native_cli_options.py alone, after the others
 PYTHONPATH=. python3 -m unittest tests.test_planner.PlannerTests.test_24gb_18gib_model_prefers_metal   # single test
 ruff check redlite tests --select E9,F63,F7,F82   # the only lint CI enforces (fatal errors only)
 make redmetal                   # build .deps/redmetal/libredmetal.dylib (ctypes bridge for the Python dev CLIs; macOS only)
@@ -106,7 +106,7 @@ REDLITE_SKIP_SIZE_CHECK=1 redlite chat|serve ...   # dev89: skips `_check_catalo
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87), dev88: 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM, 2 a wrong option, a key or task file that is not there or an unknown build to start (nothing started, no report); 0 also when a --review did not finish (the report says so) (docs/REDLITE_DEV86_SUBAGENT.md)
 redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload (dev88: with --native too) of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
 redlite delegate --native [--state-dir DIR] [--api-key-file FILE] ...   # dev87: the server delegate starts is redlite-qwen4-server (its default context unless --context; REDLITE_DELEGATE_NATIVE=1); --api-key-file: the path goes to a started server and to pi ("!head -n 1 FILE"), delegate checks the file and keeps no key, /health is probed without it
-redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlite-qwen4-server, pi, the redlite-worker skill
+redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlite-qwen4-server, pi, the redlite-worker skill; dev89: the models on disk, what chat and serve --qwen4 --native take, engines of another version (`redlite models`: names and on disk)
 redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
 python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
 python3 scripts/dev/agent_tasks_xhard.py --selftest   # dev86: every xhard fixture fails its hidden check, every reference solution passes it
@@ -120,6 +120,7 @@ scripts/release.sh check|build|publish X.Y.Z   # dev88: a release, checked first
 gh workflow run bottle.yml -f version=X.Y.Z   # dev88: Homebrew bottle, a dry run; -f dry_run=false publishes (owner, every release)
 scripts/dev/local_ci.sh [ruff|compileall|native|sanitize|test ...]   # dev89: the named steps only; without arguments all, as before
 RL_METAL_OPEN_TIMES=1 ...   # dev89: one line "[redlite open]" on stderr per open of the Qwen4 Metal backend and per pool of the kernel self-test's expert cases: milliseconds by library, pipeline set and the rest (docs/REDLITE_DEV89_CI.md)
+RL_METAL_MEMO=0|1 ...   # dev89 (tests): the Metal libraries and pipelines a process compiled are kept between opens (native/redmetal_memo.h); redlite-qwen4-metal-test and `redlite-engine kernel-selftest` set 1 unless it is set, the products do not; the footprint check and one reopen cycle run without it
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 

@@ -3,29 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DwarfStar Red Lite: run Qwen3-Next 80B and Qwen3-Coder on a 24 GB Mac</title>
+<title>Red Lite: run Qwen3-Next 80B and Qwen3-Coder on a 24 GB Mac</title>
 <meta name="description" content="A DwarfStar-inspired local LLM runtime for Apple Silicon. Runs Qwen3-Next-80B-A3B and Qwen3-Coder-Next on a 24 GB MacBook Pro with native Metal, expert streaming from the SSD, MTP speculative decoding and an OpenAI-compatible server for coding agents. Open source, MIT.">
 <link rel="canonical" href="https://redlite.alfonsodaniello.it/">
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0A0D18">
 <meta property="og:type" content="website">
-<meta property="og:title" content="DwarfStar Red Lite: an 80B model on a 24 GB Mac">
+<meta property="og:title" content="Red Lite: an 80B model on a 24 GB Mac">
 <meta property="og:description" content="Qwen3-Next 80B and Qwen3-Coder locally on Apple Silicon: native Metal, experts streamed from the SSD, an OpenAI-compatible server for coding agents.">
 <meta property="og:url" content="https://redlite.alfonsodaniello.it/">
 <meta property="og:image" content="https://redlite.alfonsodaniello.it/img/social-preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="DwarfStar Red Lite: an 80B model on a 24 GB Mac">
+<meta name="twitter:title" content="Red Lite: an 80B model on a 24 GB Mac">
 <meta name="twitter:description" content="Qwen3-Next 80B and Qwen3-Coder locally on Apple Silicon, native Metal, OpenAI-compatible server.">
 <meta name="twitter:image" content="https://redlite.alfonsodaniello.it/img/social-preview.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
-  "name": "DwarfStar Red Lite",
+  "name": "Red Lite",
   "description": "A local LLM runtime for Apple Silicon that runs Qwen3-Next-80B-A3B and Qwen3-Coder-Next on Macs with 24 GB of memory, in native Metal, inspired by DwarfStar.",
-  "codeRepository": "https://github.com/alfofire2/dwarfstar-red-lite",
+  "codeRepository": "https://github.com/alfofire2/red-lite",
   "author": {"@type": "Person", "name": "Alfonso D'Aniello", "url": "https://alfonsodaniello.it/", "sameAs": ["https://github.com/alfofire2", "https://huggingface.co/alfodaniello"]},
   "programmingLanguage": ["C", "Objective-C", "Metal", "Python"],
   "runtimePlatform": "macOS on Apple Silicon",
@@ -40,7 +40,7 @@
   "mainEntity": [
     {"@type": "Question", "name": "Can I run an 80B model on a 24 GB Mac?",
      "acceptedAnswer": {"@type": "Answer", "text": "Yes, Qwen3-Next-80B-A3B. It is a sparse mixture of experts: a token uses about 3B of its 80B parameters. By default Red Lite keeps about 1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tokens per second on an M4 Pro 24 GiB with nothing to configure (file F2, 4 October 2026; that Mac is no longer available). With a GPU limit raised with sudo every expert stays on the GPU: 45 tokens per second, 49 to 58 with MTP speculative decoding."}},
-    {"@type": "Question", "name": "How is DwarfStar Red Lite different from DwarfStar?",
+    {"@type": "Question", "name": "How is Red Lite different from DwarfStar?",
      "acceptedAnswer": {"@type": "Answer", "text": "DwarfStar (antirez/ds4) by Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to smaller Macs: a few Qwen models, hardware-specific code, dense weights treated apart from the routed experts. It shares no code with DwarfStar and is not affiliated with it."}},
     {"@type": "Question", "name": "How does it compare with llama.cpp?",
      "acceptedAnswer": {"@type": "Answer", "text": "On Bartowski's IQ2_XXS, Red Lite 0.5.0 decoded 86.2 tokens per second on an M4 Max 48 GiB against 72.5 for llama.cpp at commit 7798007a2 (3 October and 30 September 2026). On an M4 Pro 24 GiB, a Mac no longer available, release 0.5.0 gave 46.0 on 3 October 2026 with every expert resident and 32.5 at the default GPU limit, against 36 to 38 for the same llama.cpp on 2 September 2026. llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2 (2-bit, 19.3 GB) decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file (32.5 GB) 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."}},
@@ -330,7 +330,7 @@
     </div>
     <div class="nav-right">
       <button class="search-btn" type="button" data-search>Search <kbd>⌘K</kbd></button>
-      <a class="btn ghost stars" href="https://github.com/alfofire2/dwarfstar-red-lite" data-stars>★ Star</a>
+      <a class="btn ghost stars" href="https://github.com/alfofire2/red-lite" data-stars>★ Star</a>
       <a class="btn primary" href="#run">Get started</a>
     </div>
   </div>
@@ -341,12 +341,12 @@
     <div>
       <p class="eyebrow"><b>Red Lite</b> · local inference on a 24 GB Mac</p>
       <h1>Run an <em>80B</em> model on a 24&nbsp;GB Mac.</h1>
-      <p class="lede">DwarfStar Red Lite is a narrow C, Objective-C and Metal engine for a few Qwen models:
+      <p class="lede">Red Lite is a narrow C, Objective-C and Metal engine for a few Qwen models:
         Qwen3-Next-80B-A3B, Qwen3-Coder-Next and, from release 0.10.0, Qwen4-35B-A3B. It streams experts
         from the SSD, decodes speculatively without changing the answer, and serves an OpenAI-compatible API to your coding agent.</p>
       <div class="actions">
         <a class="btn primary" href="#run">Get started <span class="arr">→</span></a>
-        <a class="btn ghost" href="https://github.com/alfofire2/dwarfstar-red-lite">View on GitHub</a>
+        <a class="btn ghost" href="https://github.com/alfofire2/red-lite">View on GitHub</a>
       </div>
       <p class="supported">SUPPORTED: <b>QWEN3-NEXT 80B</b> + <b>QWEN3-CODER-NEXT</b> + <b>QWEN4-35B-A3B</b> · MIT LICENSE ·
         C / OBJECTIVE-C / METAL · <b>80B ON 24GB</b> · <b>262K CONTEXT</b></p>
@@ -486,7 +486,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
         <div class="step"><p class="lbl"><b>STEP 1</b> · INSTALL</p>
           <div class="term"><div class="term-bar"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i><span>zsh</span></div>
 <pre><span class="k-prompt">$</span> brew tap alfofire2/redlite \
-    https://github.com/alfofire2/dwarfstar-red-lite
+    https://github.com/alfofire2/red-lite
 <span class="k-prompt">$</span> brew trust --tap alfofire2/redlite
 <span class="k-prompt">$</span> brew install redlite</pre></div></div>
         <div class="step"><p class="lbl"><b>STEP 2</b> · FETCH THE WEIGHTS</p>
@@ -641,6 +641,11 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
           1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tok/s on an
           M4 Pro 24 GiB (file F2, 4 October 2026)†. With a GPU limit raised with sudo every expert stays on the GPU:
           45 tok/s, 49–58 with MTP.</p></details>
+      <details><summary>How did it start, and where is it now?</summary>
+        <p>Alfonso D’Aniello started it after seeing DwarfStar, on a MacBook Pro M4 Pro with 24 GB: the goal was
+          Qwen3-Next-80B in that memory. In September 2026 the development moved to an M4 Max with 48 GB. Since December
+          2026 most of the work goes into Qwen4-35B-A3B as a local coding agent, which did the same six agent tasks as
+          Qwen3-Coder-Next in less than half the time on the M4 Max.</p></details>
       <details><summary>How is it different from DwarfStar?</summary>
         <p><a href="https://dwarfstar.sh/">DwarfStar</a> (<a href="https://github.com/antirez/ds4">antirez/ds4</a>) by
           Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to
@@ -680,7 +685,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <p>Start with the three steps, check your Mac, then point your agent at your own machine. If it runs for you, a
         star on GitHub helps other people find it.</p>
       <div class="actions">
-        <a class="btn primary" href="https://github.com/alfofire2/dwarfstar-red-lite">★ Star on GitHub</a>
+        <a class="btn primary" href="https://github.com/alfofire2/red-lite">★ Star on GitHub</a>
         <a class="btn ghost" href="#fit">Check your Mac</a>
       </div>
     </div>
@@ -690,10 +695,10 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
 <footer>
   <div class="wrap">
     <div class="foot">
-      <div><b>PROJECT</b>DWARFSTAR RED LITE<br>by <a href="https://alfonsodaniello.it/" rel="author">Alfonso D’Aniello</a></div>
-      <div><b>ENGINE</b>MIT · <a href="https://github.com/alfofire2/dwarfstar-red-lite">alfofire2/dwarfstar-red-lite</a></div>
+      <div><b>PROJECT</b>RED LITE<br>by <a href="https://alfonsodaniello.it/" rel="author">Alfonso D’Aniello</a></div>
+      <div><b>ENGINE</b>MIT · <a href="https://github.com/alfofire2/red-lite">alfofire2/red-lite</a></div>
       <div><b>BUILT</b>{{built}}</div>
-      <div><b>REFERENCES</b><a href="https://github.com/alfofire2/dwarfstar-red-lite">GitHub</a> ·
+      <div><b>REFERENCES</b><a href="https://github.com/alfofire2/red-lite">GitHub</a> ·
         <a href="docs/FINDINGS.html">Findings</a> ·
         <a href="https://huggingface.co/alfodaniello/Qwen3-Next-80B-A3B-Instruct-RedLite-GGUF">Hugging Face</a></div>
     </div>
@@ -934,7 +939,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
 
   /* --- GitHub stars --- */
   const starsBtn = document.querySelector("[data-stars]");
-  if (starsBtn) fetch("https://api.github.com/repos/alfofire2/dwarfstar-red-lite").then((r) => r.ok ? r.json() : null)
+  if (starsBtn) fetch("https://api.github.com/repos/alfofire2/red-lite").then((r) => r.ok ? r.json() : null)
     .then((d) => { if (d && d.stargazers_count >= 25) starsBtn.textContent = "★ " + d.stargazers_count.toLocaleString("en"); })
     .catch(() => {});
 })();

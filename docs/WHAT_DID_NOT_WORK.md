@@ -796,6 +796,10 @@ them.
   marker inside a value, so broken framing after a call is the only sign that the call may have been cut: a marker
   after the last whole call now sends no call of the turn (`docs/REDLITE_DEV89_CLIENTS.md`, section K2, which also
   names the cases that are still not caught).
+- **Test files side by side, and a port that was free a moment ago (dev89).** `tests/test_native_cli_options.py` takes a
+  free port, closes it and gives it to the launcher. With four test files at a time it failed once in ten runs: the
+  launcher exited 2, very likely because another process had the port by then (its message was not kept). It now runs
+  after the others, alone, and ten more runs passed (`docs/REDLITE_DEV89_CI.md`, J3).
 
 ## Not reached, blocked or not attempted
 

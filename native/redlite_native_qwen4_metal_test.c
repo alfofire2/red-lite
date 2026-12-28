@@ -18,6 +18,7 @@
 #include "redlite_native_qwen4_private.h"
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_engine_internal.h"
+#include "redmetal_topk.h"
 
 #include <libproc.h>
 #include <math.h>
@@ -680,6 +681,19 @@ out:
     return rc;
 }
 
+/* dev89: RL_METAL_MEMO as the run found it, put back after a part that sets it */
+typedef struct { char v[8]; int set; } memo_env;
+static memo_env memo_set(const char *value) {
+    memo_env was = { "", 0 };
+    const char *v = getenv("RL_METAL_MEMO");
+    if (v) { snprintf(was.v, sizeof(was.v), "%s", v); was.set = 1; }
+    setenv("RL_METAL_MEMO", value, 1);
+    return was;
+}
+static void memo_put_back(memo_env was) {
+    if (was.set) setenv("RL_METAL_MEMO", was.v, 1); else unsetenv("RL_METAL_MEMO");
+}
+
 /* dev88: what redlite-qwen4-server --idle-unload does: the state saved, the Metal backend and then the model closed, both
  * opened again in the same process, the state loaded, three times over. The logits of every chunk after a reload must be
  * those of a session that was never closed, bit for bit. */
@@ -690,7 +704,8 @@ static int cycle_check(const char *path, const rl_qwen4_fixture *fx) {
     rl_qwen4 *m = NULL;
     char *blob = NULL;
     size_t blob_len = 0;
-    int rc = 1;
+    int rc = 1, off = 0;
+    memo_env memo = { "", 0 };
     uint32_t toks[FIRST + CYCLES * NEXT];
     for (uint32_t i = 0; i < FIRST + CYCLES * NEXT; ++i) toks[i] = test_token(i);
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
@@ -715,6 +730,7 @@ static int cycle_check(const char *path, const rl_qwen4_fixture *fx) {
         fclose(f);
         if (!ok) YFAIL("cycle %u, save: %s", k, err);
         CLOSE();
+        if (k == 1) { memo = memo_set("0"); off = 1; }   /* dev89: one cycle of a real close and open, nothing kept */
         OPEN();
         f = fmemopen(blob, blob_len, "rb");
         ok = f && rl_qwen4_metal_state_load(m, 0, f, blob_len, err, sizeof(err));
@@ -723,6 +739,7 @@ static int cycle_check(const char *path, const rl_qwen4_fixture *fx) {
         if (rl_qwen4_metal_position(m) != at) YFAIL("cycle %u: position %u after the load, not %u", k, rl_qwen4_metal_position(m), at);
         if (!rl_qwen4_metal_prefill(m, toks + at, NEXT, lg, NULL, err, sizeof(err))) YFAIL("cycle %u, prefill: %s", k, err);
         if (memcmp(lg, ref[k], sizeof(lg)) != 0) YFAIL("cycle %u: the logits differ from the session that was never closed", k);
+        if (off) { memo_put_back(memo); off = 0; }
     }
 #undef CLOSE
 #undef OPEN
@@ -730,6 +747,7 @@ static int cycle_check(const char *path, const rl_qwen4_fixture *fx) {
     printf("redlite-qwen4 Metal reopen test: OK (3 cycles of save, close, open and load, logits bit-identical)\n");
     rc = 0;
 out:
+    if (off) memo_put_back(memo);
     free(blob);
     rl_qwen4_metal_close(m);
     rl_qwen4_close(m);
@@ -791,7 +809,9 @@ static int footprint_check(void) {
     pthread_t t;
     void *ok = NULL;
     CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)) && rl_qwen4_fixture_write(path, "qwen4exp", &fixture, 0u), "cannot write the fixture");
+    const memo_env memo = memo_set("0");   /* dev89: a real close and open: nothing kept */
     const int ran = pthread_create(&t, NULL, footprint_run, path) == 0 && pthread_join(t, &ok) == 0;
+    memo_put_back(memo);
     rl_qwen4_fixture_temp_remove(path);
     CHECK(ran, "no thread");
     return ok ? 0 : 1;
@@ -1594,6 +1614,49 @@ static int suite(void) {
     return rc4;
 }
 
+/* dev89: what one open and close of the backend compiles (redmetal_memo.h) */
+static int memo_open(const char *path, uint64_t *compiled) {
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    const uint64_t before = redmetal_memo_compiles();
+    const int ok = rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)) && rl_qwen4_metal_open(m, 64u, err, sizeof(err));
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    *compiled = redmetal_memo_compiles() - before;
+    if (!ok) fprintf(stderr, "qwen4 metal test failed: memo: %s\n", err);
+    return ok;
+}
+
+/* With RL_METAL_MEMO=1 the second open compiles nothing; without it both compile as much; the other K/V precision is
+ * other text, so it compiles again. Runs after footprint_check, which keeps nothing: the memo is empty. */
+static int memo_check(void) {
+    char path[256];
+    uint64_t first = 0, second = 0, off1 = 0, off2 = 0, half = 0;
+    rl_qwen4_fixture fx = fixture;   /* MTP and positions past the indexer's top-k: the verify pass is compiled too */
+    fx.mtp = 1; fx.idx_top_k = 32u;
+    CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)) && rl_qwen4_fixture_write(path, "qwen4exp", &fx, 0u), "cannot write the fixture");
+    setenv("RL_QWEN4_KV_F16", "0", 1);
+    rl_kv_set_half(0);
+    memo_env memo = memo_set("1");
+    int ok = memo_open(path, &first) && memo_open(path, &second);
+    setenv("RL_METAL_MEMO", "0", 1);
+    ok = ok && memo_open(path, &off1) && memo_open(path, &off2);
+    setenv("RL_METAL_MEMO", "1", 1);
+    setenv("RL_QWEN4_KV_F16", "1", 1);
+    rl_kv_set_half(1);
+    ok = ok && memo_open(path, &half);
+    memo_put_back(memo);
+    rl_qwen4_fixture_temp_remove(path);
+    CHECK(ok, "memo: an open failed");
+    CHECK(first > 0u, "memo: the first open compiled nothing");
+    CHECK(second == 0u, "memo: the second open compiled %llu", (unsigned long long)second);
+    CHECK(off1 > 0u && off1 == off2, "memo: with RL_METAL_MEMO=0 the opens compiled %llu and %llu", (unsigned long long)off1, (unsigned long long)off2);
+    CHECK(half > 0u, "memo: K and V in half compiled nothing: a float32 kernel was reused");
+    printf("redlite-qwen4 Metal memo test: OK (%llu compilations on the first open, 0 on the second, %llu per open without RL_METAL_MEMO, %llu in half)\n",
+           (unsigned long long)first, (unsigned long long)off1, (unsigned long long)half);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
         CHECK(rl_qwen4_fixture_write(argv[2], "qwen4exp", &fixture, 0u), "cannot write %s", argv[2]);
@@ -1601,7 +1664,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);   /* in a pipe too: local_ci.sh stamps each line, a buffered suite came out as one silence before its first line */
-    if (footprint_check()) return 1;
+    if (footprint_check() || memo_check()) return 1;
+    setenv("RL_METAL_MEMO", "1", 0);   /* dev89: the rest keeps what it compiles (redmetal_memo.h); RL_METAL_MEMO=0 outside wins */
     for (int half = 0; half < 2; ++half) {
         setenv("RL_QWEN4_KV_F16", half ? "1" : "0", 1);
         rl_kv_set_half(half);

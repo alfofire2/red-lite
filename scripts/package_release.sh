@@ -179,7 +179,30 @@ path, or serve with \`--native\`. A server \`redlite delegate\` starts by itself
 given \`--native\` (or \`REDLITE_DELEGATE_NATIVE=1\`): \`redlite delegate --native --build ista-iq3s --cwd DIR "TASK"\`.
 \`redlite doctor\` lists what it finds.
 
-Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
+## Update and remove
+
+Update: unpack the new tarball and point the PATH line at it. Then, only if you use them:
+\`redlite setup-claude-code\` (the Claude Code skill is a copy) and \`redlite service restart\`.
+
+Remove, in this order, because the first two steps need the \`redlite\` command:
+
+1. \`redlite service uninstall\`, the login service.
+2. \`redlite gpu-limit --off\`, only if you ran \`redlite gpu-limit\` (it asks for your password).
+3. The folder ~/.claude/skills/redlite-worker (with \`--project\`: the one under that project's .claude/).
+4. The provider \`redlite-qwen4\` or \`redlite\` in pi's models.json (~/.pi/agent/models.json).
+5. This folder and its PATH line.
+6. The models, tens of GB: ~/.redlite/models, or the folder in \`REDLITE_MODELS\`.
+7. ~/.cache/redlite and ~/Library/Logs/redlite, and any \`--state-dir\` folder you made.
+
+When this folder is already gone, what is left of the first two steps (the GPU limit itself goes at the next
+restart):
+
+    sudo launchctl bootout system/com.redlite.gpulimit
+    sudo rm /Library/LaunchDaemons/com.redlite.gpulimit.plist
+    launchctl bootout gui/\$(id -u)/com.redlite.server
+    rm ~/Library/LaunchAgents/com.redlite.server.plist
+
+Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
 The formula has no bottle, so Homebrew wants Command Line Tools that support your macOS: if it says they are too old,
 update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF
