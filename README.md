@@ -273,7 +273,7 @@ model's own summary, the files it changed and the run's numbers.
   limit, 1 nothing could start (pi missing,
   no server) or another server holds the port, 2 a wrong option, a missing key file or an unknown build to start
   (nothing started, no report),
-  129, 130 or 143 interrupted (from 0.12.0);
+  129, 130 or 143 interrupted (from 0.12.0 pi and its commands are stopped too);
   `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**

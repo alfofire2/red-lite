@@ -86,14 +86,16 @@ The server in daily use (dev88 and the first part of dev89), measured on the M4 
 with ISTA-DASLab's IQ3_S. The project is called Red Lite from this release on. llama.cpp stays the default engine
 of `redlite serve --qwen4`.
 
-- **Memory that follows the conversation:** a 21,579-token prompt peaks at 21.25 GiB, 26.02 before, with the same
-  output ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md)).
+- **Memory that follows the conversation:** a 21,579-token prompt with one draft peaks at 21.25 GiB, against 26.02 with
+  the whole context at the start, with the same output
+  ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md)).
 - **`--idle-unload` in the native Qwen4 server** and a login service; the service was never installed on a Mac
   ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)).
-- **Tool calls:** calls followed by text and typed arguments behind `$ref` or `anyOf` arrive whole; when a call may
-  have been cut, none of that answer is sent ([REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md)).
-- **A server core reviewed and fuzzed:** no request from a foreign web page without an API key, a slow client holds
-  nobody up ([REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md), [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md)).
+- **Tool calls:** calls followed by text arrive, and typed arguments behind `$ref` or `anyOf` keep their type; when a
+  call may have been cut, none of that answer is sent ([REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md)).
+- **A server core reviewed and fuzzed:** no request from a foreign web page without an API key, one slow client
+  no longer holds up the others ([REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md),
+  [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md)).
 - **Installing:** a `redlite` command in the tarball, free space checked before a download, a cut model file refused.
 
 ## Next
