@@ -425,6 +425,38 @@ class LauncherErrorsTests(unittest.TestCase):
                                                "redlite download mtp)\n")
                 (Path(d) / resolve_variant("24gb").filename).write_bytes(b"GGUF")
 
+    def test_a_missing_native_engine(self):
+        """dev89: an installed copy has no make: the message names the binary and what puts it on PATH."""
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from redlite import runner
+        with tempfile.TemporaryDirectory() as d:
+            root, model = Path(d) / "root", Path(d) / "m.gguf"
+            model.write_bytes(b"GGUF")
+            qwen4 = Path(d) / "Qwen4-35B-A3B-X-00001-of-00002.gguf"   # with its part 2: no n-gram table to borrow
+            for part in (qwen4, qwen4.with_name("Qwen4-35B-A3B-X-00002-of-00002.gguf")):
+                part.write_bytes(b"GGUF")
+            empty = Path(d) / "empty"
+            empty.mkdir()
+            script = root / "scripts" / "bootstrap_macos.sh"
+            with mock.patch.multiple(runner, ROOT=root, REDMETAL_BIN=root / ".deps" / "redmetal"), \
+                    mock.patch.dict(os.environ, {"PATH": str(empty)}):
+                for checkout in (False, True):
+                    if checkout:
+                        script.parent.mkdir(parents=True)
+                        script.write_text("#!/bin/sh\n")
+                    for command, name in ((["chat", str(model)], "redlite-generate"),
+                                          (["serve", str(model), "--native"], "redlite-server"),
+                                          (["serve", "--qwen4", str(qwen4), "--native"], "redlite-qwen4-server")):
+                        with self.subTest(checkout=checkout, command=command):
+                            r = self.main(*command, "--dry-run")
+                            self.assertOneLine(r, *([f"{name} is not built. Run: make native"] if checkout else
+                                                    [f"{name} is not on PATH: add the bin folder of the release "
+                                                     "tarball to PATH, or reinstall with brew reinstall redlite"]))
+                            self.assertEqual("make" in r[2], checkout)
+
     def test_a_missing_llama_cpp_engine(self):
         """The advice fits the installation: bootstrap in a checkout, the native commands in an installed copy."""
         import tempfile

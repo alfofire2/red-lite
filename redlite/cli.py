@@ -810,8 +810,8 @@ def cmd_chat(args) -> int:
             batch=batch, json_stats=args.json, min_p=args.min_p,
             mtp=mtp, steer=_steer_args(args), mtp_max_context=native_mtp_max_context(hw.ram_bytes), lookup=lookup,
         )
-    except FileNotFoundError:
-        _die("Native Red Lite runtime not built. Run: make native")
+    except FileNotFoundError as e:
+        _die(str(e))
 
 
 # dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
@@ -937,9 +937,8 @@ def _qwen4_cmd(args) -> list[str]:
             return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
                                            cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv,
                                            args.idle_unload)
-        except FileNotFoundError:
-            _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
-                 "scripts/build_qwen4_server.sh)")
+        except FileNotFoundError as e:
+            _die(str(e))
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
@@ -1194,8 +1193,8 @@ def _serve_native(args) -> int:
             batch=batch, dry_run=args.dry_run, mtp=mtp, mtp_max_context=native_mtp_max_context(hw.ram_bytes),
             steer=_steer_args(args), parallel=args.parallel, lookup=lookup, api_key_file=key,
         )
-    except FileNotFoundError:
-        _die("Native Red Lite server not built. Run: make native")
+    except FileNotFoundError as e:
+        _die(str(e))
 
 
 def cmd_bench(args) -> int:

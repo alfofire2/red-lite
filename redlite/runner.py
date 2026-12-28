@@ -20,14 +20,20 @@ QWEN4_MODEL_ID = "qwen4-35b-a3b"                                # the id the ser
 
 
 class EngineMissing(FileNotFoundError):
-    """dev88: an engine binary is not there. cli.main ends in its message, which fits the llama.cpp engines; the
-    commands of the native runtime catch it first and name their own binary."""
+    """dev88: an engine binary is not there. cli.main ends in its message. Without a name it fits the llama.cpp
+    engines; dev89: with one it names a binary of the native runtime. Both fit a checkout or an installed copy."""
 
-    def __init__(self) -> None:
-        super().__init__("No compatible engine binary found. Run: redlite bootstrap"
-                         if (ROOT / "scripts" / "bootstrap_macos.sh").is_file() else
-                         "The llama.cpp engines are not part of an installed copy. With Red Lite's own runtime: "
-                         "redlite chat MODEL, or redlite serve --native MODEL")
+    def __init__(self, name: str | None = None) -> None:
+        checkout = (ROOT / "scripts" / "bootstrap_macos.sh").is_file()
+        if name:
+            msg = (f"{name} is not built. Run: make native" if checkout else
+                   f"{name} is not on PATH: add the bin folder of the release tarball to PATH, or reinstall with "
+                   "brew reinstall redlite")
+        else:
+            msg = ("No compatible engine binary found. Run: redlite bootstrap" if checkout else
+                   "The llama.cpp engines are not part of an installed copy. With Red Lite's own runtime: "
+                   "redlite chat MODEL, or redlite serve --native MODEL")
+        super().__init__(msg)
 
 
 def _first_existing(paths: Iterable[Path]) -> Path:
@@ -52,7 +58,10 @@ def oversized_cli() -> Path:
 def _native(name: str) -> Path:
     """dev57: the native binary from a source checkout (.deps/redmetal), else from PATH (Homebrew, release tarball)."""
     found = shutil.which(name)
-    return _first_existing([REDMETAL_BIN / name] + ([Path(found)] if found else []))
+    try:
+        return _first_existing([REDMETAL_BIN / name] + ([Path(found)] if found else []))
+    except EngineMissing:
+        raise EngineMissing(name) from None
 
 
 def native_generate() -> Path:
