@@ -212,7 +212,7 @@ fuzz but the stall one).
 - **An empty answer** is also accepted when the body is shorter than its `Content-Length`: `read_request` gives up on
   a body that ends early ("connection unusable").
 - **`HTTP/1.1 100 Continue`** may come before the answer to a request with `Expect` (`docs/REDLITE_DEV88_CLIENTS.md`,
-  and a test of `test_native_server_clients.py`).
+  and a test of `test_native_server_clients2.py`).
 - **`x-api-key: KEY`** carries the key as `Authorization` does, and `GET /v1/health` needs none
   (`redlite_native_server.h`, `test_native_server_anthropic.py`, `test_native_server.py`).
 - **The 30 % of the key round** is of the cases that carry the key: only one in four gets the right header line (some

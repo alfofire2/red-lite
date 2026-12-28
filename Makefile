@@ -7,7 +7,7 @@ bootstrap:
 	./scripts/bootstrap_macos.sh
 
 test:
-	PYTHONPATH=. python3 -m unittest discover -s tests -v
+	PYTHONPATH=. python3 scripts/dev/run_tests.py
 
 install:
 	./scripts/install.sh

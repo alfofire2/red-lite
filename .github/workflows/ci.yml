@@ -124,19 +124,24 @@ jobs:
           PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_native_cli_options.py' -v 2>&1 | tee options.log
           if grep -n 'is not built' options.log; then echo "::error::a tool was not built: a test was skipped"; exit 1; fi
 
-      # this says where the time of the long steps went on this runner. In make test
-      # (run with -v) the name in brackets is the test that ended with that line: with a docstring the line has only that.
-      - name: Silences in the logs of make native, make sanitize (5 s or more) and make test (2 s or more)
+      # this says where the time of the long steps went on this runner. make sanitize and make test run the test files
+      # side by side (scripts/dev/run_tests.py) and print each one whole when it ends, so their time is on the lines
+      # "== FILE (S s)"; a silence says nothing about a test
+      - name: Silences in the logs of make native and make sanitize (5 s or more), time of each test file
         if: always()
         shell: bash
         run: |
           for step in native sanitize test; do
             f="${TMPDIR:-/tmp}/redlite-local-ci/$step.log"; [ -f "$f" ] || continue
-            min=5; if [ "$step" = test ]; then min=2; fi
-            echo "== $step: seconds of silence before a line"
-            awk -v min="$min" '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; if (s < p) s += 86400
-                   if (NR > 1 && s - p >= min) printf "%5d  %s\n", s - p, substr($0, 1, 150) (n && !/ test_/ ? "  [" n "]" : ""); p = s
-                   if ($2 ~ /^test_/) n = $2 }' "$f"
+            if [ "$step" != test ]; then
+              echo "== $step: seconds of silence before a line"
+              awk '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; if (s < p) s += 86400
+                     if (NR > 1 && s - p >= 5) printf "%5d  %s\n", s - p, substr($0, 1, 150); p = s }' "$f"
+            fi
+            if [ "$step" != native ]; then
+              echo "== $step: seconds of each test file"
+              grep -E '^[0-9:]+ == test[^ ]*\.py \([0-9]+ s\)$' "$f" || true
+            fi
           done
 
       # every open of the first Qwen4 Metal suite of a log, the median of every field, and the figure of J4's rule

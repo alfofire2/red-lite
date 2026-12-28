@@ -31,7 +31,7 @@ Version is duplicated in `VERSION`, `pyproject.toml` and `redlite/__init__.py`; 
 ```bash
 ./scripts/install.sh            # pip install -e . ; exposes redlite, redlite-stream, redlite-ffn, redlite-topk
 ./bin/redlite doctor            # run the CLI without installing (sets PYTHONPATH)
-make test                       # PYTHONPATH=. python3 -m unittest discover -s tests -v
+make test                       # PYTHONPATH=. python3 scripts/dev/run_tests.py: each test file in a process of its own, four at a time (dev89; -j N, --dir DIR, PATTERN); test_gpu_job.py and test_native_cli_options.py alone, after the others
 PYTHONPATH=. python3 -m unittest tests.test_planner.PlannerTests.test_24gb_18gib_model_prefers_metal   # single test
 ruff check redlite tests --select E9,F63,F7,F82   # the only lint CI enforces (fatal errors only)
 make redmetal                   # build .deps/redmetal/libredmetal.dylib (ctypes bridge for the Python dev CLIs; macOS only)
