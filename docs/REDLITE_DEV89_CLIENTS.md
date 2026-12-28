@@ -312,8 +312,8 @@ Where the code differs from the plan's words:
 - **All clients pause together** once in a round, for 1.2 s. The plan gave this for the case that the model never
   unloads: without the pause, 200 rounds had 0 unloads and 0 failed loads. The stop flag is set 100 to 500 ms after
   the pause, and in a quarter of the rounds during it, not at 500 to 2500 ms.
-- **T2 excuses more than the plan's two cases**: a request the server had not read when the stop flag was set is closed
-  without an answer (the core does that on purpose), and a reset may follow the two answers the server gives before it
+- **T2 excuses more than the plan's two cases**: a request the server had not read when the stop flag was set is
+  closed without an answer (the core does that on purpose), and a reset may follow the two answers the server gives before it
   has the request (the 503 of a busy server and, for a request sent in pieces, the 408).
 - **T1 also checks** that no backend call is still running when `rl_server_run` returns: this is what names the first
   planted defect, where the sanitizers only report a crash, and not every time.
@@ -351,8 +351,8 @@ The answer is that one call. The rules:
 ### The ids of the prefix
 
 Checked before the server change (CPU tokenizer of ISTA IQ3_S, Apple M4 Max 48 GiB, 2026-12-28): the ids of the
-prefix, tokenized alone, are found once in the ids of the next turn's history, for seven tool names, with arguments and
-without. So the next turn extends what the state holds.
+prefix, tokenized alone, are found once in the ids of the next turn's history, for seven tool names, with arguments
+and without. So the next turn extends what the state holds.
 
 ### Tests
 
