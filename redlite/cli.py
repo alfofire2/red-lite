@@ -539,11 +539,13 @@ def _gpu_limit_files(model=None) -> list:
 def _default_limit_advice(hw, model=None, command: str = "") -> str | None:
     """dev89: below 40 GiB, when by their size all these files may fit at macOS's default limit (32 and 36 GiB), what to
     try instead of raising the limit; None otherwise. Not measured: that default is not known on these Macs."""
-    from .planner import native_full_residency_fits
+    from .planner import NATIVE_CODER_SMALL, native_full_residency_fits
     files = _gpu_limit_files(model)
     if hw.ram_gib >= 40 or not files or not all(native_full_residency_fits(hw.ram_bytes, res) for _, res in files):
         return None
     path, res = files[0]
+    if command and path.name in NATIVE_CODER_SMALL:   # `redlite chat` alone does not look for a coder file
+        command += "--coder "
     return (f"by its size every expert of {path.name} may fit at the default limit on this Mac (not measured on one): "
             f"try {command}--cache-mib {res.cache_mib}")
 

@@ -683,6 +683,11 @@ class GpuLimitNeedTests(unittest.TestCase):
                     cli._print_gpu_advice(_hw(ram), 0)
                 self.assertEqual(doctor.getvalue(), f"{advice}redlite chat --cache-mib 16992\n")
 
+    def test_the_advice_for_a_coder_file_alone_finds_it(self):
+        with self._mac(self.CF2, ram_gib=32):
+            self.assertIn("try redlite chat --coder --cache-mib 16992", cli._no_gpu_limit_reason(_hw(32)))
+            self.assertIn("--cache-mib 16992", self._main("chat", "--coder", "--cache-mib", "16992"))
+
     def test_boot_rewrites_a_lower_value(self):
         def boot(daemon: str) -> str:
             with self._mac(self.IQ2, self.HEAD, wired=22000) as d:

@@ -444,6 +444,19 @@ makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic`
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
 
+**Memory policy below 40 GiB (dev89).** Computed from the planner and tested with faked hardware; nothing here was
+measured on a Mac of 24, 32 or 36 GiB.
+
+- `redlite gpu-limit` gives a value that holds a 64K window with the half KV cache and, with the MTP head, MTP at 16K.
+  It counts the Qwen3-Coder-Next files too: with only one of them it used to find no model. On 32 and 36 GiB it sets
+  nothing and suggests `--cache-mib N`. `--boot` rewrites a daemon that holds a lower value and does not lower a higher
+  limit in force. A tip names the limit that a longer context needs.
+- `redlite serve --qwen4 --native` warns about the memory of a full context below 40 GiB as well.
+- `redlite serve --qwen4` through llama.cpp, `redlite delegate` and `redlite setup-pi --qwen4` use a context of at most
+  32768 there, where they took up to 262144 and 131072. pi is told 32768 also when a server with a larger context is
+  already running: pass `--context`.
+- Under a raised GPU limit MTP is turned off when it does not fit, also with `--batch`.
+
 **Five agent runs per engine (dev88).** Ten coding tasks with hidden tests, done by Qwen4 through `redlite delegate`:
 the native server passed 8, 8, 10, 7 and 9, llama.cpp 7, 7, 10, 8 and 10 (Apple M4 Max 48 GiB, 2026-12-27 and
 2026-12-28), a mean of 8.4 for both. The single pair of runs at 0.11.0 (10 against 8) lies in the range of these
