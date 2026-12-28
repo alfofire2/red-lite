@@ -105,7 +105,7 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
 | `--port P` | 8080, or `REDLITE_PORT` | the server's port |
-| `--context N` | 131072 (`--native` on a Mac under 40 GiB of RAM: 65536) | the context of a server this command starts, and the window pi is told: with a running server that has less, pass its value |
+| `--context N` | 131072 (on a Mac under 40 GiB of RAM: 32768, with `--native` 65536) | the context of a server this command starts, and the window pi is told: with a running server that has less, pass its value |
 | `--native` | `REDLITE_DELEGATE_NATIVE=1` | a server this command starts is Red Lite's (`serve --qwen4 --native`) |
 | `--state-dir DIR` | none | with `--native`: that server keeps state checkpoints in DIR |
 | `--api-key-file FILE` | none | the server's key file, for a running or a started server (section 2) |
@@ -174,7 +174,8 @@ other user of the Mac reads them (dev88).
 below) unless `--context` says otherwise. `--state-dir DIR`
 is passed on to it and is an error without `--native`; `--idle-unload` (or `REDLITE_DELEGATE_IDLE_UNLOAD`) is passed on
 too (dev88). A server already running on the port is used as it is; pass `--context N` when it
-runs with less than 131072, so that pi is told the right window.
+runs with less than 131072, so that pi is told the right window. On a Mac under 40 GiB of RAM pi is told 32768 without
+`--native` (dev89), also when the running server has a larger context.
 
 `--api-key-file FILE` checks the file as `serve` does, gives pi the command `!head -n 1 FILE` (as
 `setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option.
@@ -214,7 +215,8 @@ the skill quotes.
 
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context
-defaults to 262144, llama.cpp's; pass `--context 131072` for the native server. Then
+defaults to 262144, llama.cpp's, or to 32768 on a Mac under 40 GiB of RAM that also runs the server (a loopback
+`--host`, no `--base-url`); pass `--context 131072` for the native server. Then
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
 template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
 top-p 0.8, presence penalty 1.5 with thinking off.
@@ -295,7 +297,8 @@ The catalog fetches part 1 only: ISTA-DASLab ships its n-gram table as BF16 (41.
 Swift's Q4_K_XL part 2 is the same file as unsloth's (below). When part 2 is not next to part 1,
 the launcher passes the smallest `*-00002-of-00002.gguf` under `models/qwen4/` to llama-server as `--ple`, and stops
 with a message when there is none. They get a 131072 context, the one the xhard runs used (sections 8 and 9);
-262144 was not tried with them.
+262144 was not tried with them. Below 40 GiB of RAM llama.cpp is started with at most 32768 whatever the build
+(dev89; untested there too).
 
 **The lent table is the same tensor.** Swift's published sha256 of its Q4_K_XL part 2 equals unsloth's UD-Q4_K_XL
 part 2 (11,520,258,240 bytes): the fine-tune did not change the table. On the M4 Max, unsloth's UD-Q4_K_XL and
@@ -788,8 +791,9 @@ four efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are t
 `POST /v1/messages`, the Anthropic Messages endpoint (no images, no token counting; tried with one Claude Code task only,
 no Anthropic SDK client; [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md)). `redlite delegate` finds a running server
 on its port, and from 0.11.0 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) starts this one itself
-(section 1). With `--native` the window it tells pi is the native server's default; without it 131072, so pass
-`--context` when a running native server has less (for pi by hand, `redlite setup-pi --qwen4 --context 131072`).
+(section 1). With `--native` the window it tells pi is the native server's default; without it 131072 (32768 on a
+Mac under 40 GiB of RAM), so pass `--context` when a running
+native server has less (for pi by hand, `redlite setup-pi --qwen4 --context 131072`).
 
 The launcher's defaults from 0.11.0 on a Mac of 40 GiB or more: a 131,072 context (65,536 before, and still below 40 GiB,
 [REDLITE_DEV87_CONTEXT.md](REDLITE_DEV87_CONTEXT.md)), 18432 MiB of expert cache, and MTP with two drafts behind a

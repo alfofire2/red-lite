@@ -733,6 +733,7 @@ class StartedServerTests(unittest.TestCase):
         seen = {}
         with mock.patch.object(service, "installed_command", return_value=command), \
                 mock.patch.object(service, "loaded", return_value=True), \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(ram_bytes=48 * 1024 ** 3)), \
                 mock.patch.object(worker, "delegate", side_effect=lambda task, cwd, **kw: seen.update(kw) or
                                   {"ok": True, "error": "x"}), \
                 mock.patch.object(worker, "format_report", return_value=""), \
@@ -918,6 +919,11 @@ class DelegateNativeAndKeyTests(unittest.TestCase):
             except SystemExit:
                 pass
         return seen, err.getvalue()
+
+    def test_delegate_context_below_40_gib(self):
+        self.assertEqual(self.run_cli([], {}, ram_gib=24)[0]["context"], 32768)
+        self.assertEqual(self.run_cli([], {}, ram_gib=48)[0]["context"], 131072)
+        self.assertEqual(self.run_cli(["--native"], {}, ram_gib=24)[0]["context"], 65536)
 
     def test_context_native_state_dir_and_errors(self):
         seen, _ = self.run_cli([])

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import ALIASES, VARIANTS, resolve_variant
-from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
+from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, QWEN4_SMALL_CONTEXT, native_defaults, native_mtp_max_context,
                       native_plan_context, plan_for, qwen4_context, qwen4_models, qwen4_table, refuse_qwen4,
                       resolve_qwen4_model, select_coder_model, select_native_model, select_qwen4_model,
                       select_qwen4_native_model)
@@ -315,6 +315,10 @@ def cmd_setup_pi(args) -> int:
     qwen4 = getattr(args, "qwen4", False)
     name = "redlite-qwen4" if qwen4 else "redlite"
     context = args.context or (262144 if qwen4 else 65536)
+    # dev89: it must agree with the server's window; of another Mac's server this one does not know the memory
+    if (qwen4 and not args.context and args.base_url is None and _loopback(args.host)
+            and detect(ROOT).ram_bytes / GIB < 40):
+        context = QWEN4_SMALL_CONTEXT
     base = None
     if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
         base = args.base_url.rstrip("/")
@@ -953,7 +957,7 @@ def _qwen4_cmd(args) -> list[str]:
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
     if args.kv and not getattr(args, "native", False):
         _die("--kv with --qwen4 is an option of the native server: add --native")
-    context = args.context or qwen4_context(model)
+    context = args.context or qwen4_context(model, hw.ram_bytes)
     ple = qwen4_table(model, NATIVE_MODELS_DIR)
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
@@ -1145,7 +1149,9 @@ def cmd_delegate(args) -> int:
         if not Path(kw["state_dir"]).is_dir():
             _die(f"--state-dir {args.state_dir}: not a directory")
     if kw["context"] is None:
-        kw["context"] = qwen4_native_context(detect(ROOT).ram_bytes) if args.native else 131072
+        ram = detect(ROOT).ram_bytes
+        kw["context"] = (qwen4_native_context(ram) if args.native
+                         else 131072 if ram / GIB >= 40 else QWEN4_SMALL_CONTEXT)
     kw.update(native=args.native, api_key_file=_api_key_file(args))
     if served:
         given = [flag for flag, value in (("--build", args.build), ("--context", args.context), ("--native", args.native),
@@ -1368,7 +1374,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "(\"apiKey\": \"!head -n 1 FILE\"), the key itself is not written to models.json")
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
     s.add_argument("--context", type=int, default=None,
-                   help="the --context the server runs with (default 65536; --qwen4: 262144)")
+                   help="the --context the server runs with (default 65536; --qwen4: 262144, or 32768 on a Mac under 40 GiB "
+                        "of RAM when the server is on it, that is --host a loopback address and no --base-url)")
     s.add_argument("--qwen4", action="store_true",
                    help="write the provider redlite-qwen4 for redlite serve --qwen4 (with or without --native) instead")
     s.set_defaults(func=cmd_setup_pi)
@@ -1439,7 +1446,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
                                  "best build for this Mac)",
                    context_help="context positions (default: the plan's; --native 4096; --qwen4 the build's, 262144 for "
-                                "UD-Q4_K_XL; --qwen4 --native 131072, 65536 below 40 GiB of RAM)")
+                                "UD-Q4_K_XL, at most 32768 below 40 GiB of RAM; --qwen4 --native 131072, 65536 below 40 GiB)")
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
@@ -1541,8 +1548,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=_env_number("REDLITE_PORT", "--port", "a number") or 8080,
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=None,
-                   help="context of a server this command starts, and the window pi is told (default 131072; with "
-                        "--native on a Mac under 40 GiB of RAM 65536; with a running server that has less, pass its value)")
+                   help="context of a server this command starts, and the window pi is told (default 131072; on a Mac "
+                        "under 40 GiB of RAM 32768, with --native 65536; with a running server that has less, pass its "
+                        "value)")
     s.add_argument("--native", action="store_true", default=os.environ.get("REDLITE_DELEGATE_NATIVE") == "1",
                    help="a server this command starts is Red Lite's own (redlite serve --qwen4 --native), not llama.cpp "
                         "(default: REDLITE_DELEGATE_NATIVE=1)")

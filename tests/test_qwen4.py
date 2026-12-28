@@ -1,6 +1,7 @@
 """dev86: Qwen4-35B-A3B in the launcher (model-free: file selection, the llama-server command, pi's provider)."""
 import errno
 import io
+import json
 import os
 import socket
 import subprocess
@@ -284,6 +285,39 @@ class Qwen4Tests(unittest.TestCase):
         self.assertNotIn("smaller --cache-mib", text)
         self.assertIn("warning", dry_run(16))
         self.assertIn("smaller --cache-mib", dry_run(24, "--context", "262144", "--cache-mib", "8192"))
+
+    def test_the_context_below_40_gib(self):
+        """dev89 L3: through llama.cpp a Mac under 40 GiB gets at most 32768"""
+        def dry_run(ram_gib, *extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=ram_gib * GIB)), \
+                    mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf"
+                model.write_bytes(b"x")
+                self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+        self.assertIn(" -c 32768 ", dry_run(24))
+        self.assertIn(" -c 262144 ", dry_run(48))
+        self.assertIn(" -c 65536 ", dry_run(24, "--context", "65536"))
+
+    def test_setup_pi_context_below_40_gib(self):
+        def setup(ram_gib, *extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": d}), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(ram_bytes=ram_gib * GIB)), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(cli.main(["setup-pi", "--qwen4", *extra]), 0)
+                provider = json.loads((Path(d) / "models.json").read_text())["providers"]["redlite-qwen4"]
+            return provider["models"][0]["contextWindow"], out.getvalue()
+        context, text = setup(24)
+        self.assertEqual(context, 32768)
+        self.assertIn("redlite serve --qwen4 --context 32768", text)
+        self.assertEqual(setup(48)[0], 262144)
+        self.assertEqual(setup(24, "--host", "mac.local")[0], 262144)
+        self.assertEqual(setup(24, "--base-url", "https://m.example/v1")[0], 262144)
+        self.assertEqual(setup(24, "--context", "65536")[0], 65536)
 
     def test_idle_unload_needs_qwen4(self):
         for argv in (["serve", "--native", "--idle-unload", "30"], ["serve", "m.gguf", "--idle-unload", "30"]):

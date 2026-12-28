@@ -464,8 +464,14 @@ def resolve_qwen4_model(models_dir: str | Path, name: str) -> Path:
                      f"Present:\n  {listing}")
 
 
-def qwen4_context(model: str | Path) -> int:
-    return next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), 32768)
+QWEN4_SMALL_CONTEXT = 32768   # dev89: the most llama.cpp is started with below 40 GiB of RAM; untested there too
+
+
+def qwen4_context(model: str | Path, ram_bytes: int | None = None) -> int:
+    context = next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), QWEN4_SMALL_CONTEXT)
+    if ram_bytes is not None and ram_bytes / GIB < NATIVE_FULL_RESIDENCY_MIN_RAM_GIB:
+        return min(context, QWEN4_SMALL_CONTEXT)
+    return context
 
 
 NATIVE_MTP_FILE = "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf"
