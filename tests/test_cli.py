@@ -491,13 +491,3 @@ class StartFolderTests(unittest.TestCase):
         r = run_in_shadow(cmd[:cmd.index("serve")] + ["--help"], PYTHONPATH=str(Path(worker.__file__).resolve().parents[1]))
         self.assertClean(r)
         self.assertIn("usage: redlite ", r[0].stdout)
-
-    def test_the_alias_of_the_readme(self):
-        import re
-        from pathlib import Path
-        from shadow_cwd import run_in_shadow
-        root = Path(__file__).resolve().parents[1]
-        alias = re.search(r'^alias redlite="[^"]*"', (root / "README.md").read_text(), re.M).group(0)
-        self.assertNotIn("-m redlite", alias)
-        alias = re.sub(r"\$PWD/redlite-[\w.-]+/python", str(root), alias)
-        self.assertClean(run_in_shadow(alias + "\nredlite delegate --help\n"))

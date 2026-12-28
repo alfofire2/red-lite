@@ -91,15 +91,14 @@ Download `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the
 shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
 tar -xzf redlite-0.11.0-macos-arm64.tar.gz
 xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
-export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -I -c 'import sys; \
-sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
-$PWD/redlite-0.11.0-macos-arm64/python"   # the launcher
+export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # redlite and the native binaries
 redlite doctor
 ```
 
-To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
-go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+To keep it, put the `export` line in your shell's profile (`~/.zshrc`) with the folder's full path in place of
+`$PWD`, for example `export PATH="$HOME/.../redlite-0.11.0-macos-arm64/bin:$PATH"`. A symbolic link to `bin/redlite`
+works, a copy does not, because the script looks for the files next to it. Models go to `~/.redlite/models`
+(`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
 `redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
 huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
 `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the

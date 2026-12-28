@@ -152,6 +152,8 @@ assert_tarball() {
   got="$(awk '$1=="commit"{print $2}' "$info")" || got=""
   [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, the checks were made on $short"
 
+  [[ -f "$UNPACK/$NAME/bin/redlite" && -x "$UNPACK/$NAME/bin/redlite" ]] || die "the tarball has no executable bin/redlite"
+
   # what the linker did: BUILDINFO's minos line only repeats the variable
   for b in redlite-generate redlite-server redlite-engine redlite-qwen4 redlite-qwen4-server; do
     m="$(vtool -show-build "$UNPACK/$NAME/bin/$b" 2>/dev/null | awk '$1=="minos"{print $2}')" || m=""

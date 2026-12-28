@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -45,6 +46,7 @@ cd "$(dirname "$0")/.."
 mkdir -p .deps/{NAME}/bin dist
 if [[ "${{FAKE_MOVE:-}}" == before ]]; then git commit -q --allow-empty -m moved; git push -q origin main; fi
 for b in {BINARIES}; do echo x > .deps/{NAME}/bin/$b; done
+if [[ -z "${{FAKE_NO_COMMAND:-}}" ]]; then echo x > .deps/{NAME}/bin/redlite; chmod 755 .deps/{NAME}/bin/redlite; fi
 printf 'version  %s\\ncommit   %s\\nminos    14.0\\n' "${{FAKE_VERSION:-{V}}}" "${{FAKE_COMMIT:-$(git rev-parse --short HEAD)}}" > .deps/{NAME}/BUILDINFO
 if [[ "${{FAKE_MOVE:-}}" == after ]]; then git commit -q --allow-empty -m moved; fi
 if [[ -n "${{FAKE_NO_BUILDINFO:-}}" ]]; then rm .deps/{NAME}/BUILDINFO; fi
@@ -234,6 +236,9 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(list((self.repo / "dist").iterdir()), [])
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+    def test_a_tarball_without_the_redlite_command_is_refused(self):
+        self.refused("the tarball has no executable bin/redlite", "build", V, FAKE_NO_COMMAND="1")
+
     def test_build_refuses_when_head_moves_during_the_build(self):
         for when in ("before", "after"):   # BUILDINFO is written: "before" gives it the new commit
             self.git("push", "-q", "origin", "main")
@@ -302,6 +307,8 @@ class ReleaseScriptTests(unittest.TestCase):
 class PackageCopyTests(unittest.TestCase):
     """The real package_release.sh --no-build in a temporary repository, with stub binaries: what it takes as Python."""
     SKILL = "integrations/claude-code/redlite-worker"
+    INIT = f'__version__ = "{V}"\n'
+    CLI = f'def main():\n    print("redlite {V}")\n    return 0\n'
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -316,8 +323,11 @@ class PackageCopyTests(unittest.TestCase):
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         (self.repo / "scripts").mkdir()
         shutil.copy(ROOT / "scripts" / "package_release.sh", self.repo / "scripts")
-        for rel in ("LICENSE", "NOTICE.md", "redlite/__init__.py", "redlite/sub/a b.py", self.SKILL + "/SKILL.md"):
+        for rel in ("LICENSE", "NOTICE.md", "redlite/sub/a b.py", self.SKILL + "/SKILL.md"):
             self.write(self.repo / rel, "committed\n")
+        # package_release.sh runs the staged bin/redlite --version, so the package has to answer it
+        self.write(self.repo / "redlite/__init__.py", self.INIT)
+        self.write(self.repo / "redlite/cli.py", self.CLI)
         self.write(self.repo / "VERSION", V + "\n")
         self.write(self.repo / ".gitignore", ".deps/\ndist/\n*.log\n")
 
@@ -325,11 +335,22 @@ class PackageCopyTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def packaged(self):
-        """The files under python/ in the tarball, with their text."""
+    def package(self):
         r = subprocess.run(["bash", str(self.repo / "scripts" / "package_release.sh"), "--no-build"],
                            env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def unpacked(self):
+        """The tarball in a folder whose name has a space: the path of its bin/redlite."""
+        self.package()
+        base = self.repo.parent / "a b"
+        base.mkdir()
+        subprocess.run(["tar", "-xzf", str(self.repo / "dist" / f"{NAME}.tar.gz"), "-C", str(base)], check=True)
+        return base / NAME / "bin" / "redlite"
+
+    def packaged(self):
+        """The files under python/ in the tarball, with their text."""
+        self.package()
         prefix = f"{NAME}/python/"
         with tarfile.open(self.repo / "dist" / f"{NAME}.tar.gz") as t:
             return {m.name[len(prefix):]: t.extractfile(m).read().decode() for m in t if m.isfile() and m.name.startswith(prefix)}
@@ -337,28 +358,51 @@ class PackageCopyTests(unittest.TestCase):
     def test_only_tracked_files_as_they_are_in_the_working_tree(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, env=self.env)
         subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True, env=self.env)
-        self.write(self.repo / "redlite/__init__.py", "edited\n")
+        self.write(self.repo / "redlite/__init__.py", self.INIT + "# edited\n")
         for rel in ("redlite/run.log", "redlite/.DS_Store", self.SKILL + "/a.log"):   # ignored, untracked, ignored
             self.write(self.repo / rel, "private\n")
-        self.assertEqual(self.packaged(), {"redlite/__init__.py": "edited\n", "redlite/sub/a b.py": "committed\n",
-                                           self.SKILL + "/SKILL.md": "committed\n"})
+        self.assertEqual(self.packaged(), {"redlite/__init__.py": self.INIT + "# edited\n", "redlite/cli.py": self.CLI,
+                                           "redlite/sub/a b.py": "committed\n", self.SKILL + "/SKILL.md": "committed\n"})
 
-    def test_the_install_alias_imports_nothing_from_the_current_folder(self):
+    def test_the_tarball_has_a_redlite_command(self):
         from shadow_cwd import run_in_shadow
-        self.packaged()
-        with tarfile.open(self.repo / "dist" / f"{NAME}.tar.gz") as t:
-            text = t.extractfile(f"{NAME}/INSTALL.md").read().decode()
-        self.assertNotIn("-m redlite", text)
-        alias = re.search(r'^    alias redlite="[^"]*"', text, re.M).group(0)
-        r, imported = run_in_shadow(alias.replace(f"$PWD/{NAME}/python", str(ROOT)) + "\nredlite delegate --help\n")
-        self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
-        self.assertIn("usage: redlite delegate", r.stdout)
+        shutil.copytree(ROOT / "redlite", self.repo / "redlite", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+        init = self.repo / "redlite" / "__init__.py"   # the package and VERSION have to agree
+        init.write_text(re.sub(r'(?m)^__version__ = .*$', f'__version__ = "{V}"', init.read_text()))
+        command = self.unpacked()
+        link = self.repo.parent / "links" / "redlite"
+        link.parent.mkdir()
+        link.symlink_to(os.path.relpath(command, link.parent))   # relative: from the link's folder, not the current one
+        again = link.parent / "again"
+        again.symlink_to(link)                                   # and a link to the link, absolute
+        on_path = f"{command.parent}{os.pathsep}{os.environ['PATH']}"
+        calls = {"by path": ([str(command), "--version"], {}), "symbolic link": ([str(again), "--version"], {}),
+                 "sh -c, on PATH": ("redlite --version", {"PATH": on_path}),
+                 "a folder with its own Python files": ([str(command), "--version"], {})}
+        for name, (cmd, env) in calls.items():
+            with self.subTest(name):
+                r, imported = run_in_shadow(cmd, **env)
+                self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
+                self.assertIn(f"redlite {V}", r.stdout)
+
+    def test_the_redlite_command_wants_python_310(self):
+        command = self.unpacked()
+        only = self.repo.parent / "only"   # never /usr/bin itself: a Linux runner has a good python3 there
+        only.mkdir()
+        for tool in ("dirname", "readlink"):
+            (only / tool).symlink_to(shutil.which(tool))
+        self.write(only / "python3", f"#!{sys.executable}\nimport sys\nsys.version_info = (3, 9, 6)\n"
+                                     "exec(sys.argv[sys.argv.index('-c') + 1])\n")
+        (only / "python3").chmod(0o755)
+        r = subprocess.run([str(command), "--version"], capture_output=True, text=True,
+                           env={"PATH": str(only), "REDLITE_PYTHON_DIRS": str(only / "none")})
+        self.assertEqual((r.returncode, r.stderr), (1, "redlite needs Python 3.10 or later: brew install python\n"), r.stdout)
 
     def test_without_git_the_folders_are_copied_whole(self):
         self.write(self.repo / "redlite/more.txt", "x\n")
         self.write(self.repo / "redlite/__pycache__/a.pyc", "x\n")
-        self.assertEqual(sorted(self.packaged()), [self.SKILL + "/SKILL.md", "redlite/__init__.py", "redlite/more.txt",
-                                                   "redlite/sub/a b.py"])
+        self.assertEqual(sorted(self.packaged()), [self.SKILL + "/SKILL.md", "redlite/__init__.py", "redlite/cli.py",
+                                                   "redlite/more.txt", "redlite/sub/a b.py"])
 
 
 class RepositoryVersionTests(unittest.TestCase):
