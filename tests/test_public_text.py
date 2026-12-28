@@ -167,7 +167,7 @@ class PublicTextTests(unittest.TestCase):
         self.assertIn("Qwen4: measured on the M4 Max 48 GiB only", table)
 
     def test_source_quick_starts_clone_first(self):
-        clone = "git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite"
+        clone = "git clone https://github.com/alfofire2/red-lite && cd red-lite"
         self.assertGreaterEqual(sum(read(p).count(clone) for p in public_pages()), 2)   # native and launcher
 
     def test_launcher_quick_start_uses_the_file_it_downloads(self):

@@ -164,7 +164,7 @@ def cmd_doctor(args) -> int:
     if args.json:
         print(json.dumps(out, indent=2))
     else:
-        print(f"DwarfStar Red Lite {__version__}")
+        print(f"Red Lite {__version__}")
         print(f"Apple Silicon : {'YES' if hw.is_apple_silicon else 'NO'}")
         print(f"Chip          : {hw.chip}")
         if platform.system() == "Darwin":   # for bug reports (the macOS 27.0.1 GPU-driver panics, docs/WHAT_DID_NOT_WORK.md)
@@ -1345,7 +1345,7 @@ def _add_plan_args(p, optional_model_help: str | None = None, context_help: str 
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="redlite", description="DwarfStar Red Lite: Qwen MoE models on Apple Silicon "
+    p = argparse.ArgumentParser(prog="redlite", description="Red Lite: Qwen MoE models on Apple Silicon "
                                                          "(native runtime and launcher)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="command", required=True)

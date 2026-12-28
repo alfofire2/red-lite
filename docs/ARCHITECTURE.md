@@ -2,7 +2,7 @@
 
 ## Design goal
 
-DwarfStar Red Lite is intentionally narrow: Qwen3-Next on Apple Silicon. The key
+Red Lite is intentionally narrow: Qwen3-Next on Apple Silicon. The key
 constraint is that "80B" describes total sparse capacity, while a 24 GB machine
 cannot hold a normal Q4 copy of all 80B weights in unified memory.
 
