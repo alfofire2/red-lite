@@ -191,21 +191,23 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(self.text(self.results).split(), ["FIRST", "RAN"])
 
     def test_a_job_never_runs_unnamed_when_its_wrapper_is_killed_at_the_start(self):
-        started = 0
+        scripts, seen = {}, 0
         for i in range(40):
             self.lock = self.dir / f"lock{i}"
-            before = len(self.job_groups())
-            script = self.job("sleep 20")
+            script = self.job('echo "$$ $REDLITE_GPU_LOCK" >> "$RESULTS"; sleep 20')
+            scripts[str(self.lock)] = script.pid
             self.until((self.lock / "owner").exists, "the owner file, the last step before the start")
             time.sleep(random.uniform(0, 0.004))
             script.kill()
             script.wait(LONG)
             time.sleep(0.05)
-            for group in self.job_groups()[before:]:
-                started += 1
-                self.assertEqual([f.name for f in self.lock.glob("pid.*")], [f"pid.{script.pid}.{group}"])
-                self.kill_group(group)
-        self.assertGreater(started, 0)
+            # on a slow machine a job speaks up in a later round (hosted run 52318490172): it names its own lock
+            for line in self.text(self.results).splitlines()[seen:]:
+                seen += 1
+                group, lock = line.split()
+                self.assertEqual([f.name for f in Path(lock).glob("pid.*")], [f"pid.{scripts[lock]}.{group}"])
+                self.kill_group(int(group))
+        self.assertGreater(seen, 0)
 
     def test_a_job_does_not_start_when_the_lock_was_taken_over(self):
         """The pid file goes away right before the job starts (in the battery check)."""
