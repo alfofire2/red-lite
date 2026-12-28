@@ -10,6 +10,7 @@ import plistlib
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -132,6 +133,49 @@ def _require_apple(hw) -> None:
         _die(f"Apple Silicon required (detected {hw.system}/{hw.machine}).")
 
 
+def _aliases(key: str) -> list[str]:
+    return [alias for alias, k in ALIASES.items() if k == key]
+
+
+def _catalog_paths(v) -> list[Path]:
+    return [NATIVE_MODELS_DIR / v.subdir / name for name in (v.filename, *v.extra_files)]
+
+
+def _on_disk(v) -> str:
+    """dev89: yes, no, incomplete (smaller than the catalog says, the rule of _check_catalog_size) or part missing, for a
+    catalog entry in the models folder. Names and sizes only."""
+    paths = _catalog_paths(v)
+    there = [p for p in paths if p.is_file()]
+    if len(there) < len(paths):
+        return "part missing" if there else "no"
+    return "incomplete" if v.nominal_gb - _catalog_bytes(paths) / 1e9 > 0.01 else "yes"
+
+
+def _tilde(path: Path) -> str:
+    """the path with the home folder written ~, for output that goes into bug reports"""
+    try:
+        return str("~" / path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def _models_report(hw) -> dict:
+    """dev89: the catalog files on disk, and what chat and serve --qwen4 --native would take."""
+    files = [{"key": v.key, "on_disk": state,
+              "gib": round(sum(p.stat().st_size for p in _catalog_paths(v) if p.is_file()) / GIB, 1)}
+             for v in VARIANTS.values() if (state := _on_disk(v)) != "no"]
+
+    def takes(pick, *more) -> str:
+        try:
+            path = pick(NATIVE_MODELS_DIR, hw.ram_bytes, *more)
+        except (OSError, ValueError, struct.error):   # the Qwen3 choice reads headers
+            return "unreadable"
+        return path.name if path else "none"
+
+    return {"folder": _tilde(NATIVE_MODELS_DIR), "files": files,
+            "chat": takes(select_native_model, gpu_wired_limit_mib()), "qwen4_native": takes(select_qwen4_native_model)}
+
+
 def cmd_doctor(args) -> int:
     hw = detect(ROOT)
     status = engine_status()
@@ -160,6 +204,7 @@ def cmd_doctor(args) -> int:
         },
         "engines": status,
         "worker_skill": worker_skill_status(),
+        "models": _models_report(hw),
     }
     if args.json:
         print(json.dumps(out, indent=2))
@@ -192,6 +237,12 @@ def cmd_doctor(args) -> int:
         skill = [f"{where}{'' if state == 'current' else ' (older copy: run redlite setup-claude-code again)'}"
                  for where, state in out["worker_skill"].items() if state]
         print(f"worker skill  : {', '.join(skill) if skill else 'not installed (redlite setup-claude-code)'}")
+        models = out["models"]
+        print(f"Models        : {models['folder']}")
+        for f in models["files"]:
+            print(f"  {f['key']:22} {f['gib']:5.1f} GiB  {f['on_disk']}")
+        print(f"redlite chat takes: {models['chat']}")
+        print(f"redlite serve --qwen4 --native takes: {models['qwen4_native']}")
     return 0 if hw.is_apple_silicon else 1
 
 
@@ -493,16 +544,23 @@ def cmd_models(args) -> int:
                 "filename": v.filename,
                 "nominal_gb": v.nominal_gb,
                 "quality": v.quality,
-                "recommended_mode": v.recommended_mode
+                "recommended_mode": v.recommended_mode,
+                "aliases": _aliases(v.key),
+                "extra_files": list(v.extra_files),
+                "subdir": v.subdir,
+                "on_disk": _on_disk(v),
             })
         print(json.dumps(variants, indent=2))
         return 0
     
     width = max(len(k) for k in VARIANTS)
-    print(f"{'variant':{width}} {'approx GB':>9}   {'quality':20} default mode")
+    names = {v.key: ", ".join(_aliases(v.key)) for v in VARIANTS.values()}
+    wide = max(map(len, names.values()))
+    print(f"{'variant':{width}} {'approx GB':>9}   {'on disk':12} {'names':{wide}} {'quality':20} default mode")
     marked = [v.key for v in VARIANTS.values() if _no_engine_here(v)]
     for v in VARIANTS.values():
-        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}{' *' * (v.key in marked)}")
+        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {_on_disk(v):12} {names[v.key]:{wide}} {v.quality:20} "
+              f"{v.recommended_mode}{' *' * (v.key in marked)}")
     if marked:
         print("* needs the launcher's llama.cpp engines from a source checkout and was not checked with the native "
               "runtime; for this installation take 24gb or 48gb")

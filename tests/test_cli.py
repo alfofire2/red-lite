@@ -78,7 +78,45 @@ class CliTests(unittest.TestCase):
             data = json.loads(output)
             self.assertIsInstance(data, list)
             self.assertGreater(len(data), 0)
-            self.assertEqual(set(data[0].keys()), {"key", "repo", "filename", "nominal_gb", "quality", "recommended_mode"})
+            self.assertEqual(set(data[0].keys()), {"key", "repo", "filename", "nominal_gb", "quality", "recommended_mode",
+                                                   "aliases", "extra_files", "subdir", "on_disk"})
+
+    def test_models_says_what_is_on_disk(self):
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from redlite import cli
+        from redlite.model_catalog import VARIANTS
+
+        def run(*flags):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(cli.main(["models", *flags]), 0)
+            return out.getvalue()
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)):
+            def sparse(key, share=1.0, parts=None):
+                v = VARIANTS[key]
+                names = (v.filename, *v.extra_files)[:parts]
+                for name in names:
+                    path = Path(d) / v.subdir / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("wb") as f:
+                        f.truncate(int(v.nominal_gb * 1e9 * share) // len(names))
+
+            sparse("redlite_f2"), sparse("iq2_xxs", 0.5), sparse("qwen4_q6", parts=1)
+            want = {"redlite_f2": "yes", "iq2_xxs": "incomplete", "qwen4_q6": "part missing", "redlite_e3": "no"}
+            data = {v["key"]: v for v in json.loads(run("--json"))}
+            self.assertEqual({k: data[k]["on_disk"] for k in want}, want)
+            self.assertEqual(data["redlite_f2"]["aliases"], ["24gb", "f2"])
+            self.assertEqual(data["qwen4_q6"]["subdir"], "qwen4")
+            self.assertEqual(len(data["qwen4_q6"]["extra_files"]), 1)
+            rows = {line.split()[0]: line for line in run().splitlines()}
+            for key, state in want.items():
+                self.assertIn(f" {state} ", rows[key])
+            self.assertIn("24gb, f2", rows["redlite_f2"])
+            self.assertIn("names", rows["variant"])
 
 
 if __name__ == "__main__":
@@ -262,6 +300,7 @@ class DoctorTests(unittest.TestCase):
         import io
         import os
         from unittest import mock
+        from pathlib import Path
         from redlite import cli
         hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=48.0,
                        ram_bytes=48 << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
@@ -269,6 +308,7 @@ class DoctorTests(unittest.TestCase):
         try:
             os.chdir(project)
             with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(home) / "models"), \
                     mock.patch.object(cli, "detect", return_value=hw), \
                     mock.patch.object(cli, "snapshot", return_value=None), \
                     mock.patch.object(cli, "gpu_wired_limit_mib", return_value=0), \
@@ -306,6 +346,36 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(report["worker_skill"], {"global": "current", "project": "outdated"})
             self.assertTrue(report["dependencies"]["pi"])
             self.assertFalse(report["engines"]["qwen4_llama_server"])
+
+    def test_doctor_lists_the_models(self):
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from redlite.model_catalog import VARIANTS
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            rc, text = self.run_doctor(home, project, {}.fromkeys(["native_redlite_generate"], True), True)
+            self.assertIn("Models        : ~/models\n", text)
+            self.assertIn("redlite chat takes: none\n", text)
+            (Path(home) / "models").mkdir()
+            name = VARIANTS["redlite_f2"].filename
+            (Path(home) / "models" / name).write_bytes(os.urandom(100))
+            rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
+            self.assertEqual(rc, 0)
+            self.assertRegex(text, r"redlite_f2 +0\.0 GiB +incomplete\n")
+            self.assertIn(f"redlite chat takes: {name}\n", text)
+            self.assertIn("redlite serve --qwen4 --native takes: none\n", text)
+            self.assertNotIn(home, text)
+            report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
+            self.assertEqual(report["models"], {"folder": "~/models", "chat": name, "qwen4_native": "none",
+                                                "files": [{"key": "redlite_f2", "on_disk": "incomplete", "gib": 0.0}]})
+            # a file the selection cannot read is said to be so, and doctor goes on
+            from unittest import mock
+            from redlite import cli
+            with mock.patch.object(cli, "select_native_model", side_effect=ValueError("bad header")):
+                rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
+            self.assertEqual(rc, 0)
+            self.assertIn("redlite chat takes: unreadable\n", text)
 
     def test_macos_below_14_warns(self):
         import json
