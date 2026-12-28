@@ -17,9 +17,9 @@ import time
 from pathlib import Path
 
 # longest first; a wrong order costs only time
-LONGEST = ("test_native_server_clients.py", "test_gpu_job.py", "test_native_server_idle.py", "test_worker.py",
-           "test_native_server_anthropic.py", "test_xhard_run.py", "test_release_script.py", "test_service.py",
-           "test_agent_eval.py")
+LONGEST = ("test_gpu_job.py", "test_native_server_idle.py", "test_native_server_clients.py", "test_worker.py",
+           "test_native_server_clients2.py", "test_native_server_anthropic.py", "test_xhard_run.py",
+           "test_release_script.py", "test_service.py", "test_agent_eval.py")
 # these run alone, after the others have ended. A file that turns out unstable side by side goes here, with the
 # reason; its deadlines are not made longer
 SERIAL = ("test_gpu_job.py",)   # it times windows of milliseconds
