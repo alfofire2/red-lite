@@ -557,6 +557,13 @@ the native server passed 8, 8, 10, 7 and 9, llama.cpp 7, 7, 10, 8 and 10 (Apple 
   without calls whose `content` key was missing.
 - **Times in the server's log.** The line of a request ends with `queued_ms`, `prefill_ms`, `decode_ms` and, when a
   draft was verified, `drafts=` and `kept=`; `scripts/dev/agent_eval.py` reads them and records `queued_s` too.
+- **A named tool is really called (`redlite-qwen4-server`).** A `tool_choice` with a tool's name acted as `auto`; now
+  the answer starts inside that call, without thinking first (`redlite-server` still acts as `auto`). On both servers
+  a name that is not in `tools` is a 400; one of Anthropic's own server-side tools stays `auto`. A forced call that
+  was cut is not sent, by the rules above. Run on the model  once (M4 Max 48 GiB, 2026-12-28, ISTA IQ3_S); how good
+  the arguments are was not measured.
+- **The server fuzz has a stage with many clients at once.** `redlite-server-fuzz --stage storm`: a full queue, failing
+  loads, idle unloads and a stop, in every default run. It found no defect of the server.
 
 Tested on the Apple M4 Max 48 GiB (macOS 27.3.1) on 2026-12-28, with the echo backend: `scripts/dev/local_ci.sh`, the
 server fuzz with its live stage, and the suite of the two official Python SDKs (17 tests, none skipped). Both real

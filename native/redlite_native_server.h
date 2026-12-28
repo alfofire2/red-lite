@@ -75,6 +75,7 @@ typedef struct {
     uint32_t stop_count;
     struct rl_json *tools;   /* dev59: the "tools" array, NULL when absent or tool_choice is "none" */
     int tool_choice_none;
+    char *forced_tool;           /* dev89: the tool a "tool_choice" object names (NULL: none, "": no name); Qwen4 forces its call */
     char reasoning_effort[16];   /* dev86: "reasoning_effort" as sent ("" absent, "?" longer than 15 bytes) */
     int enable_thinking;         /* dev86: chat_template_kwargs.enable_thinking: -1 absent, 0, 1 */
     int anthropic;               /* dev87: the request came in as POST /v1/messages: the answer is Anthropic-shaped */
