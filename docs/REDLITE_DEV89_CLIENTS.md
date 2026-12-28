@@ -318,6 +318,65 @@ Where the code differs from the plan's words:
 - **T1 also checks** that no backend call is still running when `rl_server_run` returns: this is what names the first
   planted defect, where the sanitizers only report a crash, and not every time.
 
+## K7: a named tool is really called (Qwen4)
+
+`tool_choice` with the name of a tool (OpenAI: `{"type":"function","function":{"name":NAME}}`; Anthropic:
+`{"type":"tool","name":NAME}`) acted as `auto`: a model that answered in prose gave `stop` and no call. On Qwen4 the
+generation prompt of such a request now ends in the opening of the call:
+
+```
+<|im_start|>assistant
+<think></think><tool_call>
+<function=NAME>
+```
+
+The answer is that one call. The rules:
+
+- A name that is not in `tools`, or no `tools`, is a 400: `tool_choice names "NAME", which is not in tools`. An object
+  of that type without a name is a 400: `tool_choice needs the name of a tool`. Every other object stays `auto`.
+- With the Qwen3 formats the name is checked, then the request is `auto`. `required` and `any` stay `auto` everywhere.
+- The effort line of the system prompt keeps the request's effort, so the prompt's first line does not change. The
+  sampling is the non-thinking preset, because the answer has no thinking.
+- A forced answer is checked as any other (K2 above): when a marker of the call syntax stands after the last whole
+  call, or `max_tokens` cut an answer with text after its last call, no call is sent and all of it is text. A value
+  that quotes `</parameter></function></tool_call>` and goes on would otherwise arrive cut, as a good call.
+- Of an answer that passes, only the first call is sent. A second call and text are not sent and are named in the log:
+  `request N: M bytes after the forced call not sent: ...`.
+- This differs from decision 6 of the plan, which sent the first call whatever followed it. The first version did
+  (commit `9531680`) and sent the cut value of the example above.
+- Without a call to send the client gets what the model wrote, without the prefix, and the log line shows the whole
+  capture. Stop sequences do not cut that text, as they do not cut a call that could not be parsed.
+- `count_tokens` counts the prefix: it uses the same renderer.
+
+### The ids of the prefix
+
+Checked before the server change (CPU tokenizer of ISTA IQ3_S, Apple M4 Max 48 GiB, 2026-12-28): the ids of the
+prefix, tokenized alone, are found once in the ids of the next turn's history, for seven tool names, with arguments and
+without. So the next turn extends what the state holds.
+
+### Tests
+
+`tests/test_native_server_qwen4.py`: `test_a_named_tool_is_forced` (the end of the prompt, the unchanged effort line,
+both routes with and without a stream, a second call, text after the call, prose, the four 400s, `count_tokens`, the
+Qwen3 formats) and `test_a_forced_request_takes_the_non_thinking_preset`. Both failed before the change: the prompt
+ended in `<think>`. `test_a_forced_call_cut_at_a_quoted_closing_tag_is_not_sent` (a quoted closing sequence, a cut
+second call, `max_tokens`) failed with 20 of its cases on the first version. The server fuzz sends a quoted closing
+sequence to a forced request in every run of `live`; on the first version it fails. `tests/test_native_server_sdk.py` has one test per SDK with a named tool; they
+were **not run** here (the SDKs are not installed on this machine now), so their first run is the hosted Linux job's.
+
+### On the model
+
+`scripts/dev/qwen4_server_check.py --mtp` on ISTA IQ3_S, Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-28, on the build
+with the cut-call rule (MTP depth 1, context 8192, 37 s): `QWEN4 SERVER CHECK: YES`. The forced `get_weather` request
+finished `tool_calls` with `{"city": "Rome"}` (206 prompt tokens, 18 completion), and the next turn reused 225 of its
+251 prompt tokens.
+
+### What was not checked
+
+- How good the arguments of a forced call are without thinking: one request on the model, not an evaluation.
+- A value that quotes the closing tags, goes on, and ends without any further marker of the call syntax and without
+  reaching `max_tokens` is still sent cut, forced or not: nothing in the output tells it from a call followed by text.
+
 ## K9: times and draft counts in the core's log line
 
 `scripts/dev/agent_eval.py` read the native server's times and drafts from lines of `redlite-qwen4-server` with three
