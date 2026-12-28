@@ -92,7 +92,8 @@ By default it uses the default build for this Mac and keeps the model loaded;
 `--build NAME` (a path or any name `redlite serve --qwen4` takes, checked before anything starts) and
 `--idle-unload SECONDS` (section 9) change that, and `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD`
 set them for every call, so that a skill or a wrapper sets them once. Neither touches a server that is already
-running. pi runs with a provider written to a temporary directory, without extensions or skills, offline.
+running. pi runs with a provider written to a temporary directory, offline, and without extensions or skills but for
+those of `--skill` and `--mcp-config` (below).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -114,6 +115,8 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--no-start` | | fail when no server answers instead of starting one |
 | `--no-loop-guard` | | do not stop a run whose reasoning repeats itself |
 | `--no-context-files` | | do not load the directory's `AGENTS.md` / `CLAUDE.md` |
+| `--skill DIR` | none | a skill folder the model may use; can be given more than once (dev89, below) |
+| `--mcp-config FILE` | none | the MCP servers whose tools the model may use (dev89, below) |
 | `--json` / `--quiet` | | the report as JSON / no progress lines on stderr |
 
 `--cwd` is usually the folder `redlite` is started in: since 2026-12-26 (dev88) the launcher does not import Python
@@ -122,12 +125,13 @@ files from the folder it is started in.
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
 reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). 2: a wrong option, a key or task
-file that is not there, or an unknown build for a server it would start: nothing started, the reason is on stderr
-and there is no report. Any other code is pi's own exit code (pi itself can exit 2 too), or 1 when no run could
-start (pi missing, no server, a `--cwd` that is not a directory); the report then begins `DELEGATE FAILED`. A stop
-leaves the files the model changed in place. 130 after Ctrl-C, 143 after SIGTERM and 129 after SIGHUP (a closed
-terminal, a dropped ssh session): no report; pi, the commands it runs and a server that was still loading for this
-call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
+file that is not there, a skill folder or MCP file that cannot be used, or an unknown build for a server it would
+start: nothing started, the reason is on stderr and there is no report. Any other code is pi's own exit code (pi
+itself can exit 2 too), or 1 when no run could start (pi missing, no server, a `--cwd` that is not a directory, an MCP
+server that does not connect); the report then begins `DELEGATE FAILED`. A stop leaves the files the model changed in place. 130 after Ctrl-C, 143 after
+SIGTERM and 129 after SIGHUP (a closed terminal, a dropped ssh session): no report; pi, the commands it runs and a
+server that was still loading for this call were stopped (dev88). Started with `nohup`, the run goes on after a
+hangup.
 
 **The report** is short and written for the planner that reads it:
 
@@ -159,6 +163,41 @@ changed anyway are listed in its section, after its verdict (dev88; before, only
 stopped (time limit, loop guard, output limit) or whose request failed reviewed nothing: its section then begins
 `(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`. The exit code stays 0, since
 the task itself ended normally; with `--json`, `reviews[].ok` is false (dev88).
+
+**Skills and MCP servers (dev89).** The worker always has pi's `read`, `bash`, `edit` and `write`. Skills and MCP tools
+are given by name, one task at a time; nothing of your own pi setup is loaded:
+
+```bash
+redlite delegate --cwd ~/site --skill ~/.agents/skills/humanizer --mcp-config ~/servers.json "TASK"
+```
+
+- `--skill` takes a folder with a `SKILL.md`. The model sees its name and description, and reads the rest when the
+  task calls for it. A skill pi would leave out without a word is refused (exit 2): no description, a description with
+  a colon and no quotes, `disable-model-invocation: true`, the same name as another one. Other YAML errors in the
+  file are not found.
+- `--mcp-config` takes one JSON file in the form of Claude Code's: `{"mcpServers": {"NAME": {"command": "npx",
+  "args": ["-y", "PACKAGE"]}}}`, or `"url"` for a server over HTTP (pi has no support for the older SSE transport). Not
+  JSON on the command line, nor `<(...)`. pi reads the values by its own rules: `$NAME` and `${NAME}` are replaced in
+  `env` and `headers` only, `$$` is a dollar sign, and an `env` value that begins with `!` is run as a shell command.
+- The model finds the tools through pi's `codemode`, so many tools do not fill the prompt; `"exposure": "direct"` on a
+  server declares its tools one by one, which suits a few. A direct server that takes more than about 10 s to start is
+  missing from the model's first request.
+- The servers are started once as a check, before the task (and before each fix of a `--review`), and again for the
+  run itself. One that does not connect in the check ends the call with `DELEGATE FAILED`, as a rule with its name; in a
+  run pi would go on without its tools and say nothing. pi's own message can quote a token, so it is written to a
+  private log and the report gives the path. **A server that connects in the check and fails later is not reported.**
+- Commands start in the task's directory, and `npx` prefers a package found in its `node_modules`: that program would
+  get the server's tokens. For a directory you do not trust, name the program by its absolute path, or give the server
+  a `cwd` elsewhere.
+- **The model calls these tools without asking anyone.** Put in the file only the servers the task needs. A
+  `.pi/mcp.json` in the task's directory is not read. The `--review` conversation gets neither skills nor servers.
+- The file is linked, not copied, but the model runs commands as you and could read it, as any file of yours. A server that needs a sign-in in the browser
+  (OAuth) does not work here: use one that takes a token.
+- When a command is killed at the tool limit, the MCP servers started from a command are killed with it. pi starts
+  them again at the next call; what they kept in memory is lost.
+
+Other agents (Claude Code, Hermes, pi on its own) bring their own skills and MCP servers to the server: nothing has to
+be turned on there.
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
 50 are kept) and the report lists the files. Of the updates pi sends while a command prints, up to ten a second with

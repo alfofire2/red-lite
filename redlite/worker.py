@@ -42,6 +42,7 @@ LOG_KEEP = 50          # event logs kept in the state folder (a folder the calle
 REPORT_CHARS = 2000    # the longest closing message the text report shows whole (--json keeps it whole)
 COMMANDS_KEPT = 5      # the worker's last shell commands the report lists
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's tree with nothing in it: "HEAD" before a first commit
+MCP_WAIT = 90.0        # seconds the check of --mcp-config may take; pi itself gives a server 60 s, or its own `timeout`
 COUNTERS = ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "pi_output_tokens",
             "pi_input_tokens", "pi_cached_tokens")
 RETRY_NOTE = ("A previous attempt at this task in this directory was stopped ({why}). Files may already be partly "
@@ -426,8 +427,15 @@ def changed_files(cwd: Path, before_git: list[str] | None, before: dict, head: s
 
 
 def pi_command(model_id: str, prompt: str, thinking: str | None, session: tuple[str, str] | None,
-               append_system: str | None, context_files: bool, exclude_tools: str | None = None) -> list[str]:
+               append_system: str | None, context_files: bool, exclude_tools: str | None = None,
+               skills: list[str] | None = None, mcp: bool = False) -> list[str]:
+    """pi with nothing of the user's own setup: only the skills named here, and with `mcp` the servers of its agent
+    folder's mcp.json. --no-approve: a `.pi/mcp.json` in the directory of the task never starts a program."""
     cmd = ["pi", "--provider", "redlite", "--model", model_id, "--mode", "json", "--no-extensions", "--no-skills"]
+    for path in skills or []:
+        cmd += ["--skill", path]
+    if mcp:   # after --no-extensions these three still load: how pi reaches a server's tools
+        cmd += ["-e", "builtin:mcp", "-e", "builtin:codemode", "-e", "builtin:tool-search", "--no-approve"]
     if exclude_tools:
         cmd += ["--exclude-tools", exclude_tools]
     if not context_files:
@@ -641,13 +649,46 @@ def _brief(args) -> str:
 
 
 def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1",
-                    api_key_file: str | None = None) -> None:
+                    api_key_file: str | None = None, mcp_config: str | None = None) -> None:
     from .cli import pi_key_command, pi_provider_qwen4
     path.mkdir(parents=True, exist_ok=True)
     provider = pi_provider_qwen4(port, context, host)
     if api_key_file:
         provider["apiKey"] = pi_key_command(api_key_file)
     (path / "models.json").write_text(json.dumps({"providers": {"redlite": provider}}, indent=2))
+    if mcp_config:   # a link: the file can hold tokens, and delegate keeps no copy of them
+        (path / "mcp.json").symlink_to(mcp_config)
+
+
+def mcp_problem(mcp_config: str, cwd: Path, log_dir: str | Path | None = None) -> str:
+    """Why the servers of `mcp_config` cannot all be used, or "". pi goes on without a word when one does not start, and
+    the model then works without the tools the task counts on. The report goes to a planner elsewhere, and pi's message can
+    quote what the server printed, a token too: it goes into a private log, and only names and states are returned."""
+    with tempfile.TemporaryDirectory() as agent_dir:
+        (Path(agent_dir) / "mcp.json").symlink_to(mcp_config)
+        # a session of its own: a Ctrl-C must not end pi before the servers below it are found
+        with subprocess.Popen(["pi", "mcp", "list", "--json"], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=True,
+                              env={**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}) as p:
+            try:
+                out, err = p.communicate(timeout=MCP_WAIT)
+            except BaseException as e:   # also Ctrl-C and SIGTERM: a killed pi does not stop the servers it started
+                kill_descendants(p.pid)
+                p.kill()
+                if isinstance(e, subprocess.TimeoutExpired):
+                    return f"its servers did not answer within {MCP_WAIT:.0f} s"
+                raise
+    try:
+        found = json.loads(out)
+        if p.returncode == 0:   # also without a server: the file is gone, or all of them are off
+            return "" if any(s.get("enabled") for s in found["servers"]) else "no server of it is on"
+        why = [f"{s['name']} ({s['state']})" for s in found["servers"] if s.get("enabled") and s["state"] != "connected"]
+        why = ["not connected: " + ", ".join(why)] * bool(why) + ["wrong entries in the file"] * bool(found["errors"])
+    except (ValueError, KeyError, TypeError):
+        why = []
+    log = save_log(out + err, log_dir)
+    return ("; ".join(why)[:600] or f"`pi mcp list` failed (exit {p.returncode}): this needs a pi with MCP support") + (
+        f"; pi's message is in {log} (it can quote a token: for the owner's eyes)")
 
 
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
@@ -656,7 +697,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
              progress=None, exclude_tools: str | None = None, tool_timeout: float | None = None, retries: int = 0,
              log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None,
              native: bool = False, state_dir: str | None = None, api_key_file: str | None = None,
-             note: str | None = None) -> dict:
+             note: str | None = None, skills: list[str] | None = None, mcp_config: str | None = None) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard,
     by a hung tool call or by an answer cut at the output limit is started again up to `retries` times within the
     same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
@@ -666,11 +707,17 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here.
     When a tool limit is on, the prompt of every attempt says what it is and that exit code 137 is that limit.
     `note` ends the prompt of every attempt, after an empty line, with `{minutes}` replaced by the whole minutes the
-    attempt has left (at least 1)."""
+    attempt has left (at least 1).
+    `skills` (paths) and `mcp_config` (a file with `mcpServers`) are all the model gets beside pi's own tools: nothing of
+    the user's own pi setup. A server that does not connect in the check ends the call before the model is asked
+    anything; one that fails later is not noticed."""
     if not os.path.isdir(cwd):   # before a server is started for it
         return {"ok": False, "error": f"--cwd {cwd}: not a directory"}
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
+    if mcp_config and (why := mcp_problem(mcp_config, cwd, log_dir)):   # before a model is loaded
+        return {"ok": False, "error": f"--mcp-config {mcp_config}: {why}"}
+
     def stranger() -> dict | None:
         why = foreign_server(port, model_id)
         return why and {"ok": False, "error": f"port {port} is taken by another server ({why}): stop it or pass another --port"}
@@ -707,7 +754,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     while True:
         left = max(1.0, timeout - (time.monotonic() - t0))
         with tempfile.TemporaryDirectory() as agent_dir:
-            write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
+            write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file, mcp_config=mcp_config)
             limit, own = (min(TOOL_TIMEOUT, left / 4), left / 2) if tool_timeout is None else (tool_timeout, 0)
             sent = prompt
             if 0 < limit < float("inf"):   # in the user prompt: the system prompt must not change with the time left
@@ -715,7 +762,8 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
                                                    own=" without a timeout of its own" if tool_timeout is None else "")
             if note:   # replace, not format: the text can hold other braces
                 sent += "\n\n" + note.replace("{minutes}", str(max(1, int(left // 60))))
-            cmd = pi_command(model_id, sent, thinking, sess, append_system, context_files, exclude_tools)
+            cmd = pi_command(model_id, sent, thinking, sess, append_system, context_files, exclude_tools,
+                             skills, bool(mcp_config))
             writes, since = [], time.monotonic() - t0
             text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, limit, own_limit=own,
                                               writes=writes)
@@ -775,7 +823,8 @@ the task names, and try the edge cases the task mentions. Then answer in one of 
 def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: str | None = "high", **kw) -> dict:
     """The offline supervised variant: the model does the task, then a second conversation with no memory of the
     first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most.
-    `append_system` and `note` are for the one who works, not for the one who reviews."""
+    `append_system`, `note`, `skills` and `mcp_config` are for the one who works, not for the one who reviews: a server's
+    tool can change things outside the directory, where nobody would see it."""
     session = kw.pop("session", None) or f"auto-{int(time.time())}-{os.getpid()}"
     head = git_head(cwd)
     report = delegate(task, cwd, session=session, **kw)
@@ -785,7 +834,7 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         if not report.get("ok"):
             break
         kw_review = {**kw, "thinking": review_thinking, "context_files": False, "exclude_tools": "edit,write",
-                     "append_system": None, "note": None}
+                     "append_system": None, "note": None, "skills": None, "mcp_config": None}
         review = delegate(REVIEW_PROMPT.format(task=task), cwd, **kw_review)
         total += review.get("wall_s", 0.0)
         verdict = (review.get("final") or "").strip()
@@ -802,6 +851,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         written = report.get("last_write")
         fix = delegate("A reviewer checked your work against the task and found these defects. Fix each one, run the "
                        "verification again, and report what you changed.\n\n" + verdict, cwd, session=session, **kw)
+        if "turns" not in fix:   # it never ran: the exit code of the run before it says nothing
+            fix.update(exit=None, model_error=True)
         total += fix.get("wall_s", 0.0)
         for k in ("turns", "tool_calls", "tool_errors", "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens",
                   "thinking_chars", "text_chars", "tool_timeouts"):
@@ -809,7 +860,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         for k in ("retried", "logs"):
             report[k] = report.get(k, []) + fix.get(k, [])
-        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "last_write")
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "model_error", "final", "closed", "commands",
+                                           "last_write")
                        if k in fix})
         if written and "last_write" in fix and not fix["last_write"]:   # else the report would say no file was changed
             report["last_write"] = {**written, "before_review": True}

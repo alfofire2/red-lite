@@ -368,8 +368,9 @@ class WorkerTests(unittest.TestCase):
 
     def test_a_wrong_option_exits_2_and_the_help_says_so(self):
         from redlite import cli
-        self.assertIn("\n  2    a wrong option, a key or task file that is not there, an unknown build to start: nothing "
-                      "started, the\n       reason on stderr, no report\n", cli.DELEGATE_EPILOG)
+        self.assertIn("\n  2    a wrong option, a key or task file that is not there, a skill folder or MCP file that "
+                      "cannot be used, an\n       unknown build to start: nothing started, the reason on stderr, no "
+                      "report\n", cli.DELEGATE_EPILOG)
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
                 mock.patch.object(worker, "delegate", side_effect=AssertionError("started")), \
@@ -989,6 +990,175 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "conte
         self.assertNotIn(FAKE_KEY, "".join(written) + json.dumps(r) + worker.format_report(r))
         self.assertIn("refused the key", r["error"])
         self.assertIn("--api-key-file FILE", bare["error"])
+
+
+class SkillAndMcpTests(unittest.TestCase):
+    """dev89: --skill and --mcp-config. The fake pi keeps what it was given, and answers `pi mcp list` from a file."""
+    PI = """#!/usr/bin/env python3
+import json, os, sys
+agent = os.environ["PI_CODING_AGENT_DIR"]
+if sys.argv[1:3] == ["mcp", "list"]:
+    answer = os.path.join(os.path.dirname(os.path.realpath(__file__)), "mcp_list")
+    if os.path.exists(answer):
+        print(open(answer).read())
+        sys.exit(1)
+    if os.path.exists(answer + "_hangs"):   # a server in a group of its own, as pi starts them, that never answers
+        import subprocess, time
+        child = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        with open(answer + "_child.new", "w") as f:
+            f.write(str(child.pid))
+        os.rename(answer + "_child.new", answer + "_child")
+        time.sleep(60)
+    try:
+        servers = json.load(open(os.path.join(agent, "mcp.json")))["mcpServers"]
+    except OSError:   # as pi does: no file is no server, and no error
+        servers = {}
+    print(json.dumps({"servers": [{"name": n, "enabled": s.get("enabled", True), "state": "connected"}
+                                  for n, s in servers.items()], "errors": []}))
+    sys.exit(0)
+link = os.path.join(agent, "mcp.json")
+with open("seen", "a") as f:
+    f.write(json.dumps([sys.argv[1:], os.path.islink(link) and os.readlink(link)]) + "\\n")
+""" + FAKE_PI.split("\n", 1)[1]
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+        (self.d / "bin").mkdir(), (self.d / "work").mkdir(), (self.d / "skill").mkdir()
+        (self.d / "skill" / "SKILL.md").write_text("---\nname: s\ndescription: d\n---\n")
+        (self.d / "bin" / "pi").write_text(self.PI)
+        (self.d / "bin" / "pi").chmod(0o755)
+        self.config = self.d / "servers.json"
+        self.config.write_text(json.dumps({"mcpServers": {"stock": {"command": "x", "env": {"T": FAKE_KEY}}}}))
+
+    def run_cli(self, *argv):
+        from redlite import cli
+        with mock.patch.dict(os.environ, {"PATH": f"{self.d / 'bin'}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(worker, "STATE_DIR", self.d / "state"), \
+                mock.patch.object(worker, "foreign_server", return_value=None), \
+                mock.patch.object(worker, "server_ok", return_value=True) as asked, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            try:
+                code = cli.main(["delegate", "--cwd", str(self.d / "work"), *argv, "task"])
+            except SystemExit as e:
+                code = e.code
+        seen = self.d / "work" / "seen"
+        self.asked = asked.called
+        return code, out.getvalue() + err.getvalue(), [json.loads(x) for x in seen.read_text().splitlines()] if seen.exists() else []
+
+    def test_without_the_options_pi_gets_neither(self):
+        _, _, [(argv, link)] = self.run_cli()
+        self.assertIn("--no-extensions", argv)
+        self.assertIn("--no-skills", argv)
+        self.assertFalse({"--skill", "-e", "--no-approve"} & set(argv))
+        self.assertFalse(link)
+
+    def test_the_worker_gets_them_and_the_reviewer_does_not(self):
+        _, text, runs = self.run_cli("--skill", str(self.d / "skill"), "--mcp-config", str(self.config), "--review", "1")
+        (argv, link), (review, review_link) = runs[:2]   # a third is the fix: the fake never says LGTM
+        self.assertEqual(argv[argv.index("--skill") + 1], str(self.d / "skill"))
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "-e"],
+                         ["builtin:mcp", "builtin:codemode", "builtin:tool-search"])
+        self.assertIn("--no-approve", argv)      # a .pi/mcp.json of the task's directory starts nothing
+        self.assertEqual(link, str(self.config))   # a link, not a copy of its tokens
+        self.assertFalse({"--skill", "-e"} & set(review))
+        self.assertFalse(review_link)
+        self.assertEqual(runs[2][1], str(self.config))
+        self.assertNotIn(FAKE_KEY, text)
+
+    def test_a_server_that_does_not_start_ends_the_call_before_the_model(self):
+        (self.d / "bin" / "mcp_list").write_text(json.dumps({"servers": [
+            {"name": "stock", "enabled": True, "state": "failed", "error": "exit 1\n" + FAKE_KEY, "transport": "x"},
+            {"name": "other", "enabled": True, "state": "connected"},
+            {"name": "off", "enabled": False, "state": "disabled"}], "errors": []}))
+        code, text, runs = self.run_cli("--mcp-config", str(self.config))
+        self.assertEqual((code, runs, self.asked), (1, [], False))
+        self.assertIn("DELEGATE FAILED", text)
+        self.assertIn("not connected: stock (failed); pi's message is in", text)   # neither "other" nor "off"
+        self.assertNotIn(FAKE_KEY, text)
+        [log] = (self.d / "state" / "delegate-logs").iterdir()
+        self.assertIn(FAKE_KEY, log.read_text())
+        self.assertEqual((self.d / "state").stat().st_mode & 0o077, 0)
+        (self.d / "bin" / "mcp_list").write_text("unknown command mcp")   # a pi from before MCP
+        self.assertIn("needs a pi with MCP support", self.run_cli("--mcp-config", str(self.config))[1])
+
+    def test_a_file_whose_servers_are_all_off_is_no_success(self):
+        self.config.write_text('{"mcpServers": {"stock": {"command": "x", "enabled": false}}}')
+        code, text, runs = self.run_cli("--mcp-config", str(self.config))
+        self.assertEqual((code, runs), (1, []))
+        self.assertIn("no server of it is on", text)
+
+    def test_a_check_that_is_stopped_leaves_no_server_behind(self):
+        (self.d / "bin" / "mcp_list_hangs").touch()
+        child = self.d / "bin" / "mcp_list_child"
+
+        def gone(pid):
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return True
+                time.sleep(0.05)
+            os.kill(pid, signal.SIGKILL)
+            return False
+
+        with mock.patch.object(worker, "MCP_WAIT", 3.0):
+            code, text, _ = self.run_cli("--mcp-config", str(self.config))
+        self.assertEqual(code, 1)
+        self.assertIn("did not answer within 3 s", text)
+        self.assertTrue(gone(int(child.read_text())), "after the time limit")
+        child.unlink()
+
+        def stop():
+            while not child.exists():
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=stop, daemon=True).start()
+        self.assertEqual(self.run_cli("--mcp-config", str(self.config))[0], 143)
+        self.assertTrue(gone(int(child.read_text())), "after SIGTERM")
+
+    def test_a_fix_that_never_ran_is_not_a_pi_exit_0(self):
+        real, calls = worker.mcp_problem, []
+
+        def second_fails(*a):
+            calls.append(a)
+            return real(*a) if len(calls) == 1 else "not connected: stock (failed)"
+        with mock.patch.object(worker, "mcp_problem", second_fails):
+            code, text, _ = self.run_cli("--mcp-config", str(self.config), "--review", "1")
+        self.assertEqual((code, len(calls)), (1, 2))
+        self.assertIn("DELEGATE FAILED: --mcp-config", text)
+        self.assertNotIn("pi exit 0", text)
+
+    def test_wrong_files_are_refused_before_anything_starts(self):
+        bad, empty, pipe = self.d / "bad.json", self.d / "empty.json", self.d / "pipe"
+        bad.write_text('{"mcpServers": ' + FAKE_KEY)
+        empty.write_text('{"servers": {}}')
+        os.mkfifo(pipe)     # what `<(cat FILE)` gives: pi would read it a second time and find nothing
+
+        def skill(folder, text):
+            (self.d / folder).mkdir()
+            (self.d / folder / "SKILL.md").write_text(text)
+            return "--skill", str(self.d / folder)
+        for argv, word in ((("--skill", str(self.d / "work")), "no SKILL.md"), (("--mcp-config", str(bad)), "not JSON"),
+                           (("--skill", str(self.d / "skill" / "SKILL.md")), "no SKILL.md"),
+                           (skill("plain", "Do this.\n"), "description"),
+                           (skill("none", "---\nname: n\n---\ndescription: below\n"), "description"),
+                           (skill("blank", "---\ndescription:\nname: n\n---\n"), "description"),
+                           (skill("colon", "---\ndescription: Use when: this\n---\n"), "quotes"),
+                           (skill("hidden", "---\ndescription: d\ndisable-model-invocation: true\n---\n"), "disable-model"),
+                           (skill("end ", "---\ndescription: d\n---\n"), "blank"),
+                           (skill("twin", "---\nname: s\ndescription: d\n---\n") + ("--skill", str(self.d / "skill")),
+                            "same name"),
+                           (("--mcp-config", str(pipe)), "not a regular file"),
+                           (("--mcp-config", '{"mcpServers": {"s": {"env": {"T": "%s"}}}}' % FAKE_KEY), "a file, not JSON"),
+                           (("--mcp-config", str(empty)), "mcpServers"), (("--mcp-config", "/no/such"), "cannot read")):
+            with self.subTest(word=word):
+                code, text, runs = self.run_cli(*argv)
+                self.assertEqual((code, runs), (2, []))
+                self.assertIn(word, text)
+                self.assertNotIn(FAKE_KEY, text)
 
 
 class FakeEngine(http.server.BaseHTTPRequestHandler):

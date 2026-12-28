@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**The worker's tools (dev89).** `redlite delegate` can give the local model skills and MCP servers
+(`docs/REDLITE_DEV86_SUBAGENT.md`): `--skill DIR`, repeatable, and `--mcp-config FILE`, a JSON file with
+`mcpServers` in the form of Claude Code's. Before, it had pi's shell and file tools only. The servers are tried before
+the task: one that does not connect then ends the call before the model is asked anything; one that fails later is
+not reported. A skill without a description, or one pi would leave out for another reason the launcher knows, is
+refused. The `--review` conversation gets neither.
+
 **Memory (dev88).** The memory of the Qwen4 native runtime's context (`docs/REDLITE_DEV88_MEMORY.md`), measured on the
 M4 Max 48 GiB on 2026-12-25 and 2026-12-26 with ISTA-DASLab IQ3_S at context 131072.
 
