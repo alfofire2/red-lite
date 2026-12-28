@@ -1,61 +1,43 @@
 #!/usr/bin/env python3
-"""Draws docs/img/logo.svg: a red dwarf whose corona has one ray per Qwen3-Next layer.
+"""Draws the logo: the R of Red Lite, whose bowl is the red dwarf. Two flat colors, no gradient.
 
-48 rays clockwise from the top, layer 0 first. The 12 full-attention layers (3, 7, ..., 47) are long and red, the
-36 Gated DeltaNet layers short and slate. The disc has limb darkening, as a real star does. One file for GitHub's
-light and dark themes: every color reads on both backgrounds.
+docs/img/logo.svg          dark letter, for light backgrounds
+docs/img/logo-on-dark.svg  light letter, for dark backgrounds
+docs/img/icon.svg          on its own dark tile, for a browser tab of either theme
 
-Also docs/img/icon.svg, for 32 pixels and below, where the short rays run together: the 12 long rays only, thicker.
+Usage: python3 scripts/dev/make_logo.py
 """
 import math
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[2] / "docs" / "img" / "logo.svg"
-C, R_STAR = 120.0, 50.0
-rays = []
-for layer in range(48):
-    a = math.radians(layer * 7.5 - 90 + 3.75)
-    attention = layer % 4 == 3
-    r0, r1 = (62.0, 96.0) if attention else (66.0, 82.0)
-    x0, y0 = C + r0 * math.cos(a), C + r0 * math.sin(a)
-    x1, y1 = C + r1 * math.cos(a), C + r1 * math.sin(a)
-    cls = "a" if attention else "d"
-    rays.append(f'<line class="{cls}" x1="{x0:.2f}" y1="{y0:.2f}" x2="{x1:.2f}" y2="{y1:.2f}"/>')
+IMG = Path(__file__).resolve().parents[2] / "docs" / "img"
+CX, CY, STAR, GAP = 141, 86, 62, 11      # the star, and the gap around it
+RED, INK, PAPER, TILE = "#F2452D", "#14182A", "#E9EBF4", "#141A30"
 
-svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img"
-     aria-label="Red Lite: a red dwarf star with 48 rays, one per layer of Qwen3-Next">
-  <defs>
-    <radialGradient id="limb" cx="0.46" cy="0.44" r="0.58">
-      <stop offset="0" stop-color="#FFB070"/>
-      <stop offset="0.55" stop-color="#F2542D"/>
-      <stop offset="1" stop-color="#9E1F1A"/>
-    </radialGradient>
-  </defs>
-  <style>
-    line {{ stroke-linecap: round; }}
-    .d {{ stroke: #8C88A3; stroke-width: 3.2; }}
-    .a {{ stroke: #F2542D; stroke-width: 4.4; }}
-  </style>
-  {chr(10).join("  " + r for r in rays).strip()}
-  <circle cx="{C}" cy="{C}" r="{R_STAR}" fill="url(#limb)"/>
-</svg>
-'''
-OUT.write_text(svg)
 
-long_rays = []
-for k in range(12):
-    a = math.radians(k * 30 - 90)
-    long_rays.append(f'<line x1="{C + 84 * math.cos(a):.1f}" y1="{C + 84 * math.sin(a):.1f}" '
-                     f'x2="{C + 112 * math.cos(a):.1f}" y2="{C + 112 * math.sin(a):.1f}"/>')
-defs = svg[svg.index("  <defs>"):svg.index("</defs>") + len("</defs>")]
-ICON = OUT.with_name("icon.svg")
-ICON.write_text(f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img"
-     aria-label="Red Lite">
-{defs}
-  <g stroke="#F2542D" stroke-width="14" stroke-linecap="round">
-    {(chr(10) + "    ").join(long_rays)}
-  </g>
-  <circle cx="{C}" cy="{C}" r="62" fill="url(#limb)"/>
-</svg>
-''')
-print(OUT, ICON)
+def letter() -> str:
+    """The stem and the leg, cut by a circle GAP wider than the star."""
+    r = STAR + GAP
+    y0 = CY - math.sqrt(r * r - (87 - CX) ** 2)             # where the cut meets the stem's right edge
+    n = math.hypot(203 - 112, 216 - 110)
+    ux, uy = (203 - 112) / n, (216 - 110) / n               # the leg's upper edge, (112,110)-(203,216)
+    b = (112 - CX) * ux + (110 - CY) * uy
+    t = -b + math.sqrt(b * b - (112 - CX) ** 2 - (110 - CY) ** 2 + r * r)      # where the cut meets that edge
+    x1, y1 = 112 + t * ux, 110 + t * uy
+    return f"M37 24H87V{y0:.2f}A{r} {r} 0 0 0 {x1:.2f} {y1:.2f}L203 216H131L87 165V216H37z"
+
+
+def mark(ink: str) -> str:
+    return f'<path fill="{ink}" d="{letter()}"/>\n  <circle cx="{CX}" cy="{CY}" r="{STAR}" fill="{RED}"/>'
+
+
+def svg(body: str) -> str:
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img"\n'
+            f'     aria-label="Red Lite: the letter R, its bowl a red dwarf star">\n  {body}\n</svg>\n')
+
+
+for name, body in (("logo", mark(INK)), ("logo-on-dark", mark(PAPER)),
+                   ("icon", f'<rect width="240" height="240" rx="54" fill="{TILE}"/>\n  '
+                            f'<g transform="translate(24 24) scale(.8)">{mark(PAPER)}</g>')):
+    (IMG / f"{name}.svg").write_text(svg(body))
+    print(IMG / f"{name}.svg")

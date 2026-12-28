@@ -96,6 +96,7 @@ def rewrite(body: str, src: str, pages: dict[str, str]) -> str:
             return m.group(0)
         return f'{attr}="{html.escape(new, quote=True)}"'
 
+    body = re.sub(r"<source\b[^>]*>", "", body)      # a picture's light variant: the site is always dark
     return re.sub(r'\b(href|src)="([^"]*)"', fix, body)
 
 

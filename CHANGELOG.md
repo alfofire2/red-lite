@@ -14,8 +14,9 @@
   reachable from the top bar; the benchmark table shows the generation speed first.
 - **Order:** installation and the fit check come right after the first screen; the scrolling strip and the numbers on
   the design cards are gone.
-- **Icon:** a simpler drawing for small sizes (`docs/img/icon.svg`, from `scripts/dev/make_logo.py`), a `favicon.ico`
-  and a home-screen icon. The logo has not changed.
+- **Logo:** a new one, the R of Red Lite with the red dwarf as its bowl, in two flat colors
+  (`scripts/dev/make_logo.py`: `logo.svg` for light backgrounds, `logo-on-dark.svg`, and `icon.svg` on a tile), with a
+  `favicon.ico`, a home-screen icon and a new preview image. The star with 48 rays stays as the page's animation.
 - **Also:** a page for wrong addresses, a readable page without JavaScript, more contrast for small text, and a search
   that says when its index did not load and tries again.
 

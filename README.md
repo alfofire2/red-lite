@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/img/logo.svg" width="168" alt="Red Lite logo: a red dwarf star ringed by 48 rays, one per layer of Qwen3-Next; the 12 long red rays are its full-attention layers">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/logo.svg">
+    <img src="docs/img/logo-on-dark.svg" width="168" alt="Red Lite logo: the letter R, its bowl a red dwarf star">
+  </picture>
 </p>
 
 <h1 align="center">Red Lite</h1>
