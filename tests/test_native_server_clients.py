@@ -20,6 +20,7 @@ import time
 import unittest
 from unittest import mock
 
+from test_agent_eval import ae
 from test_native_server import FakeServer, NATIVE, _compiler, fake_binary, parse_sse
 from test_native_server_anthropic import CALL, WEATHER, WEATHER_OAI, parse_events
 
@@ -91,6 +92,19 @@ class ClientTests(unittest.TestCase):
                 args = "".join(c["function"]["arguments"] for e in events for c in e["choices"][0]["delta"].get("tool_calls", []))
             self.assertEqual(json.loads(args), {"city": "Rome", "days": 2})
             self.assertNotIn("ping", self.post(srv, path, "__emit__:" + CALL, tools=[tool])[1].decode())   # not streaming
+
+    def test_pings_while_a_marker_is_undecided(self):
+        """dev89: white space after <tool_call> says neither call nor text: the marker waits, and the client hears pings."""
+        srv = self.server("--token-delay-ms", "20", "--ping-ms", "100")   # 40 tokens of white space, about 800 ms
+        text = "<tool_call>" + " " * 120 + "is a tag."
+        for path, tool in ((CHAT, WEATHER_OAI), (MESSAGES, WEATHER)):
+            data = self.post(srv, path, "__emit__:" + text, tools=[tool], stream=True)[1].decode()
+            self.assertGreaterEqual(data.count(PINGS[path]), 2, data)
+            if path == MESSAGES:
+                content = "".join(e["delta"]["text"] for k, e in parse_events(data.encode()) if k == "content_block_delta")
+            else:
+                content = "".join(e["choices"][0]["delta"].get("content", "") for e in parse_sse(data.replace(PINGS[path], "").encode())[0])
+            self.assertEqual(content, text)
 
     def test_no_ping_when_text_went_out_less_than_ping_ms_ago(self):
         # over 6.6 s of text, then a call of about 0.6 s: a tenth of --ping-ms. With 2000 ms and 2.4 s of text GitHub's
@@ -1049,7 +1063,8 @@ class ClientTests(unittest.TestCase):
 
     def test_each_request_in_flight_has_its_own_id(self):
         for path, ping in PINGS.items():
-            srv = self.server("--prefill-ms", "1500", "--ping-ms", "100")
+            # the ping and /health are seen after 0.1 to 0.2 s: the request ahead lasts at least ten times that
+            srv = self.server("--prefill-ms", "4000", "--ping-ms", "100")
             ahead = self.open(srv, path, "hi")
             queued = self.open(srv, path, "__fail__", stream=True)
             early = b""
@@ -1073,6 +1088,9 @@ class ClientTests(unittest.TestCase):
             if path == MESSAGES:
                 event, error = parse_events(body.encode())[-1]
                 self.assertEqual((event, error["request_id"]), ("error", queued_id))
+            else:   # OpenAI's error has no id in it
+                [error] = [json.loads(e[6:]) for e in body.split("\n\n") if e.startswith('data: {"error"')]
+                self.assertEqual((list(error), sorted(error["error"])), (["error"], ["code", "message", "param", "type"]))
 
     def test_retry_advice(self):
         for path in (CHAT, MESSAGES):
@@ -1109,12 +1127,20 @@ class ClientTests(unittest.TestCase):
         tail = r" queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)( drafts=\d+,\d+ kept=\d+,\d+)?$"
         done = re.findall(r"^\[redlite-server\] request \d+: prompt=\d+ cached=\d+ completion=\d+ finish=stop" + tail, log, re.M)
         self.assertEqual(len(done), 2, log)
-        (_, prefill, decode, drafts), (queued, _, _, drafts2) = done
+        (queued1, prefill, decode, drafts), (queued, _, _, drafts2) = done
+        self.assertLess(int(queued1), int(prefill), log)   # nothing was ahead of it
+        self.assertGreater(int(decode), int(prefill), log)   # 520 ms against 200
         self.assertGreaterEqual(int(prefill), 200, log)
         self.assertGreaterEqual(int(decode), 200, log)
         self.assertGreaterEqual(int(queued), 200, log)
         self.assertEqual((drafts, drafts2), ("", " drafts=5,2 kept=3,1"))
         self.assertRegex(log, re.compile(r"^\[redlite-server\] request \d+: client disconnected after \d+ tokens" + tail, re.M))
+        # what scripts/dev/agent_eval.py reads from this very log: all three lines
+        times = [[int(x) for x in m] for m in re.findall(r" queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)", log)]
+        self.assertEqual(len(times), 3, log)
+        queued_s, prompt_s, completion_s = (round(sum(t) / 1000, 2) for t in zip(*times))
+        self.assertEqual(ae.native_times(log), {"prompt_s": prompt_s, "completion_s": completion_s, "queued_s": queued_s,
+                                             "draft_tokens": 7, "draft_accepted": 4})
 
     def test_expect_100_continue(self):
         srv = self.server("--api-key-file", self.keyed())

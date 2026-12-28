@@ -137,6 +137,18 @@ class FailedCasesTests(unittest.TestCase):
         r, _ = self.run_suite()
         self.assertEqual((r["pass"], "failed_cases" in r, "failed_count" in r, "tree" in r), (True, False, False, False))
 
+    def test_the_record_has_the_times_the_server_logged_during_the_task(self):
+        log = self.tmp / "server.log"
+        line = "[redlite-server] request %d: prompt=9 cached=4 completion=2 finish=stop queued_ms=%d prefill_ms=1500 decode_ms=500\n"
+        log.write_text(line % (1, 7000))   # before the task
+
+        def work(_):
+            with log.open("a") as f:
+                f.write(line % (2, 30))
+        r, _ = self.run_suite("--server-log", str(log), work_does=work)
+        self.assertEqual({k: r[k] for k in ("requests", "prompt_s", "completion_s", "queued_s", "draft_tokens")},
+                         {"requests": 1, "prompt_s": 1.5, "completion_s": 0.5, "queued_s": 0.03, "draft_tokens": 0})
+
     def test_the_token_is_in_no_name_reason_or_problem_of_a_check(self):
         self.suite("print('FAIL test-token-123: says test-token-123')\n"
                    "print('FAIL ' + 'n' * 75 + 'test-token-123: ' + 'r' * 195 + 'test-token-123')\n"
