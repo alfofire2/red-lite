@@ -103,6 +103,6 @@ if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-qwen4-metal-test"; fi
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-engine" kernel-selftest; fi
 # OpenAI protocol tests against the sanitized HTTP server core (any report aborts the server and fails a test).
 (cd "$ROOT" && REDLITE_SERVER_FAKE_BIN="$OUT/redlite-server-fake" PYTHONPATH="$ROOT" \
-  python3 -m unittest discover -s tests -p 'test_native_server*.py' -v)
+  python3 scripts/dev/run_tests.py 'test_native_server*.py')
 
 echo "Sanitized offline tests: OK ($OUT)"
