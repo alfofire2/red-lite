@@ -1,0 +1,334 @@
+{
+ "id": "dev88-qwen4-xhard-engines",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "date": "2026-12-27 and 2026-12-28",
+ "commit": "8c480c0 (one build for all runs; llama.cpp 3a4d304)",
+ "power": "100 W charger; battery level at each start",
+ "build": "ISTA-DASLab IQ3_S, part 1 Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf, with unsloth's n-gram table (UD-Q4_K_XL part 2)",
+ "settings": "xhard suite (10 tasks), thinking high, driver delegate (redlite delegate through pi), 1200 s per task, context 131072",
+ "client": "scripts/dev/xhard_run.sh native|llama RUN, through scripts/dev/gpu_job.sh, engines alternated",
+ "source": "docs/REDLITE_DEV88_EVIDENCE.md",
+ "notes": "Five runs per engine. The engines have their launcher defaults, so they differ in the draft settings too. Other work ran on the CPU meanwhile. check_tok_s: one short native generation before and after each run. Prompt token counts are left out: the two engines do not count the same thing.",
+ "engines": {
+  "native": {
+   "passed_mean": 8.4,
+   "passed_sd": 1.14,
+   "runs": [
+    {
+     "run": 1,
+     "start": "2026-12-27 03:13:02",
+     "battery_start_pct": 77,
+     "end": "2026-12-27 04:18:50",
+     "battery_end_pct": 79,
+     "charger_w": 100,
+     "check_tok_s_before": 75.31,
+     "check_tok_s_after": 75.59,
+     "passed": 8,
+     "hidden_passed": 341,
+     "hidden_total": 360,
+     "wall_s": 3902.4,
+     "completion_tokens": 227061,
+     "gpu_j": 95120,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "fast_timeline",
+       "score": [
+        5,
+        23
+       ],
+       "stopped": "timeout"
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "start": "2026-12-27 08:12:37",
+     "battery_start_pct": 80,
+     "end": "2026-12-27 09:17:02",
+     "battery_end_pct": 73,
+     "charger_w": 100,
+     "check_tok_s_before": 76.72,
+     "check_tok_s_after": 75.3,
+     "passed": 8,
+     "hidden_passed": 357,
+     "hidden_total": 360,
+     "wall_s": 2837.2,
+     "completion_tokens": 208458,
+     "gpu_j": 84299,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        77,
+        79
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "db_migrate",
+       "score": [
+        28,
+        29
+       ],
+       "stopped": ""
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "start": "2026-12-27 11:02:04",
+     "battery_start_pct": 80,
+     "end": "2026-12-27 11:52:06",
+     "battery_end_pct": 75,
+     "charger_w": 100,
+     "check_tok_s_before": 76.0,
+     "check_tok_s_after": 75.9,
+     "passed": 10,
+     "hidden_passed": 360,
+     "hidden_total": 360,
+     "wall_s": 2842.8,
+     "completion_tokens": 212771,
+     "gpu_j": 90229,
+     "not_passed": []
+    },
+    {
+     "run": 4,
+     "start": "2026-12-28 09:43:41",
+     "battery_start_pct": 80,
+     "end": "2026-12-28 10:51:45",
+     "battery_end_pct": 74,
+     "charger_w": 100,
+     "check_tok_s_before": 74.8,
+     "check_tok_s_after": 76.22,
+     "passed": 7,
+     "hidden_passed": 355,
+     "hidden_total": 360,
+     "wall_s": 3520.4,
+     "completion_tokens": 183690,
+     "gpu_j": 79157,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": "timeout"
+      },
+      {
+       "task": "refactor_split",
+       "score": [
+        30,
+        32
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "cli_report",
+       "score": [
+        28,
+        30
+       ],
+       "stopped": ""
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "start": "2026-12-28 12:18:54",
+     "battery_start_pct": 80,
+     "end": "2026-12-28 13:14:15",
+     "battery_end_pct": 79,
+     "charger_w": 100,
+     "check_tok_s_before": 66.94,
+     "check_tok_s_after": 78.37,
+     "passed": 9,
+     "hidden_passed": 358,
+     "hidden_total": 360,
+     "wall_s": 3268.3,
+     "completion_tokens": 208689,
+     "gpu_j": 87489,
+     "not_passed": [
+      {
+       "task": "refactor_split",
+       "score": [
+        30,
+        32
+       ],
+       "stopped": ""
+      }
+     ]
+    }
+   ],
+   "serve": "redlite serve --qwen4 ISTA-IQ3_S --native --port 8091"
+  },
+  "llama": {
+   "passed_mean": 8.4,
+   "passed_sd": 1.52,
+   "runs": [
+    {
+     "run": 1,
+     "start": "2026-12-27 04:25:05",
+     "battery_start_pct": 79,
+     "end": "2026-12-27 05:27:22",
+     "battery_end_pct": 76,
+     "charger_w": 100,
+     "check_tok_s_before": 75.92,
+     "check_tok_s_after": 66.22,
+     "passed": 7,
+     "hidden_passed": 356,
+     "hidden_total": 360,
+     "wall_s": 3690.7,
+     "completion_tokens": 189173,
+     "gpu_j": 83387,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "refactor_split",
+       "score": [
+        30,
+        32
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "fast_timeline",
+       "score": [
+        22,
+        23
+       ],
+       "stopped": ""
+      }
+     ]
+    },
+    {
+     "run": 2,
+     "start": "2026-12-27 09:33:47",
+     "battery_start_pct": 80,
+     "end": "2026-12-27 10:24:02",
+     "battery_end_pct": 65,
+     "charger_w": 100,
+     "check_tok_s_before": 78.33,
+     "check_tok_s_after": 75.66,
+     "passed": 7,
+     "hidden_passed": 356,
+     "hidden_total": 360,
+     "wall_s": 2955.9,
+     "completion_tokens": 246979,
+     "gpu_j": 106955,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "refactor_split",
+       "score": [
+        30,
+        32
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "config_parser",
+       "score": [
+        74,
+        75
+       ],
+       "stopped": ""
+      }
+     ]
+    },
+    {
+     "run": 3,
+     "start": "2026-12-27 12:02:21",
+     "battery_start_pct": 80,
+     "end": "2026-12-27 12:50:17",
+     "battery_end_pct": 68,
+     "charger_w": 100,
+     "check_tok_s_before": 76.99,
+     "check_tok_s_after": 74.23,
+     "passed": 10,
+     "hidden_passed": 360,
+     "hidden_total": 360,
+     "wall_s": 2828.8,
+     "completion_tokens": 240721,
+     "gpu_j": 102330,
+     "not_passed": []
+    },
+    {
+     "run": 4,
+     "start": "2026-12-28 11:06:46",
+     "battery_start_pct": 80,
+     "end": "2026-12-28 12:03:53",
+     "battery_end_pct": 73,
+     "charger_w": 100,
+     "check_tok_s_before": 76.53,
+     "check_tok_s_after": 65.82,
+     "passed": 8,
+     "hidden_passed": 359,
+     "hidden_total": 360,
+     "wall_s": 3380.7,
+     "completion_tokens": 208310,
+     "gpu_j": 94811,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": ""
+      },
+      {
+       "task": "refactor_split",
+       "score": [
+        32,
+        32
+       ],
+       "stopped": "timeout"
+      }
+     ]
+    },
+    {
+     "run": 5,
+     "start": "2026-12-28 13:44:20",
+     "battery_start_pct": 74,
+     "end": "2026-12-28 14:40:20",
+     "battery_end_pct": 52,
+     "charger_w": 100,
+     "check_tok_s_before": 76.67,
+     "check_tok_s_after": null,
+     "passed": 10,
+     "hidden_passed": 360,
+     "hidden_total": 360,
+     "wall_s": 3310.5,
+     "completion_tokens": 265722,
+     "gpu_j": 105834,
+     "not_passed": []
+    }
+   ],
+   "serve": "redlite serve --qwen4 Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf --port 8091 --context 131072 --engine-args --metrics"
+  }
+ }
+}

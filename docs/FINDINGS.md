@@ -664,15 +664,14 @@ is meant to start the server at login and again after a crash. It was tested wit
 macOS's own checker accepts. It was never installed on a Mac: a restart, a locked screen, sleep and the access from
 another machine through Tailscale are untried.
 
-**One agent run per engine ranks nothing.** The ten xhard tasks ran once through each engine at release 0.11.0, on
-2026-12-24, before the GPU was held back: native 10 of 10 tasks (360 of 360 hidden tests), llama.cpp 3a4d304 8 of 10
-(358 of 360; one of the two failures ran out of time with all its tests passing). Earlier runs spread by about 1.25
-tasks (standard deviation over 28 runs), so a gap of two in one pair can be chance
-([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md); record `benchmarks/m4max-dev88-qwen4-xhard-0.11.0.json`).
+**One agent run per engine ranks nothing, and five each show no clear difference.** The ten xhard tasks ran once through each
+engine at release 0.11.0: native 10 of 10, llama.cpp 3a4d304 8 of 10. Five more runs each, on 2026-12-27 and 2026-12-28 at
+one commit, gave 8, 8, 10, 7 and 9 on the native server and 7, 7, 10, 8 and 10 on llama.cpp: a mean of 8.4 for both.
+The first pair's gap of two is within that spread. The same two tasks account for most failures on both engines
+([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md), section E5; records
+`benchmarks/m4max-dev88-qwen4-xhard-0.11.0.json` and `benchmarks/m4max-dev88-qwen4-xhard-engines.json`).
 
 **What dev88 set out to measure and did not:**
-- **Because the GPU was held back:** five xhard runs per engine, which were not started before the restart of
-  2026-12-26 that freed the GPU.
 - **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
   the local worker. The tools exist and were tested with a fake planner only.
 - **Because there is no machine:** anything on 24 GiB.

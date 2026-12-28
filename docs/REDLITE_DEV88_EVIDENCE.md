@@ -172,7 +172,48 @@ Not run.
 
 ## E5. Suite runs per engine
 
-Not run as the plan page asks (at least five runs per engine). One run per engine exists, below.
+**The two engines are within two tasks of each other over five runs each:** the native server passed 8, 8, 10, 7 and
+9 of the ten tasks, llama.cpp 7, 7, 10, 8 and 10. The mean is 8.4 for both; the sample standard deviation is 1.1 for
+the native server and 1.5 for llama.cpp. Five runs do not show that they are equal: the rule set before the runs
+only names a winner when the means differ by 2 or more.
+
+2026-12-27 and 2026-12-28, Apple M4 Max 48 GiB, macOS 27.3.1, one build of commit `8c480c0` for all ten runs,
+llama.cpp `3a4d304`, ISTA-DASLab IQ3_S with unsloth's n-gram table, the ten `xhard` tasks, thinking high, driver
+`delegate`, 1200 s per task, context 131072, 100 W charger. The engines took turns, each run through
+`scripts/dev/xhard_run.sh` and the GPU lock.
+
+| file | effort | driver | passed per run | full score, over time | hidden tests | wall min | tokens written (K) | GPU kJ | stops |
+|---|---|---|---|---:|---:|---:|---:|---:|---|
+| ISTA-IQ3_S-llama-8c480c0 | high | delegate | 7/10, 7/10, 10/10, 8/10, 10/10 | 0, 0, 0, 1, 0 | 98.9 %, 98.9 %, 100.0 %, 99.7 %, 100.0 % | 62, 49, 47, 56, 55 | 189, 247, 241, 208, 266 | 83, 107, 102, 95, 106 | refactor_split: timeout |
+| ISTA-IQ3_S-native-8c480c0 | high | delegate | 8/10, 8/10, 10/10, 7/10, 9/10 | 0, 0, 0, 0, 0 | 94.7 %, 99.2 %, 100.0 %, 98.6 %, 99.4 % | 65, 47, 47, 59, 54 | 227, 208, 213, 184, 209 | 95, 84, 90, 79, 87 | fast_timeline: timeout; interp: timeout |
+
+| task | ISTA-IQ3_S-llama-8c480c0 high delegate | ISTA-IQ3_S-native-8c480c0 high delegate |
+|---|---|---|
+| interp | 78/79, 78/79, 79/79, 78/79, 79/79 | 78/79, 77/79, 79/79, 78/79, 79/79 |
+| refactor_split | 30/32, 30/32, 32/32, 32/32, 32/32 | 32/32, 32/32, 32/32, 30/32, 30/32 |
+| stale_report | 18/18, 18/18, 18/18, 18/18, 18/18 | 18/18, 18/18, 18/18, 18/18, 18/18 |
+| c_port | 36/36, 36/36, 36/36, 36/36, 36/36 | 36/36, 36/36, 36/36, 36/36, 36/36 |
+| worker_pool | 16/16, 16/16, 16/16, 16/16, 16/16 | 16/16, 16/16, 16/16, 16/16, 16/16 |
+| db_migrate | 29/29, 29/29, 29/29, 29/29, 29/29 | 29/29, 28/29, 29/29, 29/29, 29/29 |
+| cli_report | 30/30, 30/30, 30/30, 30/30, 30/30 | 30/30, 30/30, 30/30, 28/30, 30/30 |
+| fast_timeline | 22/23, 23/23, 23/23, 23/23, 23/23 | 5/23, 23/23, 23/23, 23/23, 23/23 |
+| config_parser | 75/75, 74/75, 75/75, 75/75, 75/75 | 75/75, 75/75, 75/75, 75/75, 75/75 |
+| house_rules | 22/22, 22/22, 22/22, 22/22, 22/22 | 22/22, 22/22, 22/22, 22/22, 22/22 |
+
+- **The same two tasks fail on both.** `interp` failed in three of five runs on each engine; `refactor_split` in two
+  on the native server and in three on llama.cpp, one of these with every hidden test passed but over the time
+  limit. No other task failed more than once on one engine.
+- **Time:** 54.6 minutes a run on the native server and 53.9 on llama.cpp (means).
+- **GPU energy:** 87.3 kJ a run on the native server and 98.7 on llama.cpp (means; standard deviations 6.0 and 9.8).
+  Most of the gap is text: llama.cpp's runs wrote 230,000 tokens on average, the native ones 208,000. Per token
+  written the two are 0.42 and 0.43 J.
+
+What this does not separate: each engine ran at the launcher's defaults, so the draft settings differ too (two
+drafts with a gate on the native server). Other work ran on the CPU meanwhile. A short native generation before and
+after each run gave 74 to 78 tok/s, but for 65.8 to 66.9 on three occasions (after llama.cpp's runs 1 and 4, and
+before native run 5); the cause was not looked for. The battery fell in every run but one, to 52 % in the last. The
+script that starts the runs was paused for 100 minutes on 2026-12-27, after llama.cpp's first run had begun; the run
+itself was not touched. Record, with every run: `benchmarks/m4max-dev88-qwen4-xhard-engines.json`.
 
 ## Runs at release 0.11.0
 

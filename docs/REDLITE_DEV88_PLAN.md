@@ -105,7 +105,7 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | E2 | A clean, restartable `claude` driver | CPU | M | E1 | same | merged, pull request 107 |
 | E3 | Driver `alone`: the planner without the worker | CPU | M | E2 | same | merged, pull request 107 |
 | E4 | The three-arm measurement | GPU | M | E3, owner | none | waits for the owner |
-| E5 | More suite runs per engine | GPU | M | E0 | none | running since 2026-12-27 03:13 on the M4 Max: three runs per engine first, at `8c480c0` |
+| E5 | More suite runs per engine | GPU | M | E0 | none | done 2026-12-28 on the M4 Max: five runs per engine at `8c480c0`, a mean of 8.4 of 10 tasks for both |
 | F1 | `scripts/release.sh check / build / publish` | CPU | M | | `dev88/release-tools` | merged, pull request 103 |
 | F2 | Hosted CI: one macOS job per change, the three skipped tests run, packaging exercised | CPU | M | F1 | same | merged, pull request 103 |
 | F3 | Homebrew bottle workflow | CPU | M | F2 | same | merged, pull request 103 (the bottle's pour test fixed in 106) |
