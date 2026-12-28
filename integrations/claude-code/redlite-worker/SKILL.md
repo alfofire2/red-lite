@@ -57,13 +57,13 @@ TASK
   has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
   started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
 - The worker has a shell and file tools. When a task needs more, name it: `--skill DIR` (a skill folder; repeatable)
-  and `--mcp-config FILE` (MCP servers, the file Claude Code's `--mcp-config` takes). Say in the brief which skill or
+  and `--mcp-config FILE` (MCP servers, one JSON file with `mcpServers`, as Claude Code writes it). Say in the brief which skill or
   tool to use for what. The worker calls MCP tools without asking: give it only servers the task needs, and one that
   can send, publish, pay or delete only when the user asked for that. Never print the file,
   nor the log a server that did not connect is reported with: they can hold tokens.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
   call, 123 answer cut at the output limit, 1 nothing could start (the report says why), 2 a wrong option, a missing
-  key file or an unknown build to start (nothing ran and there is no report: read stderr and correct the command;
+  key file, a skill or MCP file that cannot be used, or an unknown build to start (nothing ran and there is no report: read stderr and correct the command;
   with a `DELEGATE FAILED` report the 2 is pi's own).
 
 ## The brief
