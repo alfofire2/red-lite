@@ -342,7 +342,7 @@ first fix found that the accepting thread could still be held. What changed:
 - **`Expect: 100-continue`** gets `HTTP/1.1 100 Continue` before a body that will be read. curl waited about a second
   without it.
 
-Tests, against the fake backend: the last two blocks of `tests/test_native_server_clients.py`. A third review found the
+Tests, against the fake backend: the last two blocks of `tests/test_native_server_clients2.py`. A third review found the
 two regressions of the reader threads that the backlog wait and the silence limit answer: 17 clients at once had 35 of
 170 connections reset, and 8 clients that sent 4 MiB and went silent held every reader for minutes. On 2026-12-25, on
 the M4 Max, 17 clients at once, 10 rounds, got 170 of 170 answers on this build (the build of `d38fe59`: 111 of 170).

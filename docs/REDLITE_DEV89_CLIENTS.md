@@ -254,7 +254,7 @@ Status codes, messages and the existing fields of every body are unchanged.
 
 Tests: `test_every_answer_has_a_request_id`, `test_each_request_in_flight_has_its_own_id` (a stream pinged while it
 waits, `/health` and the request ahead of them, on both routes) and `test_retry_advice`
-(`tests/test_native_server_clients.py`), the failed load in `tests/test_native_server_idle.py`, the full readers, and
+(`tests/test_native_server_clients2.py`), the failed load in `tests/test_native_server_idle.py`, the full readers, and
 for each SDK `test_a_model_that_cannot_be_loaded_is_not_retried` (`tests/test_native_server_sdk.py`). Three older
 tests were changed: the one that compares two raw streams leaves the id out, the one on dropped log lines expects the
 request number, and the one on an answer cut by a shutdown also checks that its 503 has no `x-should-retry`.
@@ -331,7 +331,7 @@ these numbers too now; before, that server's lines matched no pattern. The patte
 because other lines of the log quote the model. The server's `/metrics` numbers still come first where there are any
 (llama-server).
 
-Tests: `test_the_log_line_has_the_times` (`tests/test_native_server_clients.py`) and
+Tests: `test_the_log_line_has_the_times` (`tests/test_native_server_clients2.py`) and
 `test_times_and_drafts_come_from_the_cores_line_or_from_the_old_lines` (`tests/test_agent_eval.py`); both failed
 before the change, the first because no line matched, the second with `has no attribute 'native_times'`. The echo
 backend times its two loops with its own clock. It also has a new special content, `__drafts__`, which the plan does
