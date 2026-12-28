@@ -313,8 +313,8 @@ Where the code differs from the plan's words:
   unloads: without the pause, 200 rounds had 0 unloads and 0 failed loads. The stop flag is set 100 to 500 ms after
   the pause, and in a quarter of the rounds during it, not at 500 to 2500 ms.
 - **T2 excuses more than the plan's two cases**: a request the server had not read when the stop flag was set is
-  closed without an answer (the core does that on purpose), and a reset may follow the two answers the server gives before it
-  has the request (the 503 of a busy server and, for a request sent in pieces, the 408).
+  closed without an answer (the core does that on purpose), and a reset may follow the two answers the server gives
+  before it has the request (the 503 of a busy server and, for a request sent in pieces, the 408).
 - **T1 also checks** that no backend call is still running when `rl_server_run` returns: this is what names the first
   planted defect, where the sanitizers only report a crash, and not every time.
 
