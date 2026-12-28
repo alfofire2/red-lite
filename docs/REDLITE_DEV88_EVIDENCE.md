@@ -14,8 +14,8 @@ Track E of [REDLITE_DEV88_PLAN.md](REDLITE_DEV88_PLAN.md) (plan page:
   fake `claude` (`tests/test_agent_eval.py`) and made-up result files (`tests/test_xhard_report.py`): the real
   `claude` CLI was never started, so its flags, its environment variables and the shape of its events are not checked
   against a live version. E3, with the same fake `claude` (`tests/test_agent_eval.py`), SIGTERM included.
-- Run on the real model: E0's smoke, one task per engine, and one run of the ten tasks per engine at release 0.11.0,
-  both on an Apple M4 Max 48 GiB (below). No number in this page is a benchmark.
+- Run on the real model: E0's smoke, one task per engine, and one run of the ten tasks per engine at release 0.11.0
+  and five per engine at `8c480c0` (E5), all on an Apple M4 Max 48 GiB (below). No number in this page is a benchmark.
 
 ## E0. Runner scripts
 
@@ -177,10 +177,10 @@ Not run.
 the native server and 1.5 for llama.cpp. Five runs do not show that they are equal: the rule set before the runs
 only names a winner when the means differ by 2 or more.
 
-2026-12-27 and 2026-12-28, Apple M4 Max 48 GiB, macOS 27.3.1, one build of commit `8c480c0` for all ten runs,
-llama.cpp `3a4d304`, ISTA-DASLab IQ3_S with unsloth's n-gram table, the ten `xhard` tasks, thinking high, driver
-`delegate`, 1200 s per task, context 131072, 100 W charger. The engines took turns, each run through
-`scripts/dev/xhard_run.sh` and the GPU lock.
+2026-12-27 and 2026-12-28, Apple M4 Max 48 GiB, macOS 27.3.1, commit `8c480c0` for all ten runs (built again on the
+second day, for runs 4 and 5), llama.cpp `3a4d304`, ISTA-DASLab IQ3_S with unsloth's n-gram table, the ten `xhard`
+tasks, thinking high, driver `delegate`, 1200 s per task, context 131072, 100 W charger. The engines took turns,
+each run through `scripts/dev/xhard_run.sh` and the GPU lock.
 
 | file | effort | driver | passed per run | full score, over time | hidden tests | wall min | tokens written (K) | GPU kJ | stops |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
@@ -211,7 +211,8 @@ llama.cpp `3a4d304`, ISTA-DASLab IQ3_S with unsloth's n-gram table, the ten `xha
 What this does not separate: each engine ran at the launcher's defaults, so the draft settings differ too (two
 drafts with a gate on the native server). Other work ran on the CPU meanwhile. A short native generation before and
 after each run (not after the last) gave 74 to 78 tok/s, but for 65.8 to 66.9 on three occasions (after llama.cpp's runs 1 and 4, and
-before native run 5); the cause was not looked for. The battery fell in every run but one, to 52 % in the last. The
+before native run 5; the first of these ran two and a half hours after its run, behind other GPU jobs). The cause was
+not looked for. The battery fell in every run but one, to 52 % in the last. The
 script that starts the runs was paused for 100 minutes on 2026-12-27, after llama.cpp's first run had begun; the run
 itself was not touched. Record, with every run: `benchmarks/m4max-dev88-qwen4-xhard-engines.json`.
 
