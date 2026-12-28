@@ -216,7 +216,8 @@ the skill quotes.
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context
 defaults to 262144, llama.cpp's, or to 32768 on a Mac under 40 GiB of RAM that also runs the server (a loopback
-`--host`, no `--base-url`); pass `--context 131072` for the native server. Then
+`--host`, no `--base-url`); pass `--context 131072` for the native server
+(65536 under 40 GiB). Then
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
 template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
 top-p 0.8, presence penalty 1.5 with thinking off.
@@ -792,8 +793,8 @@ four efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are t
 no Anthropic SDK client; [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md)). `redlite delegate` finds a running server
 on its port, and from 0.11.0 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) starts this one itself
 (section 1). With `--native` the window it tells pi is the native server's default; without it 131072 (32768 on a
-Mac under 40 GiB of RAM), so pass `--context` when a running
-native server has less (for pi by hand, `redlite setup-pi --qwen4 --context 131072`).
+Mac under 40 GiB of RAM), so pass `--context` when a running native server has another one (for pi by hand,
+`redlite setup-pi --qwen4 --context 131072`, or 65536 there).
 
 The launcher's defaults from 0.11.0 on a Mac of 40 GiB or more: a 131,072 context (65,536 before, and still below 40 GiB,
 [REDLITE_DEV87_CONTEXT.md](REDLITE_DEV87_CONTEXT.md)), 18432 MiB of expert cache, and MTP with two drafts behind a

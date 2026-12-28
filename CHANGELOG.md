@@ -449,13 +449,16 @@ measured on a Mac of 24, 32 or 36 GiB.
 
 - `redlite gpu-limit` gives a value that holds a 64K window with the half KV cache and, with the MTP head, MTP at 16K.
   It counts the Qwen3-Coder-Next files too: with only one of them it used to find no model. On 32 and 36 GiB it sets
-  nothing and suggests `--cache-mib N`. `--boot` rewrites a daemon that holds a lower value and does not lower a higher
-  limit in force. A tip names the limit that a longer context needs.
+  nothing and suggests `--cache-mib N`. `--boot` rewrites a daemon that holds a lower value; it lowers neither a higher
+  limit in force nor a higher value in the daemon. A tip names the limit that a longer context needs.
 - `redlite serve --qwen4 --native` warns about the memory of a full context below 40 GiB as well.
-- `redlite serve --qwen4` through llama.cpp, `redlite delegate` and `redlite setup-pi --qwen4` use a context of at most
-  32768 there, where they took up to 262144 and 131072. pi is told 32768 also when a server with a larger context is
-  already running: pass `--context`.
-- Under a raised GPU limit MTP is turned off when it does not fit, also with `--batch`.
+- `redlite serve --qwen4` through llama.cpp, `redlite delegate` without `--native` and `redlite setup-pi --qwen4` use
+  at most 32768 positions there, where they took up to 262144 and 131072. pi is told 32768 also when a server with a
+  larger context is already running: pass `--context`.
+- On every Mac with a raised GPU limit, MTP is turned off when it does not fit, also with `--batch`, and the prompt is
+  read in chunks of 512 when nothing fits.
+- A test of the development job lock (`tests/test_gpu_job.py`) took a slow job of one round for the next round's and
+  failed once on GitHub (2026-12-28). The lock was right, the test is corrected.
 
 **Five agent runs per engine (dev88).** Ten coding tasks with hidden tests, done by Qwen4 through `redlite delegate`:
 the native server passed 8, 8, 10, 7 and 9, llama.cpp 7, 7, 10, 8 and 10 (Apple M4 Max 48 GiB, 2026-12-27 and

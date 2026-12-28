@@ -407,6 +407,8 @@ class MtpUnderGpuLimitTests(unittest.TestCase):
         self.assertIn("MTP off", text)
         self.assertNotIn(" --mtp ", text)
         self.assertIn("--batch 512", text)
+        self.assertIn("(the GPU limit, 21000 MiB, is below the", text)
+        self.assertNotIn("to fit the GPU limit", text)
 
     def test_the_mtp_check_counts_both_slots(self):
         serve = ("serve", "--native", "--batch", "512", "-c", "16384")
@@ -687,6 +689,52 @@ class GpuLimitNeedTests(unittest.TestCase):
         with self._mac(self.CF2, ram_gib=32):
             self.assertIn("try redlite chat --coder --cache-mib 16992", cli._no_gpu_limit_reason(_hw(32)))
             self.assertIn("--cache-mib 16992", self._main("chat", "--coder", "--cache-mib", "16992"))
+
+    def test_advice_follows_the_limit_in_force_and_the_context(self):
+        with self._mac(self.F2, ram_gib=32) as d:
+            self.assertIn("tip:", self._main("serve", "--native", str(d / self.F2)))
+            self.assertNotIn("tip:", self._main("serve", "--native", str(d / self.F2), "--context", "131072"))
+        with self._mac(self.F2, ram_gib=32, wired=20000) as d:
+            self.assertNotIn("tip:", self._main("serve", "--native", str(d / self.F2), "--context", "131072"))
+            self.assertIn("--off removes the one in force", cli._no_gpu_limit_reason(_hw(32)))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli._print_gpu_advice(_hw(32), 20000)
+            self.assertEqual(out.getvalue(), "")
+
+    def test_tips_that_can_be_followed(self):
+        with self._mac(wired=0) as d:   # a file gpu-limit does not look at by itself
+            other = d / "other" / self.F2
+            other.parent.mkdir()
+            other.write_bytes(b"")
+            self.assertIn("`redlite gpu-limit --mib 20741` raises", self._main("chat", str(other)))
+        with self._mac(self.CF2, wired=20741):
+            text = self._main("serve", "--native", "--coder", "--context", "49152", "--parallel", "2")
+            self.assertIn("every expert at context 49152, 2 parallel requests needs a GPU limit of 21345 MiB", text)
+            self.assertIn("at context 98304 needs a GPU limit of 21309 MiB",
+                          self._main("chat", "--coder", "--context", "98304", "--kv", "f16"))
+        with self._mac(self.CF2, self.HEAD):   # the head is the Instruct model's
+            self.assertEqual(cli._gpu_limit_need(_hw(24)), (20741, None))
+        with self._mac(self.F2, ram_gib=48):
+            self.assertIsNone(cli._gpu_limit_need(_hw(48)))
+            self.assertIsNone(cli._default_limit_advice(_hw(48)))
+
+    def test_boot_never_lowers(self):
+        def boot(live: int, daemon: int) -> tuple[str, str]:
+            with self._mac(self.IQ2, self.HEAD, wired=live) as d:
+                if daemon:
+                    (d / "daemon.plist").write_text(cli.GPU_LIMIT_PLIST.format(mib=daemon))
+                text = self._main("gpu-limit", "--boot")
+                file = text.split(" install ")[1].splitlines()[0].split()[-2] if " install " in text else None
+                return text, Path(file).read_text() if file else ""
+        for live in (22528, 23500):   # at and over RAM - 2 GiB: the daemon gets the highest value the command accepts
+            for daemon in (0, 19743):
+                text, written = boot(live, daemon)
+                self.assertIn("iogpu.wired_limit_mb=22527<", written)
+                self.assertNotIn("sysctl iogpu", text)
+        text, written = boot(19743, 22077)
+        self.assertIn("iogpu.wired_limit_mb=22077<", written)
+        self.assertIn("sysctl iogpu.wired_limit_mb=22077", text)
 
     def test_boot_rewrites_a_lower_value(self):
         def boot(daemon: str) -> str:

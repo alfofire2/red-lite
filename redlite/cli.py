@@ -536,12 +536,17 @@ def _gpu_limit_files(model=None) -> list:
     return [(p, res) for p in paths if (res := native_residency(p)) is not None]
 
 
-def _default_limit_advice(hw, model=None, command: str = "") -> str | None:
+def _gpu_limit_cap(hw) -> int:
+    return int(hw.ram_bytes // (1024 * 1024)) - 2048 - 1   # cmd_gpu_limit refuses RAM - 2048 itself
+
+
+def _default_limit_advice(hw, model=None, command: str = "", context: int = 4096) -> str | None:
     """dev89: below 40 GiB, when by their size all these files may fit at macOS's default limit (32 and 36 GiB), what to
     try instead of raising the limit; None otherwise. Not measured: that default is not known on these Macs."""
     from .planner import NATIVE_CODER_SMALL, native_full_residency_fits
     files = _gpu_limit_files(model)
-    if hw.ram_gib >= 40 or not files or not all(native_full_residency_fits(hw.ram_bytes, res) for _, res in files):
+    if hw.ram_gib >= 40 or not files or not all(
+            native_full_residency_fits(hw.ram_bytes, res, context=context) for _, res in files):
         return None
     path, res = files[0]
     if command and path.name in NATIVE_CODER_SMALL:   # `redlite chat` alone does not look for a coder file
@@ -559,7 +564,7 @@ def _gpu_limit_need(hw, model=None) -> tuple[int, int | None] | None:
     files = _gpu_limit_files(model)
     if hw.ram_gib >= 40 or not files or _default_limit_advice(hw, model):
         return None
-    cap = int(hw.ram_bytes // (1024 * 1024)) - 2048 - 1   # cmd_gpu_limit refuses RAM - 2048 itself
+    cap = _gpu_limit_cap(hw)
     head = (NATIVE_MODELS_DIR / NATIVE_MTP_FILE).is_file()
     needs, mtp_needs = [], []
     for path, res in files:
@@ -584,7 +589,8 @@ def _no_gpu_limit_reason(hw) -> str:
         return f"No GPU limit to set: no 24 GiB native model in {NATIVE_MODELS_DIR} (redlite download 24gb)."
     advice = _default_limit_advice(hw, command="redlite chat ")
     if advice:
-        return f"No GPU limit to set: {advice}."
+        lower = " (redlite gpu-limit --off removes the one in force)" if gpu_wired_limit_mib() else ""
+        return f"No GPU limit to set{lower}: {advice}."
     model, res = files[0]
     return (f"No GPU limit to set: every expert of {model.name} needs {native_full_residency_mib(res)} MiB, more than this "
             f"Mac's {hw.ram_gib:.0f} GiB leave after 2 GiB for macOS. Red Lite streams the experts from the SSD here "
@@ -609,34 +615,42 @@ def _print_gpu_advice(hw, wired: int) -> None:
     need, need_mtp = target
     print(f"Full residency: needs a GPU limit of {need} MiB"
           + (f" ({need_mtp} MiB with MTP)" if need_mtp else "")
-          + f"; now {'OK' if wired >= need else 'not enabled'}")
+          + f"; now {'OK' if wired >= need else f'{wired} MiB' if wired else 'not enabled'}")
     if wired < need:
         print("  enable until reboot: redlite gpu-limit   (at every boot: redlite gpu-limit --boot)")
 
 
-def _gpu_limit_tip(hw, model, cache_mib, context: int = 4096, kv: str | None = None) -> None:
-    """dev79: with a bounded cache on a Mac where a raised GPU limit would hold every expert, say how to raise it"""
+def _at_context(args) -> str:
+    parallel = getattr(args, "parallel", 1) or 1
+    return f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
+
+
+def _gpu_limit_tip(hw, model, cache_mib, args, context: int) -> None:
+    """dev79: with a bounded cache on a Mac where a raised GPU limit would hold every expert, say how to raise it.
+    `context`: the positions of all parallel requests (native_plan_context)"""
     from .planner import NATIVE_BOUNDED_CACHE_MIB, native_full_residency_mib, native_residency
     res = native_residency(model)
     if _full_residency(res, cache_mib):
         return
     target = _gpu_limit_need(hw, model)
+    wired = gpu_wired_limit_mib()
     if target is None:
-        advice = _default_limit_advice(hw, model)
-        if advice and str(cache_mib) == str(NATIVE_BOUNDED_CACHE_MIB):
+        advice = _default_limit_advice(hw, model, context=context)
+        if advice and not wired and str(cache_mib) == str(NATIVE_BOUNDED_CACHE_MIB):
             print(f"[redlite] tip: {advice}")
         return
-    wired = gpu_wired_limit_mib()
-    if wired < (target[1] or target[0]):   # below what `redlite gpu-limit` sets
-        print("[redlite] tip: `redlite gpu-limit` raises the GPU memory limit so every expert stays resident "
+    if wired < (value := target[1] or target[0]):   # below what `redlite gpu-limit` sets
+        # without a value the command looks at its own list of files in models/ only
+        known = any(Path(model).resolve() == p.resolve() for p, _ in _gpu_limit_files())
+        print(f"[redlite] tip: `redlite gpu-limit{'' if known else f' --mib {value}'}` raises the GPU memory limit so every expert stays resident "
               "(on a 24 GiB M4 Pro, 36 -> 59 tok/s)")
         return
     # dev89: at or above that value and still too low for this context
-    cap = int(hw.ram_bytes // (1024 * 1024)) - 2048 - 1
+    cap = _gpu_limit_cap(hw)
     full, half = (native_full_residency_mib(res, context, 512, kv_half=h) for h in (False, True))
-    need = half if kv == "f16" or (kv is None and full > cap) else full
+    need = half if args.kv == "f16" or (args.kv is None and full > cap) else full
     if wired < need <= cap:
-        print(f"[redlite] tip: every expert at context {context} needs a GPU limit of {need} MiB: "
+        print(f"[redlite] tip: every expert at {_at_context(args)} needs a GPU limit of {need} MiB: "
               f"redlite gpu-limit --mib {need}")
 
 
@@ -687,7 +701,7 @@ def cmd_gpu_limit(args) -> int:
         plist = None
     else:
         target = args.mib
-        live = False   # the limit in force is higher than the need: only the daemon is written
+        live = False   # the limit in force is enough: only the daemon is written
         if target is None:
             need = _gpu_limit_need(hw)
             if need is None:
@@ -697,8 +711,9 @@ def cmd_gpu_limit(args) -> int:
             if now >= target and (not args.boot or _daemon_limit_mib() >= target):
                 print(f"[redlite] GPU limit already {now} MiB, enough for every expert (needs {target}); nothing to do")
                 return 0
-            if now > target:   # dev89: a higher limit in force is never lowered
-                target, live = now, True
+            if args.boot:   # dev89: a higher value, in force or in the daemon, is never lowered
+                target = min(max(target, now, _daemon_limit_mib()), _gpu_limit_cap(hw))
+                live = now >= target
         if target < 1024:
             _die(f"--mib {target}: give the limit in MiB (redlite gpu-limit --off restores the macOS default)")
         if target >= hw.ram_bytes / (1024 * 1024) - 2048:
@@ -733,22 +748,25 @@ ROUTE_CACHE_BIAS_DEFAULT = "0.5"
 def _gpu_tuning(model, cache_mib, args, context: int):
     """dev55: (prefill chunk, MTP head) for this run. Under a raised GPU limit at full residency the chunk and MTP are
     chosen so the measured need (planner.native_full_residency_mib) fits; otherwise the defaults stand."""
-    from .planner import native_gpu_plan, native_residency
+    from .planner import native_full_residency_mib, native_gpu_plan, native_residency
     head = _mtp_for(model, cache_mib, args, quiet=True)
     wired = gpu_wired_limit_mib()
     res = native_residency(model)
     full = _full_residency(res, cache_mib)
     batch = args.batch
-    parallel = getattr(args, "parallel", 1) or 1
-    where = f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
+    where = _at_context(args)
     if wired > 0 and full:
         # dev89: also with --batch, and when nothing fits (the need is an estimate: the run is not refused)
-        batch, use_mtp = native_gpu_plan(res, wired, context, head is not None, batch) or (batch or 512, False)
+        plan = native_gpu_plan(res, wired, context, head is not None, batch)
+        batch, use_mtp = plan or (batch or 512, False)
         if head and not use_mtp:
             print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
             head = None
         if args.batch is None and batch != 2048:
-            print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
+            print(f"[redlite] prefill chunks of {batch} tokens " +
+                  (f"to fit the GPU limit ({wired} MiB) at {where}" if plan else
+                   f"(the GPU limit, {wired} MiB, is below the {native_full_residency_mib(res, context, batch)} MiB "
+                   f"estimated at {where})"))
     if wired == 0 and full and head:   # dev64: at the default limit, MTP must fit the RAM rule at this context too
         from .planner import native_full_residency_fits
         if not native_full_residency_fits(detect(Path(model).parent).ram_bytes, res, 0, context, mtp=True):
@@ -862,7 +880,7 @@ def cmd_chat(args) -> int:
         cache_mib = defaults.cache_mib
         print(f"[redlite] expert cache {cache_mib} MiB ({defaults.reason}); override with --cache-mib")
     _small_mac_note(hw)
-    _gpu_limit_tip(hw, model, cache_mib, args.context, args.kv)
+    _gpu_limit_tip(hw, model, cache_mib, args, args.context)
     batch, mtp = _gpu_tuning(model, cache_mib, args, args.context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
@@ -1243,7 +1261,7 @@ def _serve_native(args) -> int:
         cache_mib = defaults.cache_mib
         print(f"[redlite] expert cache {cache_mib} MiB ({defaults.reason}); override with --cache-mib")
     _small_mac_note(hw)
-    _gpu_limit_tip(hw, model, cache_mib, plan_context, args.kv)
+    _gpu_limit_tip(hw, model, cache_mib, args, plan_context)
     batch, mtp = _gpu_tuning(model, cache_mib, args, plan_context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
