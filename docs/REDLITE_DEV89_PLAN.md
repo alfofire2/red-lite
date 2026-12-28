@@ -95,9 +95,9 @@ the I and L pages; their sizes are given here only.
 | I1 | A real redlite command in the release tarball | M | no | dev89/first-fixes merged | done, pull request 137 |
 | I2 | Advice an installed copy can follow | S | no | I1 | done, pull request 137 |
 | I3 | The release check refuses a README that names another version | S | no | I1 | done, pull request 137 |
-| I4 | The engine and the download that work are named first | S | no | I2 | in review |
-| I5 | redlite models and redlite doctor say what is on disk | M | no | dev89/first-fixes merged, I2 | in review |
-| I6 | How to update and how to remove Red Lite | S | no | I1 | in review |
+| I4 | The engine and the download that work are named first | S | no | I2 | done, pull request 141 |
+| I5 | redlite models and redlite doctor say what is on disk | M | no | dev89/first-fixes merged, I2 | done, pull request 141 |
+| I6 | How to update and how to remove Red Lite | S | no | I1 | done, pull request 141 |
 | I7 | --native by itself when llama.cpp for Qwen4 is missing | M | no | I4 | waits for the owner |
 | L0a | In work: swap telemetry under every locale and the sentences that rested on it | S | no | dev89/first-fixes reaching main | merged, pull request 129 |
 | L0b | In work: what is not a servable model file is refused before an engine starts | S | no | dev89/first-fixes reaching main | merged, pull request 129 |
@@ -105,7 +105,7 @@ the I and L pages; their sizes are given here only.
 | L2 | The Qwen4 memory warning also below 40 GiB | S | no | L1 | done, pull request 138 |
 | L3 | The Qwen4 context below 40 GiB | S | no | L2 | done, pull request 138 |
 | L4 | MTP is checked against the GPU limit with --batch too | S | no | L1 | done, pull request 138 |
-| L5 | An Intel Python on Apple Silicon | S | no | nothing | in review |
+| L5 | An Intel Python on Apple Silicon | S | no | nothing | done, pull request 141 |
 | L6 | A warning for options the chosen engine ignores | M | no | L1 to L4 | open |
 | L7 | Three small ones | S | no | L6 | open |
 | L8 | What the llama.cpp launcher commands are | M | no | L7 | waits for the owner |
