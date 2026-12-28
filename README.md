@@ -85,21 +85,22 @@ Tools from Software Update, or reinstall them with `xcode-select --install`.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
 Download `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the
-[release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then:
+[release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then run the lines below. The 0.11.0
+tarball has no `redlite` command yet, only the native binaries: with it, run the `alias redlite=` line of its own
+`INSTALL.md` before the last line. Tarballs built after 0.11.0 have the command in `bin/`.
 
 ```bash
 shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
 tar -xzf redlite-0.11.0-macos-arm64.tar.gz
 xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
-export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -I -c 'import sys; \
-sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
-$PWD/redlite-0.11.0-macos-arm64/python"   # the launcher
+export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # redlite and the native binaries
 redlite doctor
 ```
 
-To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
-go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+To keep it, put the `export` line in your shell's profile (`~/.zshrc`) with the folder's full path in place of
+`$PWD`, for example `export PATH="$HOME/.../redlite-0.11.0-macos-arm64/bin:$PATH"`. A symbolic link to `bin/redlite`
+works, a copy does not, because the script looks for the files next to it. Models go to `~/.redlite/models`
+(`REDLITE_MODELS` changes it). `INSTALL.md` in a tarball built after 0.11.0 says the same.
 `redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
 huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
 `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
@@ -901,18 +902,19 @@ python3 scripts/dev/brew_formula.py <version>   # Formula/redlite.rb for that ta
 
 What a release carries, from 0.10.0:
 
-- The tarball has `bin/redlite-qwen4` and `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with
-  `-mcpu=apple-m1`; the script runs their model-free selftests) and `python/integrations/claude-code/redlite-worker`
+- The tarball has `bin/redlite`, the launcher's command (after 0.11.0), and `bin/redlite-qwen4` and
+  `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with `-mcpu=apple-m1`; the script runs their
+  model-free selftests) and `python/integrations/claude-code/redlite-worker`
   for `redlite setup-claude-code`.
 - `brew_formula.py` writes a formula that also installs `python/integrations`, tests `redlite-qwen4-server --help`
   and the skill, and says in its caveats that Qwen4's llama.cpp is not installed (`REDLITE_QWEN4_LLAMA_SERVER`, or
   `--native`).
-- Steps: bump `VERSION`, `pyproject.toml`, `redlite/__init__.py` and add the `## X.Y.Z` heading, merge, wait for the
-  CI of `main`, then, each as its own command: `git pull`, `scripts/release.sh check X.Y.Z`,
-  `scripts/release.sh build X.Y.Z`, one real-model answer with the tarball's binaries,
-  `scripts/release.sh publish X.Y.Z --notes FILE` (read it, then add `--yes`), then the formula, then the bottle (the
-  owner's step: `gh workflow run bottle.yml -f version=X.Y.Z -f dry_run=false` and the merge of its pull request). A
-  release without that last step has no bottle.
+- Steps: bump `VERSION`, `pyproject.toml`, `redlite/__init__.py` and the tarball's name in the install commands of
+  `README.md`, add the `## X.Y.Z` heading, merge, wait for the CI of `main`, then, each as its own command:
+  `git pull`, `scripts/release.sh check X.Y.Z`, `scripts/release.sh build X.Y.Z`, one real-model answer with the
+  tarball's binaries, `scripts/release.sh publish X.Y.Z --notes FILE` (read it, then add `--yes`), then the formula,
+  then the bottle (the owner's step: `gh workflow run bottle.yml -f version=X.Y.Z -f dry_run=false` and the merge of
+  its pull request). A release without that last step has no bottle.
 
 Inspect the launch command without executing it:
 

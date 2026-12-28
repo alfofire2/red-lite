@@ -252,8 +252,8 @@ both runs ended normally, one solution passed its hidden check (16/16), the othe
 
 - **The launcher imports nothing from the folder it is started in.** Started with `python3 -m redlite.cli`, a
   project's own `random.py` or `calendar.py` ran inside `redlite` and could stop it; release 0.11.0 does. The
-  checkout's `bin/redlite`, the tarball's alias, the server `redlite delegate` starts and the Homebrew wrapper (from
-  the next formula on) now start it with `python3 -I -c`.
+  `bin/redlite` of the checkout and of the tarball, the server `redlite delegate` starts and the Homebrew wrapper
+  (from the next formula on) now start it with `python3 -I -c`.
 - **Launcher messages.** `--coder` without a Coder file names `redlite download coder` (and `coder-48gb`), not the
   Instruct download. `serve`, `run`, `bench` and `sweep` without the llama.cpp engines end in one line and exit 2
   instead of a traceback: `redlite bootstrap` in a source checkout, `redlite chat MODEL` and `redlite serve --native
@@ -459,6 +459,15 @@ measured on a Mac of 24, 32 or 36 GiB.
   read in chunks of 512 when nothing fits.
 - A test of the development job lock (`tests/test_gpu_job.py`) took a slow job of one round for the next round's and
   failed once on GitHub (2026-12-28). The lock was right, the test is corrected.
+
+**Install and release (dev89).**
+
+- **The release tarball has a `redlite` command** in `bin/` (Python 3.10 or later), in place of the shell alias; a
+  symbolic link to it works. It uses the engines of its own folder, also with older ones first on PATH.
+- **A missing native engine is named**, with `make native` in a checkout, and PATH or `brew reinstall redlite` in an
+  installed copy.
+- `scripts/release.sh` refuses a tarball without that command, and a README whose install commands name another
+  version or none. The tarball no longer carries macOS's `._` files.
 
 **CI (dev89).** The hosted macOS job is three jobs, `macOS / native`, `macOS / sanitize` and `macOS / test`, and
 `scripts/release.sh` wants all three. `scripts/dev/local_ci.sh [STEP...]` runs the steps it is asked for.

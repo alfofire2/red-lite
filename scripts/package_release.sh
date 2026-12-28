@@ -10,6 +10,7 @@
 # Output (default DIR = dist/):
 #   redlite-<version>-macos-arm64.tar.gz          bin/redlite-generate, bin/redlite-server, bin/redlite-engine,
 #                                                 bin/redlite-qwen4, bin/redlite-qwen4-server (Qwen4-35B-A3B),
+#                                                 bin/redlite (the launcher's command, Python 3.10 or later),
 #                                                 python/redlite (the launcher), python/integrations/claude-code/
 #                                                 redlite-worker (the skill `redlite setup-claude-code` installs),
 #                                                 INSTALL.md, LICENSE, NOTICE.md, VERSION, BUILDINFO
@@ -25,7 +26,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUTDIR="$2"; shift 2;;
     --mcpu) MCPU="$2"; shift 2;;
     --no-build) BUILD=0; shift;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0;;
     *) echo "unknown option $1" >&2; exit 2;;
   esac
 done
@@ -60,6 +61,37 @@ done
 # build_qwen4.sh has just run this selftest on the same file: only binaries of an earlier build are tried again
 [[ "$BUILD" == 1 ]] || "$STAGE/bin/redlite-qwen4" selftest >/dev/null
 
+# I1: the `redlite` command of the tarball. It finds its files next to itself, so a symbolic link to it works.
+cat >"$STAGE/bin/redlite" <<'EOF'
+#!/bin/sh
+# Red Lite's launcher from the release tarball: ../python with the engines next to this file.
+set -eu
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self=$link;;
+    *) self=$(dirname -- "$self")/$link;;
+  esac
+done
+ROOT=$(CDPATH= cd -P -- "$(dirname -- "$self")/.." && pwd)
+export PATH="$ROOT/bin:$PATH"   # the engines of this version, not ones copied elsewhere
+# python3 last: /usr/bin/python3 can be the stub that offers to install developer tools
+for name in python3.14 python3.13 python3.12 python3.11 python3.10 python3.15 python3; do
+  for python in "$(command -v "$name" || true)" "$(PATH=${REDLITE_PYTHON_DIRS:-/opt/homebrew/bin}; command -v "$name" || true)"; do
+    if [ -n "$python" ] && "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+      export PYTHONPATH="$ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
+      # as bin/redlite of a checkout: -I and no -m, so nothing is imported from the current folder
+      exec "$python" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
+        "$ROOT/python" "$@"
+    fi
+  done
+done
+echo "redlite needs Python 3.10 or later: brew install python" >&2
+exit 1
+EOF
+chmod 0755 "$STAGE/bin/redlite"
+
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$ROOT/VERSION" "$STAGE/"
 # dev57: the Python launcher (pure stdlib) travels with the binaries, for Homebrew and tarball users
 # (the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package)
@@ -73,8 +105,12 @@ else
   # checkout, and Homebrew installs the finished tarball.
   cp -R "$ROOT/redlite" "$STAGE/python/"
   cp -R "$ROOT/$SKILL" "$STAGE/python/$(dirname "$SKILL")/"
-  find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
 fi
+got="$("$STAGE/bin/redlite" --version)" || got=""
+[[ "$got" == "redlite $VERSION" ]] ||
+  { echo "the staged bin/redlite --version answered '$got', not 'redlite $VERSION'" >&2; exit 1; }
+# that run leaves them (-I ignores PYTHONDONTWRITEBYTECODE), and a tree without git can carry some
+find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 git -C "$ROOT" diff --quiet 2>/dev/null || COMMIT="$COMMIT+dirty"
 {
@@ -100,7 +136,6 @@ commit and the build machine.
 
     shasum -a 256 -c $NAME.tar.gz.sha256
     tar -xzf $NAME.tar.gz
-    sudo install -m 0755 $NAME/bin/redlite-* /usr/local/bin/     # or add $NAME/bin to PATH
 
 Binaries downloaded with a browser carry the quarantine attribute; clear it with
 \`xattr -dr com.apple.quarantine $NAME\` if macOS refuses to run them.
@@ -127,15 +162,16 @@ catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB
 
 \`redlite-generate --help\`, \`redlite-server --help\` and \`redlite-qwen4-server --help\` list every option. The
 Python launcher (\`redlite chat\`, \`redlite serve --native\`, \`redlite serve --qwen4 --native\`, \`redlite delegate\`,
-\`redlite setup-claude-code\`; Python 3.10 or later) is in \`python/\` and keeps its models in ~/.redlite/models
-(\`REDLITE_MODELS\` changes it). From the folder that holds $NAME (put the \`export\` and the \`alias\` in
-~/.zshrc with the full path to keep them):
+\`redlite setup-claude-code\`; Python 3.10 or later) is the \`redlite\` command in \`bin/\`, with its code in
+\`python/\`; it keeps its models in ~/.redlite/models (\`REDLITE_MODELS\` changes it). From the folder that holds
+$NAME:
 
     export PATH="\$PWD/$NAME/bin:\$PATH"
-    alias redlite="PYTHONPATH=\$PWD/$NAME/python python3 -I -c 'import sys; \\
-    sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \\
-    \$PWD/$NAME/python"
     redlite doctor
+
+To keep it, put the \`export\` line in your shell's profile (~/.zshrc) with the folder's full path in place of
+\$PWD, for example \`export PATH="\$HOME/.../$NAME/bin:\$PATH"\`. A symbolic link to \`bin/redlite\` works, a
+copy does not, because the script looks for the files next to it.
 
 \`redlite serve --qwen4\` without \`--native\` runs llama.cpp, which is not included: build llama-server at the
 commit \`scripts/bootstrap_qwen4.sh\` of the source repository pins and set \`REDLITE_QWEN4_LLAMA_SERVER\` to its
@@ -148,6 +184,6 @@ The formula has no bottle, so Homebrew wants Command Line Tools that support you
 update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF
 
-tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
+COPYFILE_DISABLE=1 tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
 (cd "$OUTDIR" && shasum -a 256 "$NAME.tar.gz" >"$NAME.tar.gz.sha256" && shasum -a 256 -c "$NAME.tar.gz.sha256")
 echo "Packaged $OUTDIR/$NAME.tar.gz ($(du -h "$OUTDIR/$NAME.tar.gz" | cut -f1))"
