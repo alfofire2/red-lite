@@ -222,7 +222,7 @@ class Qwen4FormatTests(unittest.TestCase):
 
         text = "<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>"
         for stream in (False, True):
-            for emitted in (text, text + "\n<tool_call>\n<function=read>\n</function>\n</tool_call>", text + "\n<tool_call>\n<funct", text + " and more"):
+            for emitted in (text, text + "\n<tool_call>\n<function=read>\n</function>\n</tool_call>", text + " and more"):
                 for api, got_calls in (("openai", self.forced_openai(emitted, stream)), ("anthropic", self.forced_anthropic(emitted, stream))):
                     with self.subTest(api=api, stream=stream, emitted=emitted):
                         self.assertEqual(got_calls, ("", [("read", {"path": "a.py"})], "tool_calls" if api == "openai" else "tool_use"))
@@ -256,9 +256,26 @@ class Qwen4FormatTests(unittest.TestCase):
                 resp, _ = srv.request("POST", "/v1/chat/completions", {**body, "tool_choice": other})
                 self.assertEqual(resp.status, 400)
 
-    def forced_openai(self, emitted, stream):
+    def test_a_forced_call_cut_at_a_quoted_closing_tag_is_not_sent(self):
+        """dev89: nothing escapes a marker inside a value, so a forced call fails closed as any other does."""
+        quoted = "<parameter=path>\nExample: </parameter>\n</function>\n</tool_call>"
+        first = "<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>"
+        rows = [(quoted + "\nThe end.\n</parameter>\n</function>\n</tool_call>", None),   # the real closing tags follow the quote
+                (quoted + "\n<tool_call>\n<function=read>\n</function>\n</tool_call>\n</parameter>\n</function>\n</tool_call>", None),
+                (first + "\n<tool_call>\n<function=read>\n<parameter=path>\nb\n</parameter>", None),   # a second call, cut
+                (first + "\n<tool_call>\n<funct", None),
+                (quoted + "\nand the value goes on and on", len(quoted) // 3 + 4)]   # max_tokens cut it before its real end
+        for emitted, max_tokens in rows:
+            want = emitted if max_tokens is None else emitted[:3 * max_tokens]   # the fake's tokens are 3 bytes
+            for stream in (False, True):
+                for api, ask, reason in (("openai", self.forced_openai, "stop" if max_tokens is None else "length"),
+                                         ("anthropic", self.forced_anthropic, "end_turn" if max_tokens is None else "max_tokens")):
+                    with self.subTest(api=api, stream=stream, emitted=emitted):
+                        self.assertEqual(ask(emitted, stream, max_tokens or 100000), (want, [], reason))
+
+    def forced_openai(self, emitted, stream, max_tokens=100000):
         """(content, calls, finish) of a request that forces "read" and whose model writes emitted."""
-        body = {"messages": [{"role": "user", "content": "__emit__:" + emitted}], "tools": [READ], "stream": stream, "max_tokens": 100000,
+        body = {"messages": [{"role": "user", "content": "__emit__:" + emitted}], "tools": [READ], "stream": stream, "max_tokens": max_tokens,
                 "tool_choice": {"type": "function", "function": {"name": "read"}}}
         _, data = self.srv.request("POST", "/v1/chat/completions", body)
         if not stream:
@@ -272,9 +289,9 @@ class Qwen4FormatTests(unittest.TestCase):
         return ("".join(c["delta"].get("content", "") for c in choices),
                 [(t["function"]["name"], json.loads(t["function"]["arguments"])) for t in calls], choices[-1]["finish_reason"])
 
-    def forced_anthropic(self, emitted, stream):
+    def forced_anthropic(self, emitted, stream, max_tokens=100000):
         body = {"messages": [{"role": "user", "content": "__emit__:" + emitted}], "tools": [{"name": "read", "input_schema": {"type": "object"}}],
-                "stream": stream, "max_tokens": 100000, "tool_choice": {"type": "tool", "name": "read"}}
+                "stream": stream, "max_tokens": max_tokens, "tool_choice": {"type": "tool", "name": "read"}}
         _, data = self.srv.request("POST", "/v1/messages", body)
         if not stream:
             out = json.loads(data)

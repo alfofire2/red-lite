@@ -1638,6 +1638,28 @@ static void live_signed_length(fz_tally *t) {   /* Content-Length "+N" was read 
     fz_state = state;
 }
 
+/* dev89: a forced call whose value quotes its closing tags and goes on is no call, on the format that forces. */
+static void live_forced(fz_tally *t) {
+    static const char cut[] = "<parameter=p>\nx </parameter>\n</function>\n</tool_call>\ny\n</parameter>\n</function>\n</tool_call>";
+    const uint64_t state = fz_state;   /* as live_signed_length: the random cases stay those of the recorded runs */
+    for (int i = 0; i < 4 && live_round->format == RL_TOOLS_QWEN4; ++i) {   /* both APIs, with and without a stream */
+        const int a = i & 1;
+        fz_buf body = {0}, req = {0};
+        live_body(&body, a, 0, (const uint8_t *)cut, sizeof(cut) - 1u, 0, FZ_TOOLS | (i & 2 ? FZ_STREAM : 0));
+        body.len--;   /* the last '}' */
+        fz_puts(&body, a ? ",\"tool_choice\":{\"type\":\"tool\",\"name\":\"get_weather\"}}"
+                         : ",\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}}");
+        live_request(&req, &fz_routes[a], &body, body.len, 1, FZ_HEAD_AS_IS);
+        if (live_case(t->cases, req.data, req.len, t) != 200) fz_fail("round %s: a forced request refused", live_round->name);
+        const fz_buf *got = &live_answer.raw;   /* of the last chunking */
+        if (fz_find(got->data, got->len, "\"tool_use\"", 10u) || fz_find(got->data, got->len, "\"tool_calls\":[", 14u))
+            fz_fail("round %s: a forced call cut at a quoted closing tag was sent", live_round->name);
+        fz_free(&body);
+        fz_free(&req);
+    }
+    fz_state = state;
+}
+
 /* Every route, every body and every output once, then a call cut at every third byte, then what was a defect. */
 static void live_seeds(void) {
     fz_tally t = {0, 0, 0, 0};
@@ -1657,6 +1679,7 @@ static void live_seeds(void) {
         seed_case(&fz_routes[k / 3u & 1u], (int)(k / 3u & 1u), 0, (const uint8_t *)call.s, k, 0, FZ_TOOLS | (k / 6u & 1u ? FZ_STREAM : 0), 200, &t);
     live_overlaps(&t);
     live_signed_length(&t);
+    live_forced(&t);
 }
 
 static void live_health(void) {   /* L1, at the end of a round */

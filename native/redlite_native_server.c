@@ -2488,13 +2488,14 @@ static const char *call_end(const char *p, const char *end, int xml) {
  * and in *used where the last of these ends. dev89: 0 when a marker of the call syntax stands anywhere after the last whole
  * one, beyond the limit or not: nothing escapes a marker inside a value, so broken framing after a call is the only sign
  * that the call was cut short or only quoted, and none of the answer's calls may run then. A forced request (first_only)
- * takes the first whole call, whatever follows it. */
+ * gets the same rules, then keeps only the first call: the prompt that forces it does not make a cut value safer. */
 static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, int first_only,
                                  out_call *calls, size_t *used) {
     static const char *const markers[] = {RL_TOOL_OPEN, RL_TOOL_CLOSE, "<function=", "</function>", "<parameter=", "</parameter>"};
     const char *p = text, *end = text + len, *tail = text;
     const int xml = format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4;
     uint32_t count = 0, looks = VALUE_MAX_LOOKS;
+    size_t first = 0;   /* where the first call ends */
     *used = 0;
     for (;;) {
         while (p < end && is_space(*p)) p++;
@@ -2517,10 +2518,11 @@ static uint32_t parse_tool_calls(const char *text, size_t len, int format, const
         if (count == RL_SERVER_MAX_TOOL_CALLS) { out_calls_clear(&c, 1u); continue; }   /* read only to find its end */
         calls[count++] = c;
         *used = (size_t)(p - text);
-        if (first_only) return count;
+        if (count == 1u) first = *used;
     }
     for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
         if (count && find(tail, end, markers[i])) { out_calls_clear(calls, count); count = 0; }
+    if (first_only && count > 1u) { out_calls_clear(calls + 1, count - 1u); count = 1; *used = first; }
     return count;
 }
 
@@ -2700,7 +2702,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         if (call_count && rl_stop_scan(rest, n, s.stops, s.stop_count, &cut_at)) n = cut_at;
         while (white < n && is_space(rest[white])) white++;
         /* an agent must not run the first of two calls when max_tokens cut the second: all of it is text then */
-        if (!forced && call_count && white < n && result.finish_length) {
+        if (call_count && white < n && result.finish_length) {
             out_calls_clear(calls, call_count);
             call_count = 0;
         }
