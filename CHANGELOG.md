@@ -472,7 +472,9 @@ measured on a Mac of 24, 32 or 36 GiB.
 **CI (dev89).** The hosted macOS job is three jobs, `macOS / native`, `macOS / sanitize` and `macOS / test`, and
 `scripts/release.sh` wants all three. `scripts/dev/local_ci.sh [STEP...]` runs the steps it is asked for.
 `RL_METAL_OPEN_TIMES=1` says what each open of the Qwen4 Metal backend costs; the hosted log sets it, and names
-Python tests that take 2 s or more (`docs/REDLITE_DEV89_CI.md`).
+Python tests that take 2 s or more (`docs/REDLITE_DEV89_CI.md`). With `RL_METAL_MEMO=1` a process keeps the Metal
+libraries and pipelines it compiled between opens; the Qwen4 Metal test and the kernel self-test set it, the products do
+not.
 
 **Five agent runs per engine (dev88).** Ten coding tasks with hidden tests, done by Qwen4 through `redlite delegate`:
 the native server passed 8, 8, 10, 7 and 9, llama.cpp 7, 7, 10, 8 and 10 (Apple M4 Max 48 GiB, 2026-12-27 and
