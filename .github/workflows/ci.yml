@@ -70,6 +70,15 @@ jobs:
           make test 2>&1 | tee test.log
           if grep -nE "skipped '(jinja2|markdown-it-py) not installed'" test.log; then echo "::error::jinja2 or markdown-it-py is missing: a test was skipped"; exit 1; fi
 
+      # make test skips this suite (the SDKs are not in its Python); here it must run, with the pinned versions
+      - name: The OpenAI and Anthropic SDKs against the server core (a skip fails)
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/dev/sdk_venv.sh
+          PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v 2>&1 | tee sdk.log
+          if grep -nE "skipped|NO TESTS RAN" sdk.log; then echo "::error::the SDK suite skipped a test or ran none"; exit 1; fi
+
   macos:
     name: macOS / local_ci.sh (Metal builds + self-tests)
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
