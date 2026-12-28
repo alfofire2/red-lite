@@ -179,7 +179,7 @@ path, or serve with \`--native\`. A server \`redlite delegate\` starts by itself
 given \`--native\` (or \`REDLITE_DELEGATE_NATIVE=1\`): \`redlite delegate --native --build ista-iq3s --cwd DIR "TASK"\`.
 \`redlite doctor\` lists what it finds.
 
-Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
+Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
 The formula has no bottle, so Homebrew wants Command Line Tools that support your macOS: if it says they are too old,
 update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF

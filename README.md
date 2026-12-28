@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/img/logo.svg" width="168" alt="DwarfStar Red Lite logo: a red dwarf star ringed by 48 rays, one per model layer; the 12 long red rays are the full-attention layers">
+  <img src="docs/img/logo.svg" width="168" alt="Red Lite logo: a red dwarf star ringed by 48 rays, one per model layer; the 12 long red rays are the full-attention layers">
 </p>
 
-<h1 align="center">DwarfStar Red Lite</h1>
+<h1 align="center">Red Lite</h1>
 
 <p align="center">
   <b>Qwen3-Next-80B on a 24 GiB Mac.</b><br>
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alfofire2/dwarfstar-red-lite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alfofire2/dwarfstar-red-lite?color=9E1F1A&label=release"></a>
+  <a href="https://github.com/alfofire2/red-lite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alfofire2/red-lite?color=9E1F1A&label=release"></a>
   <img alt="macOS on Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-8C88A3">
   <img alt="Tested on M4 Pro and M4 Max" src="https://img.shields.io/badge/tested%20on-M4%20Pro%20%2F%20M4%20Max-8C88A3">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8C88A3"></a>
@@ -70,7 +70,7 @@ observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 **With Homebrew** (from release 0.5.5; no compiler, no source checkout):
 
 ```bash
-brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite
+brew tap alfofire2/redlite https://github.com/alfofire2/red-lite
 brew trust --tap alfofire2/redlite     # Homebrew 7 loads formulae from third-party taps only once trusted
 brew install redlite
 redlite download 24gb && redlite download mtp     # into ~/.redlite/models (REDLITE_MODELS changes it)
@@ -85,7 +85,7 @@ Tools from Software Update, or reinstall them with `xcode-select --install`.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
 Download `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the
-[release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then run the lines below. The 0.11.0
+[release page](https://github.com/alfofire2/red-lite/releases/latest), then run the lines below. The 0.11.0
 tarball has no `redlite` command yet, only the native binaries: with it, run the `alias redlite=` line of its own
 `INSTALL.md` before the last line. Tarballs built after 0.11.0 have the command in `bin/`.
 
@@ -110,7 +110,7 @@ catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB
 **From source:**
 
 ```bash
-git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
+git clone https://github.com/alfofire2/red-lite && cd red-lite
 make native                     # builds .deps/redmetal/ and runs the model-free self-tests
 python3 -m pip install -U huggingface_hub && ./bin/redlite download 24gb --dir models   # the Red Lite F2 mix (dev58)
 
@@ -623,7 +623,7 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 
 ## Problems?
 
-Open an [issue](https://github.com/alfofire2/dwarfstar-red-lite/issues) and include:
+Open an [issue](https://github.com/alfofire2/red-lite/issues) and include:
 
 - the output of `redlite doctor`: Mac model, chip, RAM, macOS version, GPU limit and which binaries were found;
 - the command you ran and its full output;
@@ -706,7 +706,7 @@ The planner still labels these fits `CRITICAL` because the estimated headroom re
 #### 1. Install the Red Lite CLI
 
 ```bash
-git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
+git clone https://github.com/alfofire2/red-lite && cd red-lite
 ./scripts/install.sh
 redlite doctor
 ```
@@ -826,15 +826,25 @@ Red Lite will reject a forced resident plan if its conservative RAM budget says 
 model does not fit. `run`/`serve` expose `--force`, but it should be used only for
 experiments.
 
+## How it started, and where it is now
+
+Alfonso D’Aniello started Red Lite after seeing DwarfStar, which needed a much larger and more expensive Mac than the
+MacBook Pro he had, an M4 Pro with 24 GB. The first goal was Qwen3-Next-80B in that memory. In September 2026 the
+development moved to an M4 Max with 48 GB, and since December 2026 most of the work goes into Qwen4-35B-A3B as a local
+coding agent: it did the same six agent tasks as Qwen3-Coder-Next in less than half the time (M4 Max; the details are
+under [Install](#install)). Qwen3-Next and Qwen3-Coder-Next still run and are still tested on the M4 Max. Nothing new
+can be measured on 24 GB until another such Mac is available.
+
 ## The name, and DwarfStar
 
 Red Lite is an independent project, named after and inspired by [DwarfStar](https://dwarfstar.sh/)
 ([antirez/ds4](https://github.com/antirez/ds4)) by Salvatore Sanfilippo (antirez). It takes from DwarfStar its
 narrow, hardware-aware philosophy and several ideas: MTP verify, steering, checking answers against the model maker's
-API. It shares no code with it and is not affiliated with it.
+API. It shares no code with it and is not affiliated with it. Until December 2026 the project was called DwarfStar Red
+Lite and its repository `dwarfstar-red-lite`; the old GitHub links lead here.
 
 **Why "Red Lite".** Red dwarfs are the smallest and coolest true stars, still burning hydrogen, and the most common
-ones. DwarfStar Red Lite is the small red dwarf of the family: the same idea, made to fit the smallest Apple Silicon
+ones. Red Lite is the small red dwarf of the family: the same idea, made to fit the smallest Apple Silicon
 Mac that can hold an 80B model, 24 GiB. The logo is that star, with one ray per model layer: the 12 long red rays are
 the full-attention layers, the 36 short ones the Gated DeltaNet layers.
 
