@@ -117,8 +117,8 @@ the I and L pages; their sizes are given here only.
 | K3 | A literal <tool_call> in prose does not stop the stream | S | no | K2 (same branch) | merged, pull request 134 |
 | K4 | Retry advice and a request id on every answer | S | no | nothing | merged, pull request 134 |
 | K5 | A missing or null content of an assistant or tool message is empty text | S | no | nothing | merged, pull request 134 |
-| K6 | A fuzz stage that storms the queue, the readers and the unload | M | no | nothing; before K11 | open |
-| K7 | A named tool is really called (Qwen4) | M | server check with one forced call, under 5 minutes | K1, K2 | open |
+| K6 | A fuzz stage that storms the queue, the readers and the unload | M | no | nothing; before K11 | in review |
+| K7 | A named tool is really called (Qwen4) | M | server check with one forced call, under 5 minutes | K1, K2 | in review |
 | K8 | response_format and logprobs: refuse instead of silence | S | no | the owner's answer; better after K7 | waits for the owner |
 | K9 | Times and draft counts in the core's log line | S | no | nothing | merged, pull request 134 |
 | K10 | A side request does not cost a long conversation its state | M | state and unload checks, about 20 minutes (estimate) | C3 of dev88; its own measurement first | open |

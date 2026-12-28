@@ -86,7 +86,7 @@ python3 scripts/dev/qwen4_ctx_mem.py --model MODEL --ple TABLE --context 131072 
 scripts/dev/gpu_job.sh CMD ARGS...   # one heavy job at a time on a development Mac: every Metal test, model run and benchmark goes through it; dev88: the lock stays until the job's process group is empty (a process the job moves to its own session is not seen), a TERM to it stops the whole job, takes and releases are logged next to the lock (gpu.lock.log); scripts that wait are served in the order they came (gpu.lock.queue), so a sequence that must not be interrupted is one job: gpu_job.sh bash sequence.sh
 scripts/dev/gpu_job.sh ./metal_buffer_probe [MiB]   # dev88: what a shared Metal buffer costs; build command in the first line of scripts/dev/metal_buffer_probe.m
 scripts/dev/gpu_job.sh scripts/dev/gpu_clamp.sh [SECONDS] [--json]   # dev88: is the GPU held back by the thermal or the peak-power manager? exit 0 full, 1 held back, 2 cannot tell; bench_m4.sh and xhard_run.sh run it first (REDLITE_ANY_GPU=1 measures anyway)
-.deps/redmetal/redlite-server-fuzz [--iterations N] [--seed S] [--stage key|parse|limits|live] [--replay FILE]   # dev88: model-free fuzz of the server core (scripts/build_server.sh; sanitized in make sanitize, REDLITE_FUZZ_ITERATIONS); a failure names a file for --replay (docs/REDLITE_DEV88_FUZZ.md)
+.deps/redmetal/redlite-server-fuzz [--iterations N] [--seed S] [--stage key|parse|limits|live|storm] [--replay FILE]   # dev88: model-free fuzz of the server core (scripts/build_server.sh; sanitized in make sanitize, REDLITE_FUZZ_ITERATIONS); a failure names a file for --replay (docs/REDLITE_DEV88_FUZZ.md)
 curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running (both native servers)
 redlite-qwen4-server MODEL ... --idle-unload S   # dev88: the model leaves memory after S seconds without a request and is loaded again for the next; with --state-dir the conversation is kept (docs/REDLITE_DEV88_SERVICE.md)
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--mtp ...]   # dev88: three idle unload cycles (six model loads, never in a loop), footprint, same answers
@@ -307,6 +307,8 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    Not caught: a value that quotes `</parameter>` and then `<parameter=` can be cut there and its call sent.
    `sink_emit` captures from a marker only when `call_follows` sees `{` or `<function=` after it; an undecided marker
    waits in `pending`, and `scan_from` skips the markers that were text.
+   A named `tool_choice` on Qwen4 (dev89, `forced_tool`) ends the prompt in the call's opening; the answer is parsed by
+   the same rules and only its first call is sent.
    Request ids (dev89): `answering`, thread-local, holds the number of the request the thread writes for
    (`handle_connection`, the worker, `ping_queued`, `turn_away`); a new thread that writes an answer must set it.
    `send_response` and `sse_headers` send it as `request-id` and `x-request-id`.

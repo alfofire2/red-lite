@@ -68,7 +68,8 @@ Mapped:
   user message. `image` and `document` blocks and unknown block types become a line of text that says they were left
   out.
 - `tools`: `{name, description, input_schema}` become OpenAI function tools; a tool without `input_schema` (a server-side
-  tool) is skipped. `tool_choice` `{"type":"none"}` drops the tools, any other value is ignored.
+  tool) is skipped. `tool_choice` `{"type":"none"}` drops the tools; since dev89 `{"type":"tool"}` forces the named
+  tool on Qwen4 ([REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md), K7); any other value is ignored.
 - `max_tokens`, `stream`, `stop_sequences`, `temperature`, `top_p`, `top_k`. `thinking` `{"type":"disabled"}` sets
   `enable_thinking` false (effort off); `enabled` and `adaptive` keep the default. `output_config.effort` `low`, `high`
   or `xhigh` sets the reasoning effort, `minimal` is `low` and `max` is `xhigh`; `medium` and other values keep the
@@ -106,7 +107,7 @@ server then goes back to the end of the previous prompt and reads that turn agai
 matches).
 
 Not mapped: `signature` (empty on the way out, ignored on the way in), `cache_control`, `metadata`, `betas`,
-`context_management`, `tool_choice` other than none, `is_error` of a tool result, prefill (a last assistant message is
+`context_management`, `tool_choice` `any`, `is_error` of a tool result, prefill (a last assistant message is
 refused, as on the OpenAI route).
 
 For Claude Code, start `redlite serve --qwen4 ista-iq3s --native --port PORT [--api-key-file FILE]` and set:
