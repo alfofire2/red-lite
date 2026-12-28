@@ -13,11 +13,11 @@ nothing newer is measured on 24 GiB). No result is carried over from one to the 
 Every M4 Pro 24 GiB number on this page was measured before 2026-12-20. That machine is no longer available, so these are dated
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
-## 1. The idea: an 80B model that touches 3 % of itself per token
+## 1. The idea: an 80B model that touches 4 % of itself per token
 
 Qwen3-Next-80B-A3B has 48 layers. Each layer ends in a mixture of 512 experts, of which a token uses 10.
 Of the 18 GiB IQ2_XXS file, only about 1 GiB is dense weights that every token needs. The other ~17 GiB are
-experts, and one token reads about 3 % of them.
+experts, and one token reads about 2 % of them (10 of 512 a layer): 3 of the 80 billion parameters in all.
 
 So Red Lite keeps the dense part resident and treats the experts as a cache:
 
@@ -127,15 +127,15 @@ Measured on the M4 Pro 24 GiB, 4 GiB expert cache, six prompts:
 |---|---:|---:|---|
 | prefetch off vs on | 45.5 vs 29.5 | 29.2 vs 32.7 tok/s | **prefetch is worth 12 %** |
 | uniform slots vs slot size classes (dev37) | 39.3 vs 29.5 | +1.6 % | layers with smaller experts fit more of them |
-| cache-aware routing, λ = 0.5 (default with a bounded cache since dev51c) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
+| cache-aware routing, λ = 0.5 (default with a bounded cache from dev51c to release 0.9.1) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
 | uncached reads (`F_NOCACHE`) | 29.5 | no change | — |
 
 - **Prefetch:** applying the next layer's router to the current layer's input predicts most of the experts
   that layer will choose. The CPU loads them while the GPU is still computing.
 - **Slot size classes:** with per-layer slot sizes the cache misses 25 % less often.
 - **Cache-aware routing:** prefers experts that are already loaded when the router's scores are close. It
-  changes the output but no quality measure moved, so `redlite chat` uses it with a bounded cache
-  (`--exact-routing` turns it off).
+  changes the output but no quality measure moved, so `redlite chat` used it with a bounded cache.
+  Since release 0.9.1 prompt lookup, which needs exact routing and gains more, has taken its place.
 
 **Smarter replacement than LRU does not pay.** On recorded routing traces, decayed-frequency and segmented LRU
 save at most 5 % of misses. Even a clairvoyant policy, which knows the future, would only halve them (34.7 vs

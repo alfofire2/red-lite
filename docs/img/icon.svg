@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img"
+     aria-label="Red Lite">
+  <defs>
+    <radialGradient id="limb" cx="0.46" cy="0.44" r="0.58">
+      <stop offset="0" stop-color="#FFB070"/>
+      <stop offset="0.55" stop-color="#F2542D"/>
+      <stop offset="1" stop-color="#9E1F1A"/>
+    </radialGradient>
+  </defs>
+  <g stroke="#F2542D" stroke-width="14" stroke-linecap="round">
+    <line x1="120.0" y1="36.0" x2="120.0" y2="8.0"/>
+    <line x1="162.0" y1="47.3" x2="176.0" y2="23.0"/>
+    <line x1="192.7" y1="78.0" x2="217.0" y2="64.0"/>
+    <line x1="204.0" y1="120.0" x2="232.0" y2="120.0"/>
+    <line x1="192.7" y1="162.0" x2="217.0" y2="176.0"/>
+    <line x1="162.0" y1="192.7" x2="176.0" y2="217.0"/>
+    <line x1="120.0" y1="204.0" x2="120.0" y2="232.0"/>
+    <line x1="78.0" y1="192.7" x2="64.0" y2="217.0"/>
+    <line x1="47.3" y1="162.0" x2="23.0" y2="176.0"/>
+    <line x1="36.0" y1="120.0" x2="8.0" y2="120.0"/>
+    <line x1="47.3" y1="78.0" x2="23.0" y2="64.0"/>
+    <line x1="78.0" y1="47.3" x2="64.0" y2="23.0"/>
+  </g>
+  <circle cx="120.0" cy="120.0" r="62" fill="url(#limb)"/>
+</svg>

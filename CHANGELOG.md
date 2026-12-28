@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+**Website (dev89).** Corrected after three independent reviews (text, technique, design) on 2026-12-28.
+
+- **Text:** Qwen4 on 48 GB is named from the title on and has its download commands; llama.cpp is described as what it
+  is, a test reference for Qwen3-Next and the default engine for Qwen4; cache-aware routing is no longer presented as
+  the default, which it has not been since 0.9.1; a token uses about 4 % of the parameters, not 3 %; the kernel panics
+  on macOS 27.0.1 are in the FAQ; agent runs on the two Qwen4 engines take about the same time (54.6 and 53.9
+  minutes).
+- **Phones:** no page of the site or the documentation scrolls sideways at 375 px in Chrome (59 of 137 did); Docs is
+  reachable from the top bar; the benchmark table shows the generation speed first.
+- **Icon:** a simpler drawing for small sizes (`docs/img/icon.svg`, from `scripts/dev/make_logo.py`), a `favicon.ico`
+  and a home-screen icon. The logo has not changed.
+- **Also:** a page for wrong addresses, a readable page without JavaScript, more contrast for small text, and a search
+  that says when its index did not load and tries again.
+
 **Memory (dev88).** The memory of the Qwen4 native runtime's context (`docs/REDLITE_DEV88_MEMORY.md`), measured on the
 M4 Max 48 GiB on 2026-12-25 and 2026-12-26 with ISTA-DASLab IQ3_S at context 131072.
 

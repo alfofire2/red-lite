@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/logo.svg" width="168" alt="Red Lite logo: a red dwarf star ringed by 48 rays, one per model layer; the 12 long red rays are the full-attention layers">
+  <img src="docs/img/logo.svg" width="168" alt="Red Lite logo: a red dwarf star ringed by 48 rays, one per layer of Qwen3-Next; the 12 long red rays are its full-attention layers">
 </p>
 
 <h1 align="center">Red Lite</h1>
@@ -38,8 +38,8 @@ MacBook Pro.
   antirez's [DwarfStar](https://dwarfstar.sh/). It keeps the dense weights resident and treats the experts as a
   cache, streamed from the SSD. With a raised GPU limit it keeps all of them on the GPU.
 
-- **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with the
-  default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
+- **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with
+  that day's default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
   macOS's GPU memory limit with `sudo` (`redlite gpu-limit`). On Bartowski's IQ2_XXS, the file the llama.cpp launcher
   was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026, very likely with the limit raised to 20 GiB,
   as derived from that day's record), Red Lite 0.5.0 gave 32.5 at the default limit and 46.0 with it raised
@@ -47,7 +47,7 @@ MacBook Pro.
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
   6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.†
 - **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
-  and long contexts, with llama.cpp used as an oracle only, never linked.
+  and long contexts. For Qwen3-Next, llama.cpp is an oracle only, never linked; for Qwen4 it is also the default engine.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): on an M4 Max, agent sessions decode 15–25 % faster with the same output (7–10 %
@@ -102,8 +102,8 @@ To keep it, put the `export` line in your shell's profile (`~/.zshrc`) with the 
 works, a copy does not, because the script looks for the files next to it. Models go to `~/.redlite/models`
 (`REDLITE_MODELS` changes it). `INSTALL.md` in a tarball built after 0.11.0 says the same.
 `redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
-huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
-`redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
+huggingface_hub`); from release 0.12.0 `redlite download NAME --dry-run` prints the URLs and the folder for a
+download by hand. From the same release `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
 catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may pass, and
 `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
 
@@ -185,7 +185,8 @@ redlite download coder                                # Red Lite CF2, Qwen3-Code
 #   on a 48 GiB Mac: redlite download coder-48gb      # Red Lite CG2 (33.5 GB)
 redlite setup-pi --port 8080                          # adds a "redlite" provider (temperature 0.3) to ~/.pi/agent/models.json
 redlite serve --native --coder --context 65536 --port 8080   # the best Coder file in ~/.redlite/models for this Mac
-#   on a 24 GiB Mac: redlite gpu-limit --boot once (the server then keeps every expert resident)
+#   on a 24 GiB Mac: redlite gpu-limit --boot once (the server then keeps every expert resident);
+#   0.11.0 does not know the Coder files there: redlite gpu-limit --mib 21741 --boot
 pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
@@ -449,7 +450,7 @@ at 2 bits passed 70 % against 83 % for the full-precision model
 Qwen3-Next has 48 layers: 36 Gated DeltaNet blocks and 12 full-attention blocks, each
 followed by a 512-expert MoE that selects 10 experts per token. Only about 1 GiB of the
 weights is dense. The other ~17 GiB are routed experts, of which a token touches about
-3%. Red Lite keeps the dense part resident and treats the experts as a cache.
+2%. Red Lite keeps the dense part resident and treats the experts as a cache.
 
 
 ### Two runtimes
@@ -831,8 +832,8 @@ experiments.
 Alfonso D’Aniello started Red Lite after seeing DwarfStar, which needed a much larger and more expensive Mac than the
 MacBook Pro he had, an M4 Pro with 24 GB. The first goal was Qwen3-Next-80B in that memory. In September 2026 the
 development moved to an M4 Max with 48 GB, and since December 2026 most of the work goes into Qwen4-35B-A3B as a local
-coding agent: it did the same six agent tasks as Qwen3-Coder-Next in less than half the time (M4 Max; the details are
-under [Install](#install)). Qwen3-Next and Qwen3-Coder-Next still run and are still tested on the M4 Max. Nothing new
+coding agent: on llama.cpp it did the same six agent tasks as Qwen3-Coder-Next on Red Lite in less than half the time
+(M4 Max; the details are under [Install](#install)). Qwen3-Next and Qwen3-Coder-Next still run and are still tested on the M4 Max. Nothing new
 can be measured on 24 GB until another such Mac is available.
 
 ## The name, and DwarfStar
