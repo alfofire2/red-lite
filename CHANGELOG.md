@@ -14,6 +14,13 @@ Everything about Qwen4 was measured on the M4 Max 48 GiB with macOS 27.3.1, almo
 nothing in this release was measured on a 24 GiB Mac. The sections below are the work as it was written, not in order
 of date.
 
+**Checked for this release on the M4 Max 48 GiB** (2026-12-28, macOS 27.3.1; the commit checked differs from the
+release in documentation only): the local CI; the Qwen3 regression suite, 60 of 60; with ISTA-DASLab's IQ3_S the Qwen4
+Metal checks with `--long`, the tokenizer against llama.cpp, the chat template against llama.cpp on 10 conversations,
+and the native server checks: two drafts, a forced tool call, `--state-dir`, idle unload, a client that leaves, and a
+state that finds no memory. No speed was measured. Not run: anything on 24 GiB, the second Qwen3 file (IQ3_XXS), a
+full check on UD-Q4_K_XL.
+
 **Website (dev89).** Corrected after three independent reviews (text, technique, design) on 2026-12-28.
 
 - **Text:** Qwen4 on 48 GB is named from the title on and has its download commands. llama.cpp is described as what
