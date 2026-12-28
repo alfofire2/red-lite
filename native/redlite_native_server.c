@@ -595,8 +595,7 @@ static void jdump2(sb *b, const struct rl_json *v, int nlohmann) {
 typedef struct {
     char *role;
     sb content;
-    int have_content;
-    int content_null;
+    int have_content;   /* a content that is not null */
     rl_tool_call calls[RL_SERVER_MAX_TOOL_CALLS];
     uint32_t call_count;
     char *reasoning, *tool_call_id;   /* dev86 */
@@ -664,9 +663,9 @@ static int message_member(jp *j, const char *key, void *user) {
     msg_state *m = (msg_state *)user;
     if (strcmp(key, "role") == 0) { free(m->role); m->role = NULL; return jstring(j, &m->role); }
     if (strcmp(key, "content") == 0) {
-        m->have_content = 1;
-        if (jis_null(j)) { m->content_null = 1; m->content.len = 0; return jliteral(j, "null"); }   /* checked below */
-        m->content.len = 0;
+        sb_free(&m->content);   /* a repeated key replaces the value */
+        m->have_content = !jis_null(j);
+        if (!m->have_content) return jliteral(j, "null");   /* checked below */
         if (j->p < j->end && *j->p == '"') {
             char *s = NULL;
             if (!jstring(j, &s)) return 0;
@@ -758,9 +757,10 @@ static int parse_messages(jp *j, rl_chat_request *req) {
         }
         const int assistant = strcmp(m.role, "assistant") == 0;
         if (m.call_count && !assistant) { msg_state_free(&m); return jfail(j, "only assistant messages can have tool_calls"); }
-        if ((!m.have_content && !m.call_count) || (m.content_null && !assistant)) {
+        /* dev89: an assistant or tool message without content is empty text: the client sends it again with every request */
+        if (!m.have_content && !assistant && strcmp(m.role, "tool") != 0) {
             msg_state_free(&m);
-            return jfail(j, "every message needs \"content\" (null only for an assistant message)");
+            return jfail(j, "every message needs \"content\" (only an assistant or tool message may leave it out)");
         }
         if (!m.content.data) { m.content.data = (char *)calloc(1u, 1u); if (!m.content.data) { msg_state_free(&m); return jfail(j, "out of memory"); } }
         rl_chat_message *msg = &req->messages[req->message_count];
@@ -3461,7 +3461,7 @@ int rl_server_selftest(char *error, size_t cap) {
     if (!expect_parse_error("", NULL, error, cap) ||
         !expect_parse_error("{\"messages\":[]}", "at least one", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"function\",\"content\":\"x\"}]}", "role", error, cap) ||
-        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":null}]}", "null", error, cap) ||
+        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":null}]}", "content", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\",\"tool_calls\":[{\"function\":{\"name\":\"f\"}}]}]}", "assistant", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\"}]}", "content", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}", "at most 4", error, cap) ||

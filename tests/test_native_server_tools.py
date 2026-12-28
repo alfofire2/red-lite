@@ -426,6 +426,30 @@ class ToolCallTests(unittest.TestCase):
         status, out = self.chat(self.json_srv, [{"role": "user", "content": "x"}], functions=[{"name": "f"}])
         self.assertEqual(status, 400)
 
+    def test_an_empty_assistant_or_tool_message_is_accepted(self):
+        """dev89: the client sends the message again with every later request, so a 400 would end the conversation."""
+        qwen4 = FakeServer(self.binary, "--tool-format", "qwen4")
+        self.addCleanup(qwen4.stop)
+        go = {"role": "user", "content": "go"}
+        call = {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "search", "arguments": '{"query": "x"}'}}]}
+        histories = [
+            [go, {"role": "assistant", "reasoning_content": "Hm."}],
+            [go, {"role": "assistant", "content": None}],
+            [go, call, {"role": "tool", "tool_call_id": "c", "content": None}],
+            [go, call, {"role": "tool", "tool_call_id": "c"}],
+        ]
+        for srv in (self.json_srv, self.xml_srv, qwen4):
+            for history in histories:
+                with self.subTest(last=history[-1]):
+                    empty = history[:-1] + [{**history[-1], "content": ""}]
+                    self.assertEqual(self.rendered(srv, history, [SEARCH]), self.rendered(srv, empty, [SEARCH]))
+        # /v1/messages took a tool result without content already
+        resp, data = self.json_srv.request("POST", "/v1/messages", {"model": "redlite", "max_tokens": 4, "messages": [
+            go, {"role": "assistant", "content": [{"type": "tool_use", "id": "c", "name": "search", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c"}]}]})
+        self.assertEqual(resp.status, 200, data)
+
     def test_long_agent_sessions_are_accepted(self):
         """dev62: an agent session past 256 messages (two per tool call) was rejected with "too many messages"."""
         msgs = [{"role": "user", "content": "start"}]

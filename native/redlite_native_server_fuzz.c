@@ -480,6 +480,9 @@ static const char *const fz_openai[] = {
     "{\"name\":\"g\",\"arguments\":\"not json\"}},{\"id\":null,\"function\":{\"name\":\"h\"}}]},{\"role\":\"tool\",\"content\":[{\"type\":\"text\",\"text\":\"R1\"}],"
     "\"tool_call_id\":\"a\"},{\"role\":\"tool\",\"content\":\"R2\"}],\"tools\":[{\"name\":\"bare\",\"description\":5,\"parameters\":{\"properties\":{\"p\":3}}}]}",
 
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"Go\"},{\"role\":\"assistant\",\"reasoning_content\":\"Hm.\"},"
+    "{\"role\":\"tool\",\"content\":null},{\"role\":\"tool\",\"tool_call_id\":\"a\"},{\"role\":\"user\",\"content\":\"v\"}]}",
+
     "{\"model\":null,\"messages\":[{\"role\":\"developer\",\"content\":\"D\",\"name\":\"dev\"},{\"role\":\"user\",\"content\":\"u\"},{\"role\":\"assistant\","
     "\"content\":\"a\",\"tool_calls\":null,\"function_call\":null},{\"role\":\"user\",\"content\":\"v\"}],\"stream\":null,\"max_tokens\":null,\"temperature\":null,"
     "\"top_p\":null,\"top_k\":null,\"min_p\":null,\"seed\":null,\"n\":null,\"stop\":null,\"tools\":null,\"functions\":null,\"presence_penalty\":null}",
