@@ -780,6 +780,11 @@ them.
   after a signal handler raises inside `Thread.join()`, `is_alive()` returns False while the thread still runs (3.14.8
   says True; six lines show it): a `finally` that asked `is_alive()` after such a join skipped its cleanup, and a
   process pi had left behind outlived the Ctrl-C. `delegate` keeps a flag of its own.
+- **A test that waits 50 ms for a process of its own round (dev89, trap).** `main`'s hosted macOS job failed on
+  2026-12-28 (run 52318490172) in a check of `scripts/dev/gpu_job.sh`: the lock seemed to name another job than the one
+  that ran. The lock was right. The test read the job's process id 50 ms after it had killed the script; on the loaded
+  runner a job of the round before wrote its own later and was taken for this round's. A `caffeinate` that sleeps up to
+  80 ms showed the same failure at once. Each job now writes which lock it holds with its id.
 - **Sending the whole tool calls in front of a broken one (dev89 K2, replaced before it reached `main`).** The server
   core turned a turn into text when anything but whole calls was in it. The plan's cure was to send the whole calls
   and give the rest to the client as content. A security review of that commit and the last review of its fixes found

@@ -1,6 +1,7 @@
 """dev88: scripts/release.sh against a temporary repository with a bare origin and a fake gh, package script and vtool."""
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -380,12 +381,16 @@ class PackageCopyTests(unittest.TestCase):
         self.assertEqual(self.packaged(), {"redlite/__init__.py": self.INIT + "# edited\n", "redlite/cli.py": self.CLI,
                                            "redlite/sub/a b.py": "committed\n", self.SKILL + "/SKILL.md": "committed\n"})
 
-    def test_the_tarball_has_a_redlite_command(self):
-        from shadow_cwd import run_in_shadow
+    def unpacked_launcher(self):
+        """bin/redlite of a tarball with the real launcher"""
         shutil.copytree(ROOT / "redlite", self.repo / "redlite", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
         init = self.repo / "redlite" / "__init__.py"   # the package and VERSION have to agree
         init.write_text(re.sub(r'(?m)^__version__ = .*$', f'__version__ = "{V}"', init.read_text()))
-        command = self.unpacked()
+        return self.unpacked()
+
+    def test_the_tarball_has_a_redlite_command(self):
+        from shadow_cwd import run_in_shadow
+        command = self.unpacked_launcher()
         link = self.repo.parent / "links" / "redlite"
         link.parent.mkdir()
         link.symlink_to(os.path.relpath(command, link.parent))   # relative: from the link's folder, not the current one
@@ -400,13 +405,18 @@ class PackageCopyTests(unittest.TestCase):
                 r, imported = run_in_shadow(cmd, **env)
                 self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
                 self.assertIn(f"redlite {V}", r.stdout)
-        old = link.parent / "redlite-server"   # an engine of another version, first on PATH
+
+    @unittest.skipUnless((platform.system(), platform.machine()) == ("Darwin", "arm64"), "serve wants Apple Silicon")
+    def test_the_redlite_command_uses_the_engines_beside_it(self):
+        command = self.unpacked_launcher()
+        old = self.repo.parent / "old" / "redlite-server"   # an engine of another version, first on PATH
+        old.parent.mkdir()
         self.write(old, "#!/bin/sh\n")
         old.chmod(0o755)
-        model = link.parent / "a  model.gguf"
+        model = old.parent / "a  model.gguf"
         model.write_bytes(b"GGUF" + bytes(64))
         r = subprocess.run([str(command), "serve", str(model), "--native", "--dry-run"], capture_output=True, text=True,
-                           env={**os.environ, "PATH": f"{old.parent}{os.pathsep}{on_path}"})
+                           env={**os.environ, "PATH": os.pathsep.join([str(old.parent), str(command.parent), os.environ["PATH"]])})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(str(command.with_name("redlite-server")), r.stdout)
         self.assertNotIn(str(old), r.stdout)
