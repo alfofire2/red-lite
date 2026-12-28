@@ -77,7 +77,8 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
   without drafts and with one (about 2 % apart; with one draft 5 % behind on English prose and 8 % on Italian),
   behind with two (98 against 111 tok/s); the xhard agent suite 8 and 8 of 10 tasks native with one draft, 7 and 8
   llama.cpp. Later native runs with two drafts behind the gate gave 8, 10 and, on the final code, 6 of 10: one sampled
-  run is worth about two tasks.
+  run is worth about two tasks. Five runs per engine at one commit of dev88 gave a mean of 8.4 of 10 for both
+  ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md), E5).
 
 ## Next
 
