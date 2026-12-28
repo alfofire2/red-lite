@@ -58,7 +58,8 @@ done
 "$STAGE/bin/redlite-generate" --help >/dev/null
 "$STAGE/bin/redlite-server" --help >/dev/null
 "$STAGE/bin/redlite-qwen4-server" --help >/dev/null
-"$STAGE/bin/redlite-qwen4" selftest >/dev/null
+# build_qwen4.sh has just run this selftest on the same file: only binaries of an earlier build are tried again
+[[ "$BUILD" == 1 ]] || "$STAGE/bin/redlite-qwen4" selftest >/dev/null
 
 # I1: the `redlite` command of the tarball. It finds its files next to itself, so a symbolic link to it works.
 cat >"$STAGE/bin/redlite" <<'EOF'

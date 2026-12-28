@@ -735,7 +735,10 @@ id<MTLLibrary> rl_metal_prefill_library(id<MTLDevice> dev, NSError **err) {
     if (!iq3) return nil;
     NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kPrefillSource];
     free(iq3);
-    return [dev newLibraryWithSource:src options:nil error:err];
+    const double t0 = rl_engine_now_ms();
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:err];
+    redmetal_open_times_add(RL_OPEN_PREFILL, rl_engine_now_ms() - t0);
+    return lib;
 }
 
 static struct rl_metal_prefill *prefill_create(rl_engine *e, rl_metal_engine *m, uint32_t cap, char *error, size_t ecap) {

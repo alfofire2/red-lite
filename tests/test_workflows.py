@@ -27,10 +27,34 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("    name: Linux / ", self.text)
         self.assertIn("    name: macOS / ", self.text)
 
+    def test_a_release_wants_every_macos_job(self):
+        release = (ROOT / "scripts" / "release.sh").read_text()
+        jobs = release.split('\nMACOS_JOBS="')[1].split('"')[0].split()
+        self.assertIn(f"        step: [{', '.join(jobs)}]\n", self.text)
+        self.assertIn("    name: macOS / ${{ matrix.step }}\n", self.text)
+        self.assertIn("      fail-fast: false\n", self.text)
+
+    def test_each_macos_job_runs_its_step(self):
+        self.assertIn("bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} ||",
+                      self.text)
+        self.assertIn("built tools\n        if: matrix.step == 'native'\n", self.text)
+
+    def test_the_option_tests_may_not_skip(self):
+        # the guard greps for this reason: a reworded one would stop it without a word
+        self.assertIn(" is not built", (ROOT / "tests" / "test_native_cli_options.py").read_text())
+        self.assertIn("grep -n 'is not built' options.log", self.text)
+
     def test_runner_input_and_packaging(self):
         self.assertIn("runs-on: ${{ inputs.macos_runner || 'macos-latest' }}", self.text)
-        self.assertIn("if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'", self.text)
+        self.assertIn("if: matrix.step == 'test' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')",
+                      self.text)
         self.assertIn("scripts/package_release.sh", self.text)
+
+    def test_the_silences_step_reads_every_long_log(self):
+        script = (ROOT / "scripts" / "dev" / "local_ci.sh").read_text()
+        steps = [line.split()[1] for line in script.splitlines() if line.startswith("step ")]
+        words = self.text.split("for step in ")[1].split(";")[0].split()
+        self.assertEqual(words, [s for s in steps if s not in ("ruff", "compileall")])
 
 
 class BottleWorkflowTests(unittest.TestCase):

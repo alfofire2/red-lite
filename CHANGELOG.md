@@ -453,6 +453,11 @@ client work found the gap: the brief of that work said the hosted CI ran the sui
 - `scripts/release.sh` refuses a tarball without that command, and a README whose install commands name another
   version or none. The tarball no longer carries macOS's `._` files.
 
+**CI (dev89).** The hosted macOS job is three jobs, `macOS / native`, `macOS / sanitize` and `macOS / test`, and
+`scripts/release.sh` wants all three. `scripts/dev/local_ci.sh [STEP...]` runs the steps it is asked for.
+`RL_METAL_OPEN_TIMES=1` says what each open of the Qwen4 Metal backend costs; the hosted log sets it, and names
+Python tests that take 2 s or more (`docs/REDLITE_DEV89_CI.md`).
+
 **Five agent runs per engine (dev88).** Ten coding tasks with hidden tests, done by Qwen4 through `redlite delegate`:
 the native server passed 8, 8, 10, 7 and 9, llama.cpp 7, 7, 10, 8 and 10 (Apple M4 Max 48 GiB, 2026-12-27 and
 2026-12-28), a mean of 8.4 for both. The single pair of runs at 0.11.0 (10 against 8) lies in the range of these

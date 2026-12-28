@@ -349,7 +349,10 @@ static int st_experts(uint32_t *cases, double *worst, char *error, size_t cap) {
         ok = f && fwrite(blob, 1u, (size_t)K * triplet, f) == (size_t)K * triplet;
         if (f) fclose(f);
         if (!ok) { snprintf(error, cap, "expert self-test: cannot write %s", path); free(blob); break; }
+        redmetal_open_times_clear();
+        const double t0 = rl_engine_now_ms();
         pool = redmetal_topk_pool_create(path, (uint64_t)K * slot, slot, 1u, tables.iq2_xs, RL_IQ2_XS_GRID_COUNT, tables.iq1_m, RL_IQ1_M_GRID_COUNT);
+        if (pool) redmetal_open_times_print(rl_engine_now_ms() - t0);
         uint32_t slots[K];
         uint64_t gb[K], db[K];
         for (uint32_t e = 0; ok && pool && e < K; ++e) {
