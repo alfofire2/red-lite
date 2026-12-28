@@ -1,9 +1,9 @@
 class Redlite < Formula
   desc "Native Metal runtime for Qwen3-Next-80B-A3B and Qwen4-35B-A3B on Apple Silicon Macs"
   homepage "https://github.com/alfofire2/red-lite"
-  url "https://github.com/alfofire2/red-lite/releases/download/v0.11.0/redlite-0.11.0-macos-arm64.tar.gz"
-  version "0.11.0"
-  sha256 "95414bc7d11a575e9e93aad3d8598d061e0433648a4da824be589fbf75f7c696"
+  url "https://github.com/alfofire2/red-lite/releases/download/v0.12.0/redlite-0.12.0-macos-arm64.tar.gz"
+  version "0.12.0"
+  sha256 "c2c35dbc3ec8ba45cb74d55ef999951f0b992a5a33835533e0330157d7cf3d2d"
   license "MIT"
 
   depends_on arch: :arm64
@@ -17,7 +17,9 @@ class Redlite < Formula
     libexec.install "python/integrations"   # the skill `redlite setup-claude-code` installs (read next to the package)
     (bin/"redlite").write <<~EOS
       #!/bin/sh
-      PYTHONPATH="#{libexec}" exec "#{Formula["python@3.13"].opt_bin}/python3.13" -m redlite.cli "$@"
+      PYTHONPATH="#{libexec}" exec "#{Formula["python@3.13"].opt_bin}/python3.13" -I -c \
+        'import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
+        "#{libexec}" "$@"
     EOS
   end
 
@@ -35,6 +37,8 @@ class Redlite < Formula
       of the repository's scripts/bootstrap_qwen4.sh and set REDLITE_QWEN4_LLAMA_SERVER to it. A server
       `redlite delegate` starts is the native one with `redlite delegate --native --build ista-iq3s ...`
       (or REDLITE_DELEGATE_NATIVE=1). `redlite doctor` lists the Qwen4 pieces it finds.
+      Before `brew uninstall redlite`, while the command is still there: `redlite service uninstall` and, if you
+      ran `redlite gpu-limit`, `redlite gpu-limit --off`.
     EOS
   end
 
