@@ -93,7 +93,7 @@ python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--mtp ...]
 python3 scripts/dev/qwen4_server_check.py MODEL_PART_1 --unload --cache-mib 4096   # dev88: without --ple, on a build with its own part 2 (UD-Q4_K_XL): a part 2 replaced while the model is out is refused (two model loads)
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --reserve [--mtp ...]   # dev88: a state that finds no memory to grow: 400 for a longer prompt, "length" for a longer answer, the conversation and the stored checkpoint kept, both routes (sets RL_QWEN4_GROW=256 and RL_QWEN4_GROW_MAX=512 itself)
-bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI)
+bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI); dev89: the hosted Linux job makes it and runs the suite, a skipped test fails that step
 PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v   # dev88: both SDKs against the server core (fake backend)
 redlite serve [--native | --qwen4 [--native]] --api-key-file FILE   # every request but GET /health needs "Authorization: Bearer KEY" (KEY: FILE's first line); required for --qwen4 --native beyond loopback; redlite-server and redlite-qwen4-server take --api-key-file themselves
 redlite setup-pi [--qwen4] [--host H] [--api-key-file FILE]   # pi provider; with a key file its apiKey is "!head -n 1 FILE" (the key never enters models.json)
@@ -169,12 +169,16 @@ bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py 
 ```
 
 Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when the repository went public): a Linux
-job (portable native subset, sanitizers, tests, ruff) and a macOS job that runs `scripts/dev/local_ci.sh`. Before every
-merge run `scripts/dev/local_ci.sh` (ruff, compileall, `make native` and `make sanitize` with warnings as
+job (portable native subset, sanitizers, tests, ruff, and since 2026-12-28 the SDK suite in the environment of
+`scripts/dev/sdk_venv.sh`: `make test` and `make sanitize` skip that suite when their Python has no SDKs, as on
+the hosted runners) and a macOS job
+that runs `scripts/dev/local_ci.sh`. Before every merge run `scripts/dev/local_ci.sh` (ruff, compileall,
+`make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes. The hosted CI runs pushes only
-on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed. The macOS job takes 50 to 58
-minutes of its 90 (2026-12-26): one that GitHub shows as cancelled inside a step ran out of time, a rerun does not
-help. On a pull request it runs the Qwen4 Metal test once, not three times (`REDLITE_QWEN4_METAL_RUNS=default`, read
+on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed. The macOS job takes 41 to 47
+minutes on a pull request and 58 to 67 on a push to `main`, of its 90 (eight runs of 2026-12-27 and 2026-12-28):
+one that GitHub shows as cancelled inside a step ran out of time, a rerun does not help. On a pull request it
+runs the Qwen4 Metal test once, not three times (`REDLITE_QWEN4_METAL_RUNS=default`, read
 by `scripts/build_qwen4_metal.sh`); a push to `main` and a local build run all three.
 `scripts/package_release.sh` builds the arm64 release tarball (Qwen3 and Qwen4 binaries, the launcher, the
 `redlite-worker` skill under `python/integrations`; `-mcpu=apple-m1`,

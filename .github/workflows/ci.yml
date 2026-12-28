@@ -2,8 +2,9 @@ name: CI
 
 # Model-free checks for every pull request and every push to main (dev28; removed 2026-10-03 while hosted runners were
 # paid, restored when the repository went public). The real-model parity suite cannot run on hosted runners: it is
-# scripts/regress_m4.sh on a local Apple Silicon Mac. The macOS job runs scripts/dev/local_ci.sh: the same steps,
-# plus the Metal builds and their model-free self-tests. On main and on a manual run it also packages the release.
+# scripts/regress_m4.sh on a local Apple Silicon Mac. The macOS job runs scripts/dev/local_ci.sh: the Linux job's
+# steps but the SDK suite, plus the Metal builds and their model-free self-tests. On main and on a manual run it
+# also packages the release.
 # A macOS job cancelled with "The job was not acquired by Runner" is missing capacity, not a failure of the code:
 # rerun it (gh run rerun RUN_ID --failed). Do not change code for it.
 on:
@@ -70,10 +71,20 @@ jobs:
           make test 2>&1 | tee test.log
           if grep -nE "skipped '(jinja2|markdown-it-py) not installed'" test.log; then echo "::error::jinja2 or markdown-it-py is missing: a test was skipped"; exit 1; fi
 
+      # make test skips this suite (the SDKs are not in its Python); here it must run, with the pinned versions
+      - name: The OpenAI and Anthropic SDKs against the server core (a skip fails)
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/dev/sdk_venv.sh
+          PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v 2>&1 | tee sdk.log
+          if grep -nE "skipped|NO TESTS RAN" sdk.log; then echo "::error::the SDK suite skipped a test or ran none"; exit 1; fi
+
   macos:
     name: macOS / local_ci.sh (Metal builds + self-tests)
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
-    # the job takes 50 to 58 minutes on macos-latest (2026-12-26); at 60 it was cancelled in the middle of the script
+    # on macos-latest the job takes 41 to 47 minutes on a pull request and 58 to 67 on a push to main (eight runs of
+    # 2026-12-27 and 2026-12-28); with a limit of 60 it was cancelled in the middle of the script
     timeout-minutes: 90
     steps:
       - name: Checkout
