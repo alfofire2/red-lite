@@ -470,8 +470,8 @@ client work found the gap: the brief of that work said the hosted CI ran the sui
   draft was verified, `drafts=` and `kept=`; `scripts/dev/agent_eval.py` reads them and records `queued_s` too.
 
 Tested on the Apple M4 Max 48 GiB (macOS 27.3.1) on 2026-12-28, with the echo backend: `scripts/dev/local_ci.sh`, the
-server fuzz with its live stage, and the suite of the two official Python SDKs (17 tests, none skipped). Not run: any
-model, and so the two real servers' new log line with real numbers.
+server fuzz with its live stage, and the suite of the two official Python SDKs (17 tests, none skipped). Both real
+servers pass their own checks with a model, and their new log line has the engine's times and drafts. Not run: an agent.
 
 ## 0.11.0 — 2026-12-24
 

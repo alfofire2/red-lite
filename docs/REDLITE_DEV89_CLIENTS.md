@@ -348,10 +348,11 @@ Since 2026-12-28 the first test also checks that the three times are not exchang
 with `native_times` itself, so a changed word fails it;
 `test_the_record_has_the_times_the_server_logged_during_the_task` covers the call in a suite run.
 
-**Not seen:** a line written by `redlite-server` or `redlite-qwen4-server` with a model; their new assignments are
-compiled and were not run. Open, for the integrator: a run of each with a model, that compares the core's line with
-the server's own line of the same request. The plan asks that the first agent run after the merge show `prompt_s`
-above 0.
+**With a model** (Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-28, the native sources of `c35ccde`):
+`scripts/dev/server_check.py` on Qwen3-Next IQ2_XXS and `scripts/dev/qwen4_server_check.py --mtp --mtp-depth 2` on
+Qwen4 ISTA IQ3_S pass. In their logs the core's line has the times and the drafts of the server's own line of the same
+request (Qwen4's first: 376 and 336 ms, `drafts=14,6 kept=10,5`). The plan asks that the first agent run after the
+merge show `prompt_s` above 0: not run yet.
 
 ## Runs of the whole branch
 
@@ -376,7 +377,8 @@ On the Apple M4 Max 48 GiB (macOS 27.3.1), on 2026-12-28, without a model:
   the draft counts in the two real servers, and the reading of them in `scripts/dev/agent_eval.py`.
 - **Tested without a model:** with the echo backend, the server fuzz and, for K4, the two pinned Python SDKs; K9's
   reading of the log with the echo server's log and made-up log text.
-- **Not run:** no model, and so none of these rules on what a model writes.
+- **Run with a model:** the two servers' own checks (the K9 section above), with one tool call and its answer on Qwen4.
+- **Not run:** an agent, and so none of the rules on broken or quoted calls on what a model writes.
 - **The SDK suite** (`tests/test_native_server_sdk.py`) is skipped by `make test`, `make sanitize` and
   `scripts/dev/local_ci.sh`, which run without the SDKs. The hosted Linux job runs it since pull request 133
   (2026-12-28).
