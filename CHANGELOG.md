@@ -444,6 +444,11 @@ makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic`
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
 
+**Five agent runs per engine (dev88).** Ten coding tasks with hidden tests, done by Qwen4 through `redlite delegate`:
+the native server passed 8, 8, 10, 7 and 9, llama.cpp 7, 7, 10, 8 and 10 (Apple M4 Max 48 GiB, 2026-12-27 and
+2026-12-28), a mean of 8.4 for both. The single pair of runs at 0.11.0 (10 against 8) lies in the range of these
+(`docs/REDLITE_DEV88_EVIDENCE.md`, section E5).
+
 **Agent clients (dev89).** What an agent gets from `redlite-server` and `redlite-qwen4-server`
 (`docs/REDLITE_DEV89_CLIENTS.md`), from the same study. Release 0.11.0 behaves as each entry says it was before.
 
