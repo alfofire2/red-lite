@@ -1,7 +1,9 @@
 #!/bin/bash
 # The model-free checks of the hosted CI (.github/workflows/ci.yml), run locally.
 # Same steps: ruff (fatal errors), compileall, make native and make sanitize with compiler warnings as failures,
-# make test. macOS or Linux. Prints "LOCAL CI: PASS" or the first failing step.
+# make test. macOS or Linux. Prints "LOCAL CI: PASS" or the first failing step. Not here: the SDK suite
+# (tests/test_native_server_sdk.py), which make test skips without the SDKs and the hosted Linux job runs in a step
+# of its own (scripts/dev/sdk_venv.sh).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 LOG="${TMPDIR:-/tmp}/redlite-local-ci"; mkdir -p "$LOG"

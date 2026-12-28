@@ -89,8 +89,9 @@ of the call.
   `test_an_unfinished_second_call_sends_no_call`).
 - A value that really holds `</parameter>` and then `<tool_call>` turns its turn into text. Before K2 every
   `</parameter>` ended a value.
-- A value that really holds `</parameter>` and, anywhere after it, `<function=` is not kept whole: it ends at its
-  first `</parameter>`, as before K2, and the turn is text unless what follows reads as another parameter.
+- A value that really holds `</parameter>` and then `<function=`, with no `</parameter>` between them that ends the
+  value by the rule above, ends at its first `</parameter>`, as before K2, and the turn is text unless what follows
+  reads as another parameter.
 - A value that holds a whole `</function>`, a newline and `</tool_call>` still ends the call there; its own closing
   tags then follow, so the turn is text. A value that holds `</tool_call>` and, anywhere after it, `<function=`,
   without `</function>` before the first `</tool_call>`, makes the call not whole.
@@ -123,10 +124,13 @@ of the call.
   only in part, and losing a real call that follows a remark is what K2 and K3 were made to end
   (`test_a_quoted_whole_call_at_top_level_is_a_call`).
 - **A call that lost its closing tags in another way than above still takes the next call into an argument and is
-  sent**, seen on the echo backend, the same before K2 and now:
+  sent**, seen on the echo backend, the same before K2 and now but for the last case:
   - without `</parameter>`, `</function>` and `</tool_call>`: the value runs on to the one of the next call;
   - without `</function>` and `</tool_call>`, when a tag such as `<b>` that is not closed follows its `</parameter>`:
-    the tag is read as the short form of a parameter, and that invented argument takes the next call.
+    the tag is read as the short form of a parameter, and that invented argument takes the next call;
+  - without `</parameter>` and `</tool_call>`, with `</function>` still there;
+  - without `</function>`, when the next call lost its `<function=NAME>` line: all of it was text before K2. The last
+    review found these two by taking every set of one or two tags out of two adjacent calls; no test pins them.
 
   Nothing is broken after such a call, and a value may hold `<function=`. Open, for the plan's owner
   (`test_a_call_that_lost_its_tags_another_way_takes_the_next_one`).
@@ -374,8 +378,8 @@ On the Apple M4 Max 48 GiB (macOS 27.3.1), on 2026-12-28, without a model:
   reading of the log with the echo server's log and made-up log text.
 - **Not run:** no model, and so none of these rules on what a model writes.
 - **The SDK suite** (`tests/test_native_server_sdk.py`) is skipped by `make test`, `make sanitize` and
-  `scripts/dev/local_ci.sh`, which run without the SDKs. The hosted Linux job did not run it either; a pull request of
-  2026-12-28 adds a step that does.
+  `scripts/dev/local_ci.sh`, which run without the SDKs. The hosted Linux job runs it since pull request 133
+  (2026-12-28).
 - **Not known:** how often a model writes any of these, or the marker in prose; whether llama.cpp's parser ends a
   value at the same places; how often a queue of 16 fills (the plan found no such refusal in the logs it searched);
   which real client sends an assistant or tool message without content.
