@@ -125,7 +125,7 @@ jobs:
           if grep -n 'is not built' options.log; then echo "::error::a tool was not built: a test was skipped"; exit 1; fi
 
       # this says where the time of the long steps went on this runner. In make test
-      # (run with -v) the line after a silence names the slow test.
+      # (run with -v) the name in brackets is the test that ended with that line: with a docstring the line has only that.
       - name: Silences in the logs of make native, make sanitize (5 s or more) and make test (2 s or more)
         if: always()
         shell: bash
@@ -135,10 +135,13 @@ jobs:
             min=5; if [ "$step" = test ]; then min=2; fi
             echo "== $step: seconds of silence before a line"
             awk -v min="$min" '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; if (s < p) s += 86400
-                   if (NR > 1 && s - p >= min) printf "%5d  %s\n", s - p, substr($0, 1, 150); p = s }' "$f"
+                   if (NR > 1 && s - p >= min) printf "%5d  %s\n", s - p, substr($0, 1, 150) (n && !/ test_/ ? "  [" n "]" : ""); p = s
+                   if ($2 ~ /^test_/) n = $2 }' "$f"
           done
 
-      # every line of the first suite of a log, then the number of lines and the median of every field
+      # every open of the first Qwen4 Metal suite of a log, the median of every field, and the figure of J4's rule
+      # (docs/REDLITE_DEV89_CI.md). The pools of the kernel self-test come before that suite in native.log: left out;
+      # in sanitize.log they come after it and are counted
       - name: What an open of the Metal backend costs
         if: always()
         shell: bash
@@ -146,14 +149,15 @@ jobs:
           python3 - "${TMPDIR:-/tmp}"/redlite-local-ci/{native,sanitize}.log <<'PY'
           import os, re, statistics, sys
           for path in filter(os.path.isfile, sys.argv[1:]):
-              text = open(path, errors="replace").read()
-              for line in text.split("=== K and V in half")[0].splitlines():
-                  if "[redlite open]" in line:
-                      print(line)
-              opens = [re.findall(r"([a-z0-9 ]+?) (-?\d+)(?: ms:|,|$)", line.split("[redlite open] ")[1])
-                       for line in text.splitlines() if "[redlite open] total" in line]
-              print(f"== {os.path.basename(path)}: {len(opens)} [redlite open] lines, median ms:",
+              text = open(path, errors="replace").read().split("scripts/build_qwen4_metal.sh")[-1]
+              lines = [line for line in text.split("=== K and V in half")[0].splitlines() if "[redlite open] total" in line]
+              print(*lines, sep="\n")
+              opens = [re.findall(r"([a-z0-9 ]+?) (-?\d+)(?: ms:|,|$)", line.split("[redlite open] ")[1]) for line in lines]
+              print(f"== {os.path.basename(path)}: {len(opens)} opens, median ms:",
                     ", ".join(f"{f[0][0].strip()} {statistics.median(int(v) for _, v in f):.0f}" for f in zip(*opens)))
+              if opens[1:]:
+                  print("   from the second open on, all parts but rest, median ms:",
+                        f"{statistics.median(int(o[0][1]) - int(o[-1][1]) for o in opens[1:]):.0f}")
           PY
 
       - name: Package the release tarball (main and manual runs)

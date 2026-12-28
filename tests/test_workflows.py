@@ -34,6 +34,11 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("    name: macOS / ${{ matrix.step }}\n", self.text)
         self.assertIn("      fail-fast: false\n", self.text)
 
+    def test_each_macos_job_runs_its_step(self):
+        self.assertIn("bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} ||",
+                      self.text)
+        self.assertIn("built tools\n        if: matrix.step == 'native'\n", self.text)
+
     def test_the_option_tests_may_not_skip(self):
         # the guard greps for this reason: a reworded one would stop it without a word
         self.assertIn(" is not built", (ROOT / "tests" / "test_native_cli_options.py").read_text())

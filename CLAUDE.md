@@ -119,7 +119,7 @@ python3 scripts/dev/agent_eval.py --driver alone --supervisor-model ID --supervi
 scripts/release.sh check|build|publish X.Y.Z   # dev88: a release, checked first; build runs a Metal self-test (GPU job lock); publish only prints without --yes (--notes FILE)
 gh workflow run bottle.yml -f version=X.Y.Z   # dev88: Homebrew bottle, a dry run; -f dry_run=false publishes (owner, every release)
 scripts/dev/local_ci.sh [ruff|compileall|native|sanitize|test ...]   # dev89: the named steps only; without arguments all, as before
-RL_METAL_OPEN_TIMES=1 ...   # dev89: one line "[redlite open]" on stderr per open of the Qwen4 Metal backend and per expert pool of the kernel self-test: milliseconds by library, pipeline set and the rest (docs/REDLITE_DEV89_CI.md)
+RL_METAL_OPEN_TIMES=1 ...   # dev89: one line "[redlite open]" on stderr per open of the Qwen4 Metal backend and per pool of the kernel self-test's expert cases: milliseconds by library, pipeline set and the rest (docs/REDLITE_DEV89_CI.md)
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 
