@@ -36,8 +36,8 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 | [REDLITE_DEV87_PARITY.md](REDLITE_DEV87_PARITY.md) | Qwen4 parity on a second long text (0.11.0): a full 4096-token chunk equals chunks of 2048, the strict expert-set check fails by 1.1e-04 against 1e-04, the cause is the model's hyper-connection read at one token (shown with the reference alone); the tolerance raised to 2e-04 and tried on 10,000 ids |
 | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) | Qwen4-35B-A3B as a local coding sub-agent (0.10.0): a quick start, then `redlite serve --qwen4`, `redlite delegate`, the Claude Code skill and every measurement |
 | [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) | Every reverted attempt, correctness trap and unreached target, with the measurement that decided it |
-| [ROADMAP.md](ROADMAP.md) | What is released (through 0.11.0, Qwen4 included), what comes next, what cannot be done without a 24 GiB Mac, what is out of scope (2026-12-24) |
-| [../CHANGELOG.md](../CHANGELOG.md) | Every release from 0.11.0 back to 0.2.0 with its dev milestones |
+| [ROADMAP.md](ROADMAP.md) | What is released (through 0.12.0, Qwen4 included), what comes next, what cannot be done without a 24 GiB Mac, what is out of scope (2026-12-24) |
+| [../CHANGELOG.md](../CHANGELOG.md) | Every release from 0.12.0 back to 0.2.0 with its dev milestones |
 
 The project site, [redlite.alfonsodaniello.it](https://redlite.alfonsodaniello.it/), renders these pages with a
 search (`scripts/dev/build_site.py`).

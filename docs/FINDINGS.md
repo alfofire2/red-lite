@@ -582,9 +582,8 @@ the same builds, and wrote 0.83 times the tokens.
 ## 12. The local server in daily use
 
 dev88 worked on what happens around the model: agent clients, memory, a server that stays on. This section says what
-you can rely on after it and what is still open. It describes `main` after release 0.11.0; no release has it yet
-(2026-12-26). Everything run on a model ran on the M4 Max 48 GiB with macOS 27.3.1, on 2026-12-24 to 26, and for
-Qwen4 with ISTA-DASLab's IQ3_S and the n-gram table of UD-Q4_K_XL. Nothing was measured on 24 GiB.
+you can rely on after it and what is still open. It describes release 0.12.0. Everything run on a model ran on the
+M4 Max 48 GiB with macOS 27.3.1, on 2026-12-24 to 26, and for Qwen4 with ISTA-DASLab's IQ3_S and the n-gram table of UD-Q4_K_XL. Nothing was measured on 24 GiB.
 
 **No new speed is given here.** From about midday on 2026-12-25 macOS held this Mac's GPU in its lowest performance
 states: plain decode read 20 to 45 tok/s instead of about 74. It was the thermal manager, with both fans at 0 rpm

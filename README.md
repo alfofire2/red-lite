@@ -88,28 +88,27 @@ stopped with "Your Command Line Tools (CLT) does not support macOS 27". The fix 
 Tools from Software Update, or reinstall them with `xcode-select --install`.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
-Download `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the
-[release page](https://github.com/alfofire2/red-lite/releases/latest), then run the lines below. The 0.11.0
-tarball has no `redlite` command yet, only the native binaries: with it, run the `alias redlite=` line of its own
-`INSTALL.md` before the last line. Tarballs built after 0.11.0 have the command in `bin/`.
+Download `redlite-0.12.0-macos-arm64.tar.gz` and its `.sha256` from the
+[release page](https://github.com/alfofire2/red-lite/releases/latest), then run the lines below. Tarballs up to
+0.11.0 have no `redlite` command in `bin/`, only the native binaries.
 
 ```bash
-shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
-tar -xzf redlite-0.11.0-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
-export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # redlite and the native binaries
+shasum -a 256 -c redlite-0.12.0-macos-arm64.tar.gz.sha256
+tar -xzf redlite-0.12.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine redlite-0.12.0-macos-arm64   # only if macOS refuses to run a binary
+export PATH="$PWD/redlite-0.12.0-macos-arm64/bin:$PATH"     # redlite and the native binaries
 redlite doctor
 ```
 
 To keep it, put the `export` line in your shell's profile (`~/.zshrc`) with the folder's full path in place of
-`$PWD`, for example `export PATH="$HOME/.../redlite-0.11.0-macos-arm64/bin:$PATH"`. A symbolic link to `bin/redlite`
+`$PWD`, for example `export PATH="$HOME/.../redlite-0.12.0-macos-arm64/bin:$PATH"`. A symbolic link to `bin/redlite`
 works, a copy does not, because the script looks for the files next to it. Models go to `~/.redlite/models`
-(`REDLITE_MODELS` changes it). `INSTALL.md` in a tarball built after 0.11.0 says the same.
+(`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
 `redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
 huggingface_hub`); from release 0.12.0 `redlite download NAME --dry-run` prints the URLs and the folder for a
-download by hand. From the same release `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
-catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may pass, and
-`REDLITE_SKIP_SIZE_CHECK=1` skips the check.
+download by hand. From the same release `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the
+catalog that is smaller than the catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may
+pass, and `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
 
 **From source:**
 
@@ -208,7 +207,7 @@ measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be
   (`redlite-qwen4-server`): no third-party engine, a 131,072-token context on a Mac of 40 GiB or more (65,536
   below; from 0.11.0, 65,536 everywhere before), the same reasoning and tool calls (its chat template renders
   llama.cpp's text and control tokens on 10 conversations). From 0.11.0 this native server also answers the
-  Anthropic Messages API (`POST /v1/messages`). After 0.11.0 (on `main`, in no release yet) it also counts tokens and
+  Anthropic Messages API (`POST /v1/messages`). From 0.12.0 it also counts tokens and
   replaces an image, which it cannot read, with a line of text; pi and Claude Code each finished small tasks on it, the
   two official Python SDKs were run on its server code with a fake model only.
 - **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
@@ -216,7 +215,7 @@ measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be
   (ISTA-DASLab's IQ3_S, 16.6 GB, the file the native runtime is measured on). That build comes without its n-gram
   table and borrows the one of any other build in `models/qwen4/` (the `qwen4` download has one), or take
   `redlite download qwen4-table` (11.5 GB). Without a name `serve --qwen4` picks UD-Q4_K_XL (with `--native`,
-  after 0.11.0, ISTA IQ3_S when it is there); any other build is served by name. The other builds and how they
+  from 0.12.0, ISTA IQ3_S when it is there); any other build is served by name. The other builds and how they
   compare: `docs/REDLITE_DEV86_SUBAGENT.md`, section 3.
 - **Installed copy or checkout.** Homebrew and the release tarball carry the launcher, `redlite-qwen4`,
   `redlite-qwen4-server` and the `redlite-worker` skill, but not Qwen4's llama.cpp. An installed copy serves with
@@ -252,11 +251,11 @@ model's own summary, the files it changed and the run's numbers.
 - **It stays loaded.** A server `delegate` started keeps running after the task, with the model in memory (24.6 GiB
   resident for ISTA IQ3_S, 28.5 for UD-Q4_K_XL at a 65536 context), until you stop it or, with `--idle-unload
   SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
-  files in the file cache, llama.cpp). After 0.11.0 the native server has the option too (`--native`; with `--state-dir`
+  files in the file cache, llama.cpp). From 0.12.0 the native server has the option too (`--native`; with `--state-dir`
   it keeps the conversation): 24.6 GiB loaded, 0.2 unloaded (ISTA IQ3_S, M4 Max 48 GiB, 2026-12-25, with memory for
   the whole context from the start). With the state that grows, now the default, one run with one draft showed 19.0
   GiB loaded after a short turn (2026-12-26).
-- **One server per port, or a login service** (after 0.11.0). `serve --qwen4` refuses a busy port before it loads the
+- **One server per port, or a login service** (from 0.12.0). `serve --qwen4` refuses a busy port before it loads the
   model. `redlite service install -- --qwen4 NAME [--native] --api-key-file FILE` starts the server at login; it is
   tested with fakes and a dry run and was never installed on a Mac (`docs/REDLITE_DEV88_SERVICE.md`).
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
@@ -274,7 +273,7 @@ model's own summary, the files it changed and the run's numbers.
   limit, 1 nothing could start (pi missing,
   no server) or another server holds the port, 2 a wrong option, a missing key file or an unknown build to start
   (nothing started, no report),
-  129, 130 or 143 interrupted (after 0.11.0);
+  129, 130 or 143 interrupted (from 0.12.0);
   `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**
@@ -302,7 +301,7 @@ model's own summary, the files it changed and the run's numbers.
   the table back (`docs/REDLITE_DEV87_TABLE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
-  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). After 0.11.0 a 21.6K-token prompt peaks
+  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). From 0.12.0 a 21.6K-token prompt peaks
   at 21.2 GiB (median of three, 2026-12-25), because the state now grows with the context in use; it was 26.0 with the
   whole context from the start, which `RL_QWEN4_GROW=0` still gives (`docs/REDLITE_DEV88_MEMORY.md`). After a
   109K-token prompt the answer is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores
@@ -941,7 +940,7 @@ python3 scripts/dev/brew_formula.py <version>   # Formula/redlite.rb for that ta
 
 What a release carries, from 0.10.0:
 
-- The tarball has `bin/redlite`, the launcher's command (after 0.11.0), and `bin/redlite-qwen4` and
+- The tarball has `bin/redlite`, the launcher's command (from 0.12.0), and `bin/redlite-qwen4` and
   `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with `-mcpu=apple-m1`; the script runs their
   model-free selftests) and `python/integrations/claude-code/redlite-worker`
   for `redlite setup-claude-code`.

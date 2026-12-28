@@ -1,6 +1,6 @@
 # Roadmap
 
-State of 2026-12-24 (release 0.11.0). It replaces the page written at 0.9.1 (2026-10-03, updated 2026-10-06). Every
+State of 2026-12-29 (release 0.12.0). It replaces the page written at 0.9.1 (2026-10-03, updated 2026-10-06). Every
 number here names its machine and comes from the page it links: [CHANGELOG](../CHANGELOG.md), [FINDINGS](FINDINGS.md), the
 Qwen4 plan [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) and its test plan
 [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md). Estimates are not results.
@@ -79,6 +79,22 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
   llama.cpp. Later native runs with two drafts behind the gate gave 8, 10 and, on the final code, 6 of 10: one sampled
   run is worth about two tasks. Five runs per engine at one commit of dev88 gave a mean of 8.4 of 10 for both
   ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md), E5).
+
+## Released in 0.12.0 (2026-12-29)
+
+The server in daily use (dev88 and the first part of dev89), measured on the M4 Max 48 GiB with macOS 27.3.1, Qwen4
+with ISTA-DASLab's IQ3_S. The project is called Red Lite from this release on. llama.cpp stays the default engine
+of `redlite serve --qwen4`.
+
+- **Memory that follows the conversation:** a 21,579-token prompt peaks at 21.25 GiB, 26.02 before, with the same
+  output ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md)).
+- **`--idle-unload` in the native Qwen4 server** and a login service; the service was never installed on a Mac
+  ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)).
+- **Tool calls:** calls followed by text and typed arguments behind `$ref` or `anyOf` arrive whole; when a call may
+  have been cut, none of that answer is sent ([REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md)).
+- **A server core reviewed and fuzzed:** no request from a foreign web page without an API key, a slow client holds
+  nobody up ([REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md), [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md)).
+- **Installing:** a `redlite` command in the tarball, free space checked before a download, a cut model file refused.
 
 ## Next
 
