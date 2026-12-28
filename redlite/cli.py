@@ -205,6 +205,7 @@ def cmd_doctor(args) -> int:
     out = {
         "version": __version__,
         "apple_silicon": hw.is_apple_silicon,
+        "translated": hw.translated,
         "system": hw.system,
         "machine": hw.machine,
         "chip": hw.chip,
@@ -232,6 +233,8 @@ def cmd_doctor(args) -> int:
     else:
         print(f"DwarfStar Red Lite {__version__}")
         print(f"Apple Silicon : {'YES' if hw.is_apple_silicon else 'NO'}")
+        if hw.translated:
+            print("note          : this Python is an Intel build running under Rosetta")
         print(f"Chip          : {hw.chip}")
         if platform.system() == "Darwin":   # for bug reports (the macOS 27.0.1 GPU-driver panics, docs/WHAT_DID_NOT_WORK.md)
             print(f"macOS         : {platform.mac_ver()[0]} ({_sysctl('hw.model') or 'unknown model'})")
@@ -337,7 +340,9 @@ def cmd_bootstrap(args) -> int:
     env = os.environ.copy()
     if args.jobs:
         env["REDLITE_JOBS"] = str(args.jobs)
-    return subprocess.call([str(script)], cwd=ROOT, env=env)
+    # the script refuses when `uname -m` is not arm64, and a child of a translated Python would say x86_64
+    native = ["/usr/bin/arch", "-arm64"] if hw.translated else []
+    return subprocess.call([*native, str(script)], cwd=ROOT, env=env)
 
 
 def _hf_binary() -> list[str] | None:

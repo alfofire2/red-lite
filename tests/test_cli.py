@@ -303,7 +303,8 @@ class DoctorTests(unittest.TestCase):
         from pathlib import Path
         from redlite import cli
         hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=48.0,
-                       ram_bytes=48 << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
+                       ram_bytes=48 << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0,
+                       translated=getattr(self, "translated", False))
         cwd = os.getcwd()
         try:
             os.chdir(project)
@@ -415,6 +416,24 @@ class DoctorTests(unittest.TestCase):
             with mock.patch.object(cli, "ENGINE_HELP_SECONDS", 0.2):
                 self.assertEqual(doctor("exec sleep 30")[0], {})
 
+    def test_an_intel_python_is_named_and_bootstrap_runs_as_arm64(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from redlite import cli
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            for translated in (False, True):
+                with mock.patch.object(self, "translated", translated, create=True):
+                    rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
+                    report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
+                self.assertEqual((rc, "Rosetta" in text, report["translated"]), (0, translated, translated))
+        for translated, before in ((False, []), (True, ["/usr/bin/arch", "-arm64"])):
+            hw = mock.Mock(is_apple_silicon=True, translated=translated)
+            with mock.patch.object(cli, "detect", return_value=hw), \
+                    mock.patch.object(cli.subprocess, "call", return_value=0) as call:
+                self.assertEqual(cli.main(["bootstrap"]), 0)
+            self.assertEqual(call.call_args.args[0], [*before, str(cli.ROOT / "scripts" / "bootstrap_macos.sh")])
+
     def test_macos_below_14_warns(self):
         import json
         import tempfile
@@ -485,7 +504,7 @@ class LauncherErrorsTests(unittest.TestCase):
         from unittest import mock
         from redlite import cli
         hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=float(ram_gib),
-                       ram_bytes=ram_gib << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
+                       ram_bytes=ram_gib << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0, translated=False)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.multiple(cli, detect=lambda *_: hw, gpu_wired_limit_mib=lambda: 0, **patches), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
