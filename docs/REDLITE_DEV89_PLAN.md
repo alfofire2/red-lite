@@ -92,19 +92,19 @@ the I and L pages; their sizes are given here only.
 | WP | What | Size | GPU | Depends on | State |
 | --- | --- | --- | --- | --- | --- |
 | I0 | In work: downloads that can be stopped, resumed and checked | M | no | dev89/first-fixes reaching main | merged, pull request 129 |
-| I1 | A real redlite command in the release tarball | M | no | dev89/first-fixes merged | open |
-| I2 | Advice an installed copy can follow | S | no | I1 | open |
-| I3 | The release check refuses a README that names another version | S | no | I1 | open |
+| I1 | A real redlite command in the release tarball | M | no | dev89/first-fixes merged | done, pull request 137 |
+| I2 | Advice an installed copy can follow | S | no | I1 | done, pull request 137 |
+| I3 | The release check refuses a README that names another version | S | no | I1 | done, pull request 137 |
 | I4 | The engine and the download that work are named first | S | no | I2 | open |
 | I5 | redlite models and redlite doctor say what is on disk | M | no | dev89/first-fixes merged, I2 | open |
 | I6 | How to update and how to remove Red Lite | S | no | I1 | open |
 | I7 | --native by itself when llama.cpp for Qwen4 is missing | M | no | I4 | waits for the owner |
 | L0a | In work: swap telemetry under every locale and the sentences that rested on it | S | no | dev89/first-fixes reaching main | merged, pull request 129 |
 | L0b | In work: what is not a servable model file is refused before an engine starts | S | no | dev89/first-fixes reaching main | merged, pull request 129 |
-| L1 | gpu-limit gives the value the documented uses need | M | no | nothing | open |
-| L2 | The Qwen4 memory warning also below 40 GiB | S | no | L1 | open |
-| L3 | The Qwen4 context below 40 GiB | S | no | L2 | open |
-| L4 | MTP is checked against the GPU limit with --batch too | S | no | L1 | open |
+| L1 | gpu-limit gives the value the documented uses need | M | no | nothing | done, pull request 138 |
+| L2 | The Qwen4 memory warning also below 40 GiB | S | no | L1 | done, pull request 138 |
+| L3 | The Qwen4 context below 40 GiB | S | no | L2 | done, pull request 138 |
+| L4 | MTP is checked against the GPU limit with --batch too | S | no | L1 | done, pull request 138 |
 | L5 | An Intel Python on Apple Silicon | S | no | nothing | open |
 | L6 | A warning for options the chosen engine ignores | M | no | L1 to L4 | open |
 | L7 | Three small ones | S | no | L6 | open |
@@ -140,8 +140,8 @@ the I and L pages; their sizes are given here only.
 | M6 | Why the all-barriers control has two levels | S | twenty profile runs with clamp checks, about 30 minutes | M5 going on | open |
 | M7 | One dispatch for all experts against several side by side | M | model-free bench, about 20 minutes | M4's result | open |
 | M8 | The draft head on Italian text, simulated | S | no, or about 10 minutes to generate the answers | nothing | open |
-| J1 | The hosted log says where the time goes | M | Metal test and local_ci.sh once; one hosted run | nothing | open |
-| J2 | Three macOS jobs instead of one | M | local_ci.sh once; one hosted run | J1 | open |
+| J1 | The hosted log says where the time goes | M | Metal test and local_ci.sh once; one hosted run | nothing | done, pull request 136 |
+| J2 | Three macOS jobs instead of one | M | local_ci.sh once; one hosted run | J1 | done, pull request 136 |
 | J3 | The Python test files side by side | M | no Metal; lock for about 20 minutes, then local_ci.sh | nothing (J1's list helps) | open |
 | J4 | A Metal library compiled once per process in the tests | M | local_ci.sh and regress_m4.sh --quick; one hosted run | J1's figure at 1.5 s or more per open | open |
 | J5 | Each K/V precision in one of the two builds on a pull request | S | local_ci.sh once; one hosted run | J4 stopped by its rule or by J1's; J2 | open |
