@@ -299,6 +299,25 @@ the fuzz and the echo server's selftest).
 The rest of the study's item (`seed: -1`, `top_k: -1`, `max_tokens: -1`, `top_p: 0`, more than four stop sequences, a
 top-level `enable_thinking`) is not built: no client was shown to send those forms.
 
+## K6: a fuzz stage that storms the queue, the readers and the unload
+
+`redlite-server-fuzz --stage storm`, also last in the default run: each round is one server with a queue of 2, 3
+readers, pings every 20 ms and `--idle-unload 1`, and 12 client threads that complete, leave, send halves and pieces,
+count tokens, ask `/health` and sleep. Its backend fails one generation in 16 and one load in 8. What it checks, and
+what a run does not show, is in [the fuzz page](REDLITE_DEV88_FUZZ.md), "The storm". No defect of the server core was
+found, and K6 changed nothing in it.
+
+Where the code differs from the plan's words:
+
+- **All clients pause together** once in a round, for 1.2 s. The plan gave this for the case that the model never
+  unloads: without the pause, 200 rounds had 0 unloads and 0 failed loads. The stop flag is set 100 to 500 ms after
+  the pause, and in a quarter of the rounds during it, not at 500 to 2500 ms.
+- **T2 excuses more than the plan's two cases**: a request the server had not read when the stop flag was set is closed
+  without an answer (the core does that on purpose), and a reset may follow the two answers the server gives before it
+  has the request (the 503 of a busy server and, for a request sent in pieces, the 408).
+- **T1 also checks** that no backend call is still running when `rl_server_run` returns: this is what names the first
+  planted defect, where the sanitizers only report a crash, and not every time.
+
 ## K9: times and draft counts in the core's log line
 
 `scripts/dev/agent_eval.py` read the native server's times and drafts from lines of `redlite-qwen4-server` with three

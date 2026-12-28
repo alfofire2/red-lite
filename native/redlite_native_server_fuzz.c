@@ -3,9 +3,10 @@
  *
  * Stages: key (mutated API key files), parse (mutated OpenAI and Anthropic bodies, then the three prompt renderers, then
  * the text scanners), limits (bodies exactly at each documented limit and one past it), live (raw requests to the whole
- * server on a loopback port, with a backend that writes what the request's last message holds).
+ * server on a loopback port, with a backend that writes what the request's last message holds), storm (many clients at
+ * once on a server with a short queue, failing loads and idle unloads).
  *
- * Deterministic: every stage starts its PRNG from --seed, so a stage run alone sees the cases it sees in a full run. A
+ * Deterministic (but storm, whose thread timing is not fixed by the seed): every stage starts its PRNG from --seed, so a stage run alone sees the cases it sees in a full run. A
  * violated invariant, a sanitizer report that aborts and a case that hangs leave their input in a file for --replay.
  */
 #include "redlite_native_server.h"
@@ -18,6 +19,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FZ_USAGE "Usage: redlite-server-fuzz [--iterations N] [--seed S] [--stage key|parse|limits|live] [--replay FILE]\n"
+#define FZ_USAGE "Usage: redlite-server-fuzz [--iterations N] [--seed S] [--stage key|parse|limits|live|storm] [--replay FILE]\n"
 #define FZ_DEFAULT_SEED 0x9E3779B97F4A7C15ull
 #define FZ_CASE_SECONDS 60u    /* the watchdog */
 #define FZ_CASE_MS 10000.0     /* the longest a case may take */
@@ -1722,6 +1724,412 @@ static void stage_live(unsigned long iterations) {
     fflush(stdout);
 }
 
+/* ------------------------------------------------------------------ stage storm: many clients, a full queue, loads and unloads */
+
+/* The seed fixes what each client thread does, not when: a failure names the stage, the round and the seed, and there is no
+ * input to replay. Invariants: T1 rl_server_run returns 1 within 5 s of the stop flag, and no reader is left behind; T2 a
+ * client that stayed got one whole answer or one error in its API's shape; T3 generate, load and unload never overlap, and
+ * generate never runs unloaded; T4 no descriptors pile up. */
+#define FZ_STORM_CLIENTS 12u
+#define FZ_STORM_PAUSE_MS 1200.0   /* all clients quiet at once: longer than --idle-unload 1 */
+
+static struct {
+    pthread_mutex_t mu;
+    uint64_t x;                       /* the backend's PRNG */
+    int loaded, changing, generating, counting;
+    double t0, pause_at, resume_at, after_ms;   /* the pause begins at t0 + pause_at; resume_at: 0 until all are parked */
+    unsigned parked;
+    unsigned long requests, unloads, failed_loads, full_queue, resets;
+    atomic_int stopping;
+} storm = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static uint64_t storm_draw(uint64_t n) {   /* of the backend's PRNG */
+    pthread_mutex_lock(&storm.mu);
+    const uint64_t v = (fz_step(&storm.x) >> 16) % n;
+    pthread_mutex_unlock(&storm.mu);
+    return v;
+}
+
+static int storm_generate(void *ctx, const rl_chat_request *r, rl_server_emit_fn emit, void *sink, rl_server_result *result,
+                          int *status, char *error, size_t cap) {
+    (void)ctx; (void)r; (void)status;
+    pthread_mutex_lock(&storm.mu);
+    if (!storm.loaded || storm.changing || storm.generating)
+        fz_fail("T3: generate with loaded=%d, a load or unload running=%d, another generate=%d", storm.loaded, storm.changing, storm.generating);
+    storm.generating = 1;
+    pthread_mutex_unlock(&storm.mu);
+    const uint64_t pieces = storm_draw(41u);
+    const int failing = storm_draw(16u) == 0;
+    result->prompt_tokens = 1;
+    for (uint64_t i = 0; i < pieces; ++i) {
+        fz_sleep_ms((long)storm_draw(6u));
+        result->completion_tokens++;
+        if (!emit(sink, "tk ", 3u)) break;
+    }
+    pthread_mutex_lock(&storm.mu);
+    storm.generating = 0;
+    pthread_mutex_unlock(&storm.mu);
+    if (failing) snprintf(error, cap, "the storm's backend failed");
+    return !failing;
+}
+
+static int storm_count(void *ctx, const rl_chat_request *r, uint32_t *tokens, int *status, char *error, size_t cap) {
+    (void)ctx; (void)r; (void)status; (void)error; (void)cap;
+    pthread_mutex_lock(&storm.mu);
+    storm.counting++;
+    pthread_mutex_unlock(&storm.mu);
+    fz_sleep_ms((long)storm_draw(31u));   /* a reader is in here when the stop flag is set */
+    pthread_mutex_lock(&storm.mu);
+    storm.counting--;
+    pthread_mutex_unlock(&storm.mu);
+    *tokens = 1;
+    return 1;
+}
+
+static void storm_change(int load) {   /* T3: the start of a load or an unload */
+    pthread_mutex_lock(&storm.mu);
+    if (storm.changing || storm.generating || storm.loaded == load)
+        fz_fail("T3: %s with loaded=%d, a load or unload running=%d, a generate running=%d", load ? "load" : "unload",
+                storm.loaded, storm.changing, storm.generating);
+    storm.changing = 1;
+    storm.loaded = 0;
+    pthread_mutex_unlock(&storm.mu);
+}
+
+static int storm_load(void *ctx, char *error, size_t cap) {
+    (void)ctx;
+    storm_change(1);
+    fz_sleep_ms(50 + (long)storm_draw(101u));
+    const int ok = storm_draw(8u) != 0;
+    pthread_mutex_lock(&storm.mu);
+    storm.changing = 0;
+    storm.loaded = ok;
+    storm.failed_loads += !ok;
+    pthread_mutex_unlock(&storm.mu);
+    if (!ok) snprintf(error, cap, "the storm's load failed");
+    return ok;
+}
+
+static void storm_unload(void *ctx) {
+    (void)ctx;
+    storm_change(0);
+    fz_sleep_ms((long)storm_draw(21u));
+    pthread_mutex_lock(&storm.mu);
+    storm.changing = 0;
+    storm.unloads++;
+    pthread_mutex_unlock(&storm.mu);
+}
+
+static void *storm_main(void *unused) {
+    const int rc = rl_server_run(&live_cfg, &live_backend, &live.stop, live_error, sizeof(live_error));
+    pthread_mutex_lock(&storm.mu);
+    if (storm.counting || storm.generating || storm.changing)
+        fz_fail("T1: rl_server_run returned with count_tokens=%d, generate=%d, a load or unload=%d still running",
+                storm.counting, storm.generating, storm.changing);
+    pthread_mutex_unlock(&storm.mu);
+    pthread_mutex_lock(&live.mu);
+    live.rc = rc;
+    live.ended = 1;
+    pthread_mutex_unlock(&live.mu);
+    return unused;
+}
+
+/* One connection of a client thread. A send or a receive that the server reset sets *reset. */
+static int storm_connect(void) {
+    for (int tries = 0; tries < 200; ++tries) {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) break;
+        if (connect(fd, (const struct sockaddr *)&live_at, sizeof(live_at)) == 0) {
+            const struct timeval tv = {2 * FZ_LIVE_MS / 1000, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            return fd;
+        }
+        close(fd);
+        if (atomic_load(&storm.stopping)) break;
+        fz_sleep_ms(2);
+    }
+    if (!atomic_load(&storm.stopping)) fz_fail("T2: cannot connect before the stop flag");
+    return -1;
+}
+
+static void storm_close(int fd) {
+    const struct linger now = {1, 0};   /* as exchange(): the ports are not kept */
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, sizeof(now));
+    close(fd);
+}
+
+static int storm_send(int fd, const char *p, size_t n) {
+    while (n) {
+        const ssize_t k = send(fd, p, n, 0);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return 0;
+        p += k; n -= (size_t)k;
+    }
+    return 1;
+}
+
+/* Reads to the end of the stream, or until needle has arrived. 0 when the connection was reset. */
+static int storm_recv(int fd, fz_buf *answer, const char *needle) {
+    for (;;) {
+        char chunk[4096];
+        const ssize_t k = recv(fd, chunk, sizeof(chunk), 0);
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) fz_fail("T2: nothing for 10 s after %zu bytes of an answer", answer->len);
+        if (k <= 0) return k == 0;
+        fz_put(answer, chunk, (size_t)k);
+        if (needle && fz_find(answer->data, answer->len, needle, strlen(needle))) return 1;
+    }
+}
+
+static size_t storm_times(const uint8_t *p, size_t n, const char *needle) {
+    size_t times = 0;
+    const size_t m = strlen(needle);
+    for (const uint8_t *at; (at = fz_find(p, n, needle, m)) != NULL; n -= (size_t)(at - p) + m, p = at + m) ++times;
+    return times;
+}
+
+enum { FZ_STORM_JSON, FZ_STORM_STREAM, FZ_STORM_COUNT, FZ_STORM_HEALTH };
+
+/* T2. An answer that began is whole, stop flag or not. */
+static void storm_check(const fz_buf *a, int what, int anthropic) {
+    const uint8_t *p = a->data;
+    const size_t head = header_block(p, a->len);
+    if (a->len < 13u || head == SIZE_MAX || memcmp(p, "HTTP/1.1 ", 9u) != 0)
+        fz_fail("T2: %zu bytes that are no answer: %.*s", a->len, (int)(a->len < 200u ? a->len : 200u), (const char *)p);
+    const int status = (p[9] - '0') * 100 + (p[10] - '0') * 10 + (p[11] - '0');
+    const uint8_t *body = p + head + 4u;
+    const size_t n = a->len - head - 4u;
+    if (storm_times(p, a->len, "HTTP/1.1 ") != 1u) fz_fail("T2: two answers on one connection");
+    int sse = 0;
+    long long length = -1;
+    fz_word name, value;
+    for (size_t at = 0; next_header(p, &at, head, &name, &value);) {
+        if (is_name(name, "Content-Length")) length = (long long)strtoull(value.s, NULL, 10);
+        if (is_name(name, "Content-Type")) sse = value.n == 17u && memcmp(value.s, "text/event-stream", 17u) == 0;
+    }
+    if (status != 200 && status != 408 && status != 500 && status != 503) fz_fail("T2: status %d: %.*s", status, (int)n, (const char *)body);
+    if (sse) {
+        if (what != FZ_STORM_STREAM || status != 200) fz_fail("T2: a stream that was not asked for");
+        const size_t done = storm_times(body, n, anthropic ? "event: message_stop\n" : "data: [DONE]\n");
+        const size_t failed = storm_times(body, n, anthropic ? "event: error\n" : "data: {\"error\":{");
+        if (done + failed != 1u || n < 2u || memcmp(body + n - 2u, "\n\n", 2u) != 0)
+            fz_fail("T2: a stream with %zu ends and %zu errors: %.*s", done, failed, (int)(n < 600u ? n : 600u), (const char *)body + (n < 600u ? 0 : n - 600u));
+        const fz_answer events = {.body = body, .body_len = n};
+        fz_word event;
+        for (size_t at = 0; next_event(&events, &at, &event);)
+            if (!is_name(event, "[DONE]") && !fz_json_valid(event.s, event.n)) fz_fail("T2: an event is not JSON");
+        return;
+    }
+    if (length != (long long)n) fz_fail("T2: status %d, Content-Length %lld and %zu bytes", status, length, n);
+    if (!fz_json_valid((const char *)body, n)) fz_fail("T2: the body of status %d is not JSON", status);
+    /* the fixed 503 of a connection no reader took is not read, so it cannot know its API; neither can a 408 */
+    const int unread = status == 408 || (status == 503 && storm_times(body, n, "too many requests are being read"));
+    if (status != 200) {
+        const int a_shape = n > 16u && memcmp(body, "{\"type\":\"error\",", 16u) == 0;
+        if (!storm_times(body, n, "\"error\":{") || (!unread && what != FZ_STORM_HEALTH && a_shape != anthropic))
+            fz_fail("T2: an error of the wrong shape: %.*s", (int)n, (const char *)body);
+    } else {
+        const char *want = what == FZ_STORM_COUNT ? "{\"input_tokens\":" : what == FZ_STORM_HEALTH ? "\"status\":\"ok\"" :
+                           anthropic ? "\"type\":\"message\"" : "\"object\":\"chat.completion\"";
+        if (what == FZ_STORM_STREAM || !storm_times(body, n, want)) fz_fail("T2: status 200 without %s: %.*s", want, (int)n, (const char *)body);
+    }
+    if (status == 503 && storm_times(body, n, "requests already waiting")) {
+        pthread_mutex_lock(&storm.mu);
+        storm.full_queue++;
+        pthread_mutex_unlock(&storm.mu);
+    }
+}
+
+static size_t storm_request(char *out, size_t cap, int what, int anthropic, int stream) {
+    if (what == FZ_STORM_HEALTH) return (size_t)snprintf(out, cap, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    char body[192];
+    const int n = snprintf(body, sizeof(body), "{%s\"stream\":%s,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+                           anthropic ? "\"max_tokens\":64," : "", stream ? "true" : "false");
+    return (size_t)snprintf(out, cap, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+                            what == FZ_STORM_COUNT ? "/v1/messages/count_tokens" : anthropic ? "/v1/messages" : "/v1/chat/completions", n, body);
+}
+
+/* A request sent in the given way by a client that stays for its answer. */
+static void storm_stay(uint64_t *x, int what, int anthropic, int in_pieces) {
+    char req[512];
+    const size_t n = storm_request(req, sizeof(req), what, anthropic, what == FZ_STORM_STREAM);
+    const int after = atomic_load(&storm.stopping);
+    const int fd = storm_connect();
+    if (fd < 0) return;
+    int sent = 1;
+    const double began = fz_now_ms();
+    if (in_pieces) {   /* at most 5 pauses of 20 ms: inside the header and body deadlines */
+        const size_t piece = n / 6u + 1u;
+        for (size_t at = 0; sent && at < n; at += piece) {
+            if (at) fz_sleep_ms(1 + (long)((fz_step(x) >> 16) % 20u));
+            sent = storm_send(fd, req + at, n - at < piece ? n - at : piece);
+        }
+    } else sent = storm_send(fd, req, n);
+    fz_buf answer = {0};
+    const int whole = storm_recv(fd, &answer, NULL);
+    storm_close(fd);
+    /* what may end without an answer: a request the server did not read when the stop flag was set, and a reset (a full
+     * backlog turns a connection away without reading it) */
+    if (answer.len && whole) storm_check(&answer, what, anthropic);
+    else if (whole && sent && !after && !atomic_load(&storm.stopping))
+        fz_fail("T2: closed without an answer (what=%d anthropic=%d pieces=%d, %.0f ms after the connect)", what, anthropic, in_pieces, fz_now_ms() - began);
+    else if (!whole && answer.len && !atomic_load(&storm.stopping)) {   /* reset after an answer the server gave before it had the request */
+        const int early = fz_find(answer.data, answer.len, "too many requests are being read", 32u) != NULL ||
+                          (in_pieces && fz_find(answer.data, answer.len, "request timed out", 17u) != NULL);
+        if (!early) fz_fail("T2: reset after %zu bytes of an answer: %.*s", answer.len, (int)(answer.len < 600u ? answer.len : 600u), (const char *)answer.data);
+    }
+    pthread_mutex_lock(&storm.mu);
+    storm.requests++;
+    storm.resets += !whole || !sent;
+    pthread_mutex_unlock(&storm.mu);
+    fz_free(&answer);
+}
+
+/* A client that leaves: at once, while queued, or when the first piece of its answer has arrived. */
+static void storm_leave(uint64_t *x, int anthropic, int after_first) {
+    char req[512];
+    const size_t n = storm_request(req, sizeof(req), FZ_STORM_JSON, anthropic, after_first || (fz_step(x) >> 63));
+    const int fd = storm_connect();
+    if (fd < 0) return;
+    (void)storm_send(fd, req, n);
+    fz_buf answer = {0};
+    if (after_first) (void)storm_recv(fd, &answer, "tk ");
+    else fz_sleep_ms((long)((fz_step(x) >> 16) % 101u));
+    if (fz_step(x) >> 63) storm_close(fd); else close(fd);
+    fz_free(&answer);
+}
+
+static void storm_half(uint64_t *x) {
+    char req[512];
+    const size_t n = storm_request(req, sizeof(req), FZ_STORM_JSON, 0, 0);
+    const int fd = storm_connect();
+    if (fd < 0) return;
+    (void)storm_send(fd, req, (size_t)((fz_step(x) >> 16) % n));
+    close(fd);
+}
+
+/* The pause all clients take together: each waits here until the last has arrived and FZ_STORM_PAUSE_MS have passed. */
+static int storm_pausing(void) {
+    pthread_mutex_lock(&storm.mu);
+    const double now = fz_now_ms();
+    const int due = now >= storm.t0 + storm.pause_at && (storm.resume_at == 0.0 || now < storm.resume_at);
+    pthread_mutex_unlock(&storm.mu);
+    return due;
+}
+
+static void storm_park(void) {
+    pthread_mutex_lock(&storm.mu);
+    if (++storm.parked == FZ_STORM_CLIENTS) storm.resume_at = fz_now_ms() + FZ_STORM_PAUSE_MS;
+    pthread_mutex_unlock(&storm.mu);
+    while (!atomic_load(&storm.stopping) && storm_pausing()) fz_sleep_ms(2);
+}
+
+static void *storm_client(void *user) {
+    uint64_t x = *(const uint64_t *)user;
+    int parked = 0;
+    while (!atomic_load(&storm.stopping)) {
+        if (!parked && storm_pausing()) { storm_park(); parked = 1; continue; }
+        const uint64_t what = (fz_step(&x) >> 16) % 9u;
+        const int anthropic = (int)(fz_step(&x) >> 63);
+        switch (what) {
+        case 0: storm_stay(&x, FZ_STORM_STREAM, anthropic, 0); break;
+        case 1: storm_stay(&x, FZ_STORM_JSON, anthropic, 0); break;
+        case 2: storm_leave(&x, anthropic, 0); break;
+        case 3: storm_leave(&x, anthropic, 1); break;
+        case 4: storm_half(&x); break;
+        case 5: storm_stay(&x, fz_step(&x) >> 63 ? FZ_STORM_STREAM : FZ_STORM_JSON, anthropic, 1); break;
+        case 6: storm_stay(&x, FZ_STORM_COUNT, 1, 0); break;
+        case 7: storm_stay(&x, FZ_STORM_HEALTH, anthropic, 0); break;
+        default: {
+            const double until = fz_now_ms() + (double)((fz_step(&x) >> 16) % 1201u);
+            while (!atomic_load(&storm.stopping) && fz_now_ms() < until && (parked || !storm_pausing())) fz_sleep_ms(2);
+        }
+        }
+    }
+    return NULL;
+}
+
+/* One server, twelve clients: they storm, all pause (the model unloads), they storm again, the stop flag is set. In a
+ * quarter of the rounds it is set during the pause. */
+static void storm_round(unsigned long round, int files) {
+    char how[128];
+    const int how_len = snprintf(how, sizeof(how), "storm round %lu, seed 0x%" PRIx64 ": no input, run --stage storm with this --seed and --iterations\n", round, fz_seed);
+    case_begin("storm", round, how, (size_t)how_len);
+    uint64_t seeds[FZ_STORM_CLIENTS];
+    for (unsigned i = 0; i < FZ_STORM_CLIENTS; ++i) seeds[i] = fz_rng() | 1u;
+    storm.x = fz_rng() | 1u;
+    storm.loaded = 1;
+    storm.changing = storm.generating = storm.counting = 0;
+    storm.parked = 0;
+    storm.pause_at = 100.0 + (double)fz_below(301u);
+    storm.resume_at = 0.0;
+    const int in_pause = fz_below(4u) == 0;
+    storm.after_ms = in_pause ? -(double)fz_below((size_t)FZ_STORM_PAUSE_MS) : (double)(100u + fz_below(401u));
+    atomic_store(&storm.stopping, 0);
+
+    rl_server_config_default(&live_cfg);
+    live_cfg.port = 0;
+    live_cfg.write_timeout_s = 2;
+    live_cfg.queue_max = 2;
+    live_cfg.readers = 3;
+    live_cfg.ping_ms = 20;
+    live_cfg.idle_unload_s = 1;
+    live_cfg.reader_wait_ms = 100;
+    live_cfg.header_ms = live_cfg.body_grace_ms = 250;
+    live_cfg.drain_nokey_ms = live_cfg.drain_ms = 100;
+    live_backend = (rl_server_backend){.model_id = "fuzz", .generate = storm_generate, .tool_format = RL_TOOLS_QWEN4, .context = 32768u,
+                                       .version = "fuzz", .count_tokens = storm_count, .load = storm_load, .unload = storm_unload};
+    live.stop = 0;
+    live.ended = live.rc = 0;
+    live_error[0] = '\0';
+    socklen_t len = sizeof(live_at);
+    live_cfg.listen_fd = rl_server_bind(&live_cfg, live_error, sizeof(live_error));
+    if (live_cfg.listen_fd < 0 || getsockname(live_cfg.listen_fd, (struct sockaddr *)&live_at, &len) != 0) fz_fail("no port: %s", live_error);
+    if (pthread_create(&live_thread, NULL, storm_main, NULL) != 0) fz_fail("no thread");
+    static const char health[] = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    const int first = live_connect();   /* waits for the listen: a client may not be refused before the stop flag */
+    (void)storm_send(first, health, sizeof(health) - 1u);
+    storm_close(first);
+
+    storm.t0 = fz_now_ms();
+    pthread_t clients[FZ_STORM_CLIENTS];
+    for (unsigned i = 0; i < FZ_STORM_CLIENTS; ++i)
+        if (pthread_create(&clients[i], NULL, storm_client, &seeds[i]) != 0) fz_fail("no thread");
+    for (;;) {
+        pthread_mutex_lock(&storm.mu);
+        const double at = storm.resume_at;
+        pthread_mutex_unlock(&storm.mu);
+        if (at != 0.0 && fz_now_ms() >= at + storm.after_ms) break;
+        fz_sleep_ms(2);
+    }
+    atomic_store(&storm.stopping, 1);   /* before the server's flag: a client that sees an end after it sees this */
+    live.stop = 1;
+    const double t0 = fz_now_ms();
+    while (!live_ended()) {
+        if (fz_now_ms() - t0 > FZ_LIVE_MS) fz_fail("T1: the server does not stop");
+        fz_sleep_ms(2);
+    }
+    pthread_join(live_thread, NULL);
+    if (live.rc != 1) fz_fail("T1: rl_server_run returned %d: %s", live.rc, live_error);
+    for (unsigned i = 0; i < FZ_STORM_CLIENTS; ++i) pthread_join(clients[i], NULL);
+    int open = 0;
+    for (int ms = 0; ms < 200 && (open = open_files()) > files + 4; ms += 5) fz_sleep_ms(5);
+    if (open > files + 4) fz_fail("T4: %d open files, %d before the first round", open, files);
+    alarm(FZ_CASE_SECONDS);
+}
+
+static void stage_storm(unsigned long iterations) {
+    const unsigned long rounds = iterations / 500u > 3u ? iterations / 500u : 3u;
+    fz_reseed();
+    live_quiet(1);
+    const int files = open_files();
+    for (unsigned long r = 0; r < rounds; ++r) storm_round(r, files);
+    live_quiet(0);
+    printf("server fuzz storm: %lu rounds, %lu requests, %lu resets, %lu unloads, %lu failed loads, %lu full-queue answers\n", rounds,
+           storm.requests, storm.resets, storm.unloads, storm.failed_loads, storm.full_queue);
+    fflush(stdout);
+}
+
 /* ------------------------------------------------------------------ regression inputs, run first in every run */
 
 enum { FZ_KEY, FZ_JSON, FZ_UTF8 };
@@ -1818,12 +2226,13 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--help") == 0) { fputs(FZ_USAGE, stdout); return 0; }
         if (strcmp(argv[i], "--iterations") == 0 && number_arg(v, 10, &iterations)) continue;
         if (strcmp(argv[i], "--seed") == 0 && number_arg(v, 0, &fz_seed)) continue;
-        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0 || strcmp(v, "limits") == 0 || strcmp(v, "live") == 0)) { stage = v; continue; }
+        if (strcmp(argv[i], "--stage") == 0 && v && (strcmp(v, "key") == 0 || strcmp(v, "parse") == 0 || strcmp(v, "limits") == 0 || strcmp(v, "live") == 0 || strcmp(v, "storm") == 0)) { stage = v; continue; }
         if (strcmp(argv[i], "--replay") == 0 && v) { replay_path = v; continue; }
         fputs(FZ_USAGE, stderr);
         return 2;
     }
     if (replay_path && !stage) { fputs(FZ_USAGE, stderr); return 2; }
+    if (replay_path && strcmp(stage, "storm") == 0) { fputs("storm cannot be replayed: thread timing is not part of a case\n", stderr); return 2; }
     const char *tmp = getenv("TMPDIR");
     if (!tmp || !*tmp) tmp = "/tmp";
     snprintf(fz_fail_path, sizeof(fz_fail_path), "%s/redlite_server_fuzz_fail_%ld.bin", tmp, (long)getpid());
@@ -1838,6 +2247,7 @@ int main(int argc, char **argv) {
         if (!stage || strcmp(stage, "parse") == 0) stage_parse((unsigned long)iterations);
         if (!stage || strcmp(stage, "limits") == 0) stage_limits();
         if (!stage || strcmp(stage, "live") == 0) stage_live((unsigned long)iterations);
+        if (!stage || strcmp(stage, "storm") == 0) stage_storm((unsigned long)iterations);
     }
     alarm(0);
     if (!rc) printf("server fuzz: OK (seed 0x%" PRIx64 ", %" PRIu64 " iterations)\n", fz_seed, iterations);

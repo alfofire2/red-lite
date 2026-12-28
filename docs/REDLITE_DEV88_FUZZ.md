@@ -9,6 +9,7 @@ UndefinedBehaviorSanitizer, `make native` runs it plain (`scripts/build_server.s
 .deps/redmetal/redlite-server-fuzz                                         # every stage, 2000 iterations
 .deps/redmetal/redlite-server-fuzz --stage parse --iterations 1000000 --seed 7
 .deps/redmetal/redlite-server-fuzz --stage live --iterations 400000 --seed 1
+.deps/redmetal/redlite-server-fuzz --stage storm --iterations 100000 --seed 1   # 200 rounds (dev89)
 .deps/redmetal/redlite-server-fuzz --stage parse --replay FILE   # one input again; live: in every round
 ```
 
@@ -165,9 +166,61 @@ three runs); at integration, with the added cases and other jobs on the machine,
 runs each). With the stall round at the planned `N/200` the plain run took 3.2 to 3.3 s, over the track's 3 s, so its
 share was halved. `leaks --atExit` on a build without the sanitizers: 0 leaks for the default `live` run.
 
-What the default run does not reach in the HTTP part of the core (`llvm-cov`): pings, a backend that fails, a client
-that leaves while its answer is written, the queue behind a running request, a busy server's 503, idle unload, the 413
-of a token count.
+What the stage `live` does not reach in the HTTP part of the core (`llvm-cov`, 2026-12-26): pings, a backend that
+fails, a client that leaves while its answer is written, the queue behind a running request, a busy server's 503, idle
+unload, the 413 of a token count. All but the last are what the stage `storm` drives (below; coverage not measured
+again).
+
+### The storm (dev89, K6)
+
+`storm` runs last in the default order. A round is one server with a queue of 2, 3 readers, `ping_ms` 20,
+`--idle-unload 1`, a `reader_wait_ms` of 100 and the short deadlines of the stall round, and 12 client threads that
+draw: complete with a stream or without, leave while queued or after the first piece, send half a request or a request
+in pieces, count tokens, `GET /health`, sleep up to 1.2 s. Its backend writes 0 to 40 pieces with 0 to 5 ms before
+each, fails one generation in 16 and one load in 8 (a load takes 50 to 150 ms). Once in a round, 100 to 400 ms in, all
+clients pause together for 1.2 s, so that the model unloads and twelve requests then meet a load; the stop flag is set
+100 to 500 ms after the pause, in a quarter of the rounds during it. `--iterations N` gives N/500 rounds, at least 3.
+
+The seed fixes what each thread draws, not when it acts, so there is nothing to replay: `--replay` refuses the stage
+(exit 2), and a failure names the stage, the round and the seed.
+
+- T1: `rl_server_run` returns 1 within 5 s of the stop flag, and no `count_tokens`, `generate`, load or unload is
+  still running then.
+- T2: a client that stayed got one whole answer, or one error in its API's shape. A request the server had not read
+  when the stop flag was set may be closed without one; a reset may follow the 503 of a connection no reader took and,
+  for a request sent in pieces, the 408.
+- T3: `generate` never overlaps a load or an unload, and never runs unloaded.
+- T4: after a round at most 4 more descriptors are open than before the first.
+
+Runs: Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-28, the flags of `scripts/sanitize_offline.sh`, three seeds at the
+same time, with the server core of this branch.
+
+| Seed | Rounds | Requests of clients that stayed | Unloads | Failed loads | Full-queue answers | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| default | 200 | 13,208 | 168 | 18 | 6,193 | OK |
+| 1 | 200 | 12,563 | 169 | 30 | 5,913 | OK |
+| 2 | 200 | 13,336 | 168 | 27 | 6,301 | OK |
+
+**No defect of the server core was found.** Without the common pause, 200 rounds had 0 unloads and 0 failed loads.
+
+Defects planted in the server core one at a time, never committed, 20 default runs of the stage each, sanitized:
+
+| Planted defect | Caught | What named it |
+| --- | ---: | --- |
+| `rl_server_run` does not wait for the readers | 13 of 20 | T1 (6), a sanitizer crash (6), T2 (1) |
+| `sweep_left` also takes the job held for a load | 12 of 20 | AddressSanitizer, use after free |
+| a failed load leaves the model counted as loaded | 6 of 20 | T3 |
+| no answer to a queued request when the load fails | 4 of 20 | T2 |
+| a token count keeps a descriptor | 20 of 20 | T4 |
+| every refusal in the OpenAI shape | 20 of 20 | T2 |
+
+A request that was queued and is dropped without an answer at shutdown (the 503 removed) was caught in 0 of 20: T2
+cannot tell it from a request the server had not read yet. A descriptor left open only for a client that left while
+queued was also caught in 0 of 20: a default run takes that path too rarely to pass 4 descriptors. The protocol tests
+are what covers the first.
+
+Time: about 9 s more for the default run under the sanitizers on the same Mac (11.6 to 12.1 s for all stages, three runs; the stage alone 8.4 to 8.7 s). Not run here: Linux,
+ThreadSanitizer.
 
 ### Defect: overlapping stops depended on the token boundaries
 
@@ -261,15 +314,17 @@ protocol tests are for those.
 
 ## Scope boundary
 
-- Implemented: the harness and its four stages, and two fixes of the server core (the stop scan, `Content-Length`).
+- Implemented: the harness and its four stages (a fifth, `storm`, since dev89: "The storm" above), and two fixes of
+  the server core (the stop scan, `Content-Length`).
 - Run without a model, under the sanitizers and plain, on one Apple M4 Max with 48 GiB. With a real model the
   core with both changes ran once, after this page was first written: the Qwen4 server check on ISTA IQ3_S with MTP
   depth 2, a tool round trip included (2026-12-26, [REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md)). No request
   there had stop sequences: the overlap itself has only the protocol tests and this fuzz as evidence. Linux was
   **not** run locally: the hosted Linux job is the first Linux build and the first LeakSanitizer run, which macOS does
   not have. The only leak checks so far are the `leaks` runs above.
-- Not looked at: the model backends and the tokenizer, the Python launcher, many connections at once, pings, a failing
-  backend, idle unload, timing beyond the bounds of one case, failed allocations.
+- Not looked at: the model backends and the tokenizer, the Python launcher, timing beyond the bounds of one case,
+  failed allocations, and several workers (`--workers`); many connections at once, pings, a failing backend and idle
+  unload only as far as "The storm" says.
 - Each mutant differs from a seed by one change. A defect that needs two unrelated changes at once is only found by
   luck, as the overlapping stops show.
 
