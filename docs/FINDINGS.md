@@ -621,7 +621,8 @@ Known limits:
 - Claude Code stops waiting at about 600 s whatever the server sends.
 - An answer without `max_tokens` is cut at 4096 tokens on the Qwen4 server, thinking included.
 - The Qwen3-Next server sends nothing while it reads a prompt.
-- Forced tool choice, `response_format` and the OpenAI Responses API are not there.
+- `tool_choice` `required` (or `any`), `response_format` and the OpenAI Responses API are not there. A named tool is
+  forced on Qwen4 only.
 
 <p align="center"><img src="img/qwen4_context_memory.svg" alt="Highest memory of the native Qwen4 server at context 131072, with the whole context and with a growing state, for a short and a long prompt on the M4 Max"></p>
 

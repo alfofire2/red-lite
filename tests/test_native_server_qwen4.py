@@ -273,6 +273,49 @@ class Qwen4FormatTests(unittest.TestCase):
                     with self.subTest(api=api, stream=stream, emitted=emitted):
                         self.assertEqual(ask(emitted, stream, max_tokens or 100000), (want, [], reason))
 
+    def test_a_second_whole_call_does_not_cost_a_forced_one(self):
+        """dev89: max_tokens right after the second whole call: nothing was cut, the first call is sent."""
+        call = "<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>"
+        both = call + "\n<tool_call>\n<function=read>\n</function>\n</tool_call>"
+        both = both.replace("\n<tool_call>", "\n" * (1 + -len(both) % 3) + "<tool_call>", 1)   # the fake's tokens are 3 bytes
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.assertEqual(self.forced_openai(both + "\nmore", stream, len(both) // 3), ("", [("read", {"path": "a.py"})], "tool_calls"))
+                self.assertEqual(self.forced_openai(both + "\nmore", stream, len(both) // 3 + 1)[1], [])   # text that was cut
+
+    def test_a_tool_choice_that_cannot_be_forced(self):
+        """dev89: Claude Code's web search names a server-side tool, which is skipped: auto, not a 400."""
+        messages = [{"role": "user", "content": "hi"}]
+        search = {"type": "web_search_20250305", "name": "web_search", "max_uses": 8}
+        read = {"name": "read", "input_schema": {"type": "object"}}
+        for srv in (self.srv, self.json_srv):
+            for tools in ([search], [read, search]):
+                for path in ("/v1/messages", "/v1/messages/count_tokens"):
+                    with self.subTest(tools=len(tools), path=path):
+                        resp, data = srv.request("POST", path, {"max_tokens": 50, "messages": messages, "tools": tools,
+                                                                "tool_choice": {"type": "tool", "name": "web_search"}})
+                        self.assertEqual(resp.status, 200, data)
+                        if path == "/v1/messages":
+                            self.assertEqual(json.loads(data)["stop_reason"], "end_turn")
+
+    def test_the_flat_form_and_a_repeated_tool_choice(self):
+        """dev89: flat tools take a flat choice; of two tool_choice members the last one counts."""
+        call = "<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>"
+        flat = {"type": "function", "name": "read", "parameters": {"type": "object"}}
+        named = {"type": "function", "function": {"name": "read"}}
+        def ask(tools, choices, text):   # a body with tool_choice more than once
+            body = json.dumps({"messages": [{"role": "user", "content": text}], "tools": tools, "max_tokens": 100000})
+            raw = body[:-1] + "".join(', "tool_choice": ' + json.dumps(c) for c in choices) + "}"
+            resp, data = self.srv.request("POST", "/v1/chat/completions", raw=raw.encode())
+            self.assertEqual(resp.status, 200, data)
+            return json.loads(data)["choices"][0]
+        with self.subTest("flat"):
+            self.assertEqual(ask([flat], [{"type": "function", "name": "read"}], "__emit__:" + call)["finish_reason"], "tool_calls")
+        with self.subTest("none, then a name"):
+            prompt = bytes.fromhex(ask([READ], ["none", named], "__prompt__")["message"]["content"]).decode()
+            self.assertIn("<tools>", prompt)
+        self.assertEqual(ask([READ], [named, "none"], "__emit__:no")["finish_reason"], "stop")
+
     def forced_openai(self, emitted, stream, max_tokens=100000):
         """(content, calls, finish) of a request that forces "read" and whose model writes emitted."""
         body = {"messages": [{"role": "user", "content": "__emit__:" + emitted}], "tools": [READ], "stream": stream, "max_tokens": max_tokens,

@@ -12,7 +12,8 @@ rejected all of it, so no agent could use it.
 ## What the server does now
 
 - **Requests.**
-  - `tools`, with `tool_choice` (`"none"` drops the tools; `"auto"`, `"required"` and named functions act as auto);
+  - `tools`, with `tool_choice` (`"none"` drops the tools, `"auto"` and `"required"` act as auto; a
+    named function: see below);
   - assistant messages with `tool_calls`, whose `content` may be null;
   - `tool` messages;
   - the legacy `functions` / `function_call` API is rejected with a pointer to `tools`.

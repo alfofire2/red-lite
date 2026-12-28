@@ -944,9 +944,11 @@ static int request_member(jp *j, const char *key, void *user) {
     if (strcmp(key, "tool_choice") == 0) {
         free(req->forced_tool);
         req->forced_tool = NULL;
+        req->tool_choice_none = 0;   /* of two members the last one counts */
         if (j->p < j->end && *j->p == '{') {
             struct rl_json *choice = jvalue_new(j);
-            const int ok = choice && set_forced(req, choice, "function", jget(choice, "function"));
+            const struct rl_json *f = jget(choice, "function");   /* a flat choice for flat tools */
+            const int ok = choice && set_forced(req, choice, "function", f ? f : choice);
             rl_json_free(choice);
             return ok;
         }
@@ -1190,13 +1192,15 @@ static int messages_parse(const char *body, size_t len, rl_chat_request *out, in
     for (uint32_t i = 0; ok && i < v->count; ++i) ok = am_message(out, &v->items[i], error, cap);
     if (ok && !last_assistant_ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
         ok = jfail(&j, "the last message must not be from the assistant (continuation is not supported)");
+    const char *named = jstr(jget(jget(root, "tool_choice"), "name"));
+    int skipped = 0;   /* tool_choice names a server-side tool (Claude Code's web search does): auto, it cannot be forced */
     if (ok && (v = jget(root, "tools"))) {   /* server-side tools (no input_schema) are skipped */
         sb tl = {0};
         for (uint32_t i = 0; ok && v->type == 'a' && i < v->count; ++i) {
             const struct rl_json *t = &v->items[i], *schema = jget(t, "input_schema");
             const char *name = jstr(jget(t, "name")), *desc = jstr(jget(t, "description"));
             if (!name || !*name) { ok = jfail(&j, "every tool needs a name"); break; }
-            if (!schema || schema->type != 'o') continue;
+            if (!schema || schema->type != 'o') { skipped |= named && strcmp(named, name) == 0; continue; }
             sb_puts(&tl, tl.len ? ",{\"type\":\"function\",\"function\":{\"name\":" : "[{\"type\":\"function\",\"function\":{\"name\":");
             json_str(&tl, name, strlen(name));
             if (desc) { sb_puts(&tl, ",\"description\":"); json_str(&tl, desc, strlen(desc)); }
@@ -1209,7 +1213,7 @@ static int messages_parse(const char *body, size_t len, rl_chat_request *out, in
         sb_free(&tl);
     }
     if (ok && (v = jget(root, "tool_choice")) && jstr(jget(v, "type")) && strcmp(jstr(jget(v, "type")), "none") == 0) out->tool_choice_none = 1;
-    if (ok && (v = jget(root, "tool_choice"))) ok = set_forced(out, v, "tool", v) || jfail(&j, "out of memory");
+    if (ok && !skipped && (v = jget(root, "tool_choice"))) ok = set_forced(out, v, "tool", v) || jfail(&j, "out of memory");
     if (ok && (v = jget(root, "stream"))) out->stream = v->type == 't';
     if (ok && (v = jget(root, "stop_sequences")) && v->type == 'a') {
         for (uint32_t i = 0; ok && i < v->count; ++i) {
@@ -2487,15 +2491,12 @@ static const char *call_end(const char *p, const char *end, int xml) {
 /* The whole <tool_call>...</tool_call> blocks the captured output begins with: how many (the first ones, up to the limit),
  * and in *used where the last of these ends. dev89: 0 when a marker of the call syntax stands anywhere after the last whole
  * one, beyond the limit or not: nothing escapes a marker inside a value, so broken framing after a call is the only sign
- * that the call was cut short or only quoted, and none of the answer's calls may run then. A forced request (first_only)
- * gets the same rules, then keeps only the first call: the prompt that forces it does not make a cut value safer. */
-static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, int first_only,
-                                 out_call *calls, size_t *used) {
+ * that the call was cut short or only quoted, and none of the answer's calls may run then. */
+static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, size_t *used) {
     static const char *const markers[] = {RL_TOOL_OPEN, RL_TOOL_CLOSE, "<function=", "</function>", "<parameter=", "</parameter>"};
     const char *p = text, *end = text + len, *tail = text;
     const int xml = format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4;
     uint32_t count = 0, looks = VALUE_MAX_LOOKS;
-    size_t first = 0;   /* where the first call ends */
     *used = 0;
     for (;;) {
         while (p < end && is_space(*p)) p++;
@@ -2518,11 +2519,9 @@ static uint32_t parse_tool_calls(const char *text, size_t len, int format, const
         if (count == RL_SERVER_MAX_TOOL_CALLS) { out_calls_clear(&c, 1u); continue; }   /* read only to find its end */
         calls[count++] = c;
         *used = (size_t)(p - text);
-        if (count == 1u) first = *used;
     }
     for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
         if (count && find(tail, end, markers[i])) { out_calls_clear(calls, count); count = 0; }
-    if (first_only && count > 1u) { out_calls_clear(calls + 1, count - 1u); count = 1; *used = first; }
     return count;
 }
 
@@ -2694,7 +2693,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     uint32_t call_count = 0;
     if (ok && s.capturing && !s.client_gone) {
         size_t used = 0, cut_at = 0, white = 0;
-        call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, forced, calls, &used);
+        call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &used);
         /* dev89: what follows the calls is content. Stop sequences, not looked at while a call is captured,
          * cut it */
         const char *rest = s.calls.data + used;
@@ -2706,15 +2705,18 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
             out_calls_clear(calls, call_count);
             call_count = 0;
         }
+        /* a forced request gets the same rules, then only its first call: being forced makes no cut value safer */
+        const uint32_t more = forced && call_count ? call_count - 1u : 0u;
+        if (more) { out_calls_clear(calls + 1, more); call_count = 1; }
         sb line = {0};
         if (!call_count) {
             /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
             fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
                     s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
             if (s.calls.len > opening) sink_out(&s, s.calls.data + opening, s.calls.len - opening);
-        } else if (forced && white < n) {
-            fprintf(stderr, "[redlite-server] request %lu: %zu bytes after the forced call not sent: %s\n", request_no,
-                    n, log_text(&line, rest, n < 2000u ? n : 2000u));
+        } else if (forced) {
+            if (more || white < n) fprintf(stderr, "[redlite-server] request %lu: %u more tool call(s) and %zu bytes after the forced call not sent: %s\n",
+                    request_no, more, n, log_text(&line, rest, n < 2000u ? n : 2000u));
         } else if (white < n) {
             fprintf(stderr, "[redlite-server] request %lu: %zu bytes after %u tool call(s) sent as text: %s\n", request_no,
                     n, call_count, log_text(&line, rest, n < 2000u ? n : 2000u));

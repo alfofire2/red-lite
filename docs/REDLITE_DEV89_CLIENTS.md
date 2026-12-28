@@ -334,6 +334,10 @@ The answer is that one call. The rules:
 
 - A name that is not in `tools`, or no `tools`, is a 400: `tool_choice names "NAME", which is not in tools`. An object
   of that type without a name is a 400: `tool_choice needs the name of a tool`. Every other object stays `auto`.
+- A server-side tool of the Anthropic API (no `input_schema`) is skipped, as before, so a `tool_choice` that names one
+  stays `auto`. Claude Code's web search sends that. The model may then answer without having searched.
+- Flat OpenAI tools (`{"type":"function","name":NAME}`) take a flat `tool_choice`. Of two `tool_choice` members the
+  last one counts.
 - With the Qwen3 formats the name is checked, then the request is `auto`. `required` and `any` stay `auto` everywhere.
 - The effort line of the system prompt keeps the request's effort, so the prompt's first line does not change. The
   sampling is the non-thinking preset, because the answer has no thinking.
@@ -341,7 +345,7 @@ The answer is that one call. The rules:
   call, or `max_tokens` cut an answer with text after its last call, no call is sent and all of it is text. A value
   that quotes `</parameter></function></tool_call>` and goes on would otherwise arrive cut, as a good call.
 - Of an answer that passes, only the first call is sent. A second call and text are not sent and are named in the log:
-  `request N: M bytes after the forced call not sent: ...`.
+  `request N: K more tool call(s) and M bytes after the forced call not sent: ...`.
 - This differs from decision 6 of the plan, which sent the first call whatever followed it. The first version did
   (commit `9531680`) and sent the cut value of the example above.
 - Without a call to send the client gets what the model wrote, without the prefix, and the log line shows the whole
@@ -362,6 +366,9 @@ Qwen3 formats) and `test_a_forced_request_takes_the_non_thinking_preset`. Both f
 ended in `<think>`. `test_a_forced_call_cut_at_a_quoted_closing_tag_is_not_sent` (a quoted closing sequence, a cut
 second call, `max_tokens`) failed with 20 of its cases on the first version. The server fuzz sends a quoted closing
 sequence to a forced request in every run of `live`; on the first version it fails.
+An independent review (2026-12-28) found four defects before the merge: the 400 on Claude Code's web search, a good
+first call lost when `max_tokens` fell right after a whole second one, `"none"` followed by a name that forced a call
+without tools, and the refused flat form. Three tests hold them; each failed before its fix.
 `tests/test_native_server_sdk.py` has one test per SDK with a named tool; they
 were **not run** here (the SDKs are not installed on this machine now), so their first run is the hosted Linux job's.
 
@@ -377,6 +384,7 @@ finished `tool_calls` with `{"city": "Rome"}` (206 prompt tokens, 18 completion)
 - How good the arguments of a forced call are without thinking: one request on the model, not an evaluation.
 - A value that quotes the closing tags, goes on, and ends without any further marker of the call syntax and without
   reaching `max_tokens` is still sent cut, forced or not: nothing in the output tells it from a call followed by text.
+  So is one that `max_tokens` ends exactly at the quoted `</tool_call>`, or in white space after it.
 
 ## K9: times and draft counts in the core's log line
 
