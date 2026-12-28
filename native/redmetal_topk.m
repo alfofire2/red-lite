@@ -68,6 +68,35 @@ static double topk_now_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }
 
+static double g_open_ms[RL_OPEN_PARTS];
+
+static int open_times_on(void) {
+    const char *v = getenv("RL_METAL_OPEN_TIMES");
+    return v && strcmp(v, "1") == 0;
+}
+
+void redmetal_open_times_add(int part, double ms) {
+    if (!open_times_on() || part < 0 || part >= RL_OPEN_PARTS) return;
+    g_open_ms[part] += ms;
+}
+
+void redmetal_open_times_clear(void) {
+    if (!open_times_on()) return;
+    memset(g_open_ms, 0, sizeof(g_open_ms));
+}
+
+void redmetal_open_times_print(double total_ms) {
+    if (!open_times_on()) return;
+    double rest = total_ms;
+    for (int i = 0; i < RL_OPEN_PARTS; ++i) rest -= g_open_ms[i];
+    fprintf(stderr, "[redlite open] total %.0f ms: engine %.0f, prefill %.0f, qwen4 %.0f, verify %.0f, pool %.0f, pipelines %.0f, "
+                    "pool pipelines %.0f, specialized %.0f, verify pipelines %.0f, rest %.0f\n",
+            total_ms, g_open_ms[RL_OPEN_ENGINE], g_open_ms[RL_OPEN_PREFILL], g_open_ms[RL_OPEN_QWEN4], g_open_ms[RL_OPEN_VERIFY],
+            g_open_ms[RL_OPEN_POOL], g_open_ms[RL_OPEN_PIPELINES], g_open_ms[RL_OPEN_POOL_PIPELINES], g_open_ms[RL_OPEN_SPECIALIZED],
+            g_open_ms[RL_OPEN_VERIFY_PIPELINES], rest);
+    redmetal_open_times_clear();
+}
+
 static uint64_t round_up_u64(uint64_t value, uint64_t alignment) {
     if (!alignment) return value;
     const uint64_t rem = value % alignment;
@@ -824,7 +853,10 @@ static NSString * const kTopKSource = @
     if (!iq3) { topk_set_error("IQ3 Metal source allocation failed"); return nil; }
     NSString *source = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s\n%@", iq3, kTopKSource];
     free(iq3);
+    const double lib_t0 = topk_now_ms();
     id<MTLLibrary> library = [_device newLibraryWithSource:source options:nil error:&libraryError];
+    const double pipes_t0 = topk_now_ms();
+    redmetal_open_times_add(RL_OPEN_POOL, pipes_t0 - lib_t0);
     if (!library) {
         topk_set_error("failed to compile top-k kernels: %s",
             libraryError.localizedDescription.UTF8String ?: "unknown Metal error");
@@ -917,6 +949,7 @@ static NSString * const kTopKSource = @
                 (unsigned long)_gateupMMPipeline.maxTotalThreadsPerThreadgroup, (unsigned long)_downMMPipeline.maxTotalThreadsPerThreadgroup,
                 (unsigned long)_gateupMMPipeline.staticThreadgroupMemoryLength, (unsigned long)_downMMPipeline.staticThreadgroupMemoryLength);
     if (!_gateupMMPipeline || !_downMMPipeline || !_gateupMMPairPipeline || !_downMMPairPipeline) { topk_set_error("failed to create batched top-k matrix pipelines: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error"); return nil; }
+    redmetal_open_times_add(RL_OPEN_POOL_PIPELINES, topk_now_ms() - pipes_t0);
     { const char *mm = getenv("RL_PREFILL_EXPERT_MM"); _useMM = !mm || atoi(mm) != 0; }
     _iq2Grid = [_device newBufferWithBytes:iq2Grid length:iq2GridCount options:MTLResourceStorageModeShared];
     _iq1Grid = [_device newBufferWithBytes:iq1Grid length:iq1GridCount options:MTLResourceStorageModeShared];
@@ -1920,6 +1953,7 @@ int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_typ
         if (!p || !tw_ok(ggml_type) || ggml_type > 0xffffu || !hidden_size || !ffn_size || hidden_size % QK_IQ || ffn_size % QK_IQ) return 0;
         NSNumber *key = rm_spec_key(ggml_type, hidden_size, ffn_size);
         if (p->_spec[key]) return 1;
+        const double t0 = topk_now_ms();
         id<MTLComputePipelineState> made[2];
         for (int k = 0; k < 2; ++k) {
             const uint32_t cols = k ? ffn_size : hidden_size, lanes = k ? 8u : gate_lanes_for(hidden_size / QK_IQ);
@@ -1935,6 +1969,7 @@ int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_typ
             if (!made[k]) { topk_set_error("specialized expert kernel: %s", e.localizedDescription.UTF8String ?: "unknown Metal error"); return 0; }
         }
         p->_spec[key] = @[made[0], made[1]];
+        redmetal_open_times_add(RL_OPEN_SPECIALIZED, topk_now_ms() - t0);
         return 1;
     }
 }
