@@ -2,13 +2,14 @@
 
 ## 0.12.0 — 2026-12-29
 
-**Qwen4 in daily use: less memory, tool calls that arrive whole, a server that can stay on.** DwarfStar Red Lite is now
-called Red Lite. The default engine of `redlite serve --qwen4` is still llama.cpp. These defaults changed: the native
-Qwen4 server takes memory as the conversation grows (`RL_QWEN4_GROW=0` as before); below 40 GiB Qwen4 through llama.cpp
-gets a context of at most 32768; `redlite serve --qwen4 --native` without a name takes the first build on disk, ISTA
-IQ3_S first; a catalog model file that was cut is refused; without an API key a web page's request gets a 403. Everything
-about Qwen4 was measured on the M4 Max 48 GiB with macOS 27.3.1, almost all of it with ISTA-DASLab's IQ3_S; nothing in
-this release was measured on a 24 GiB Mac. The sections below are the work as it was written, not in order of date.
+**Qwen4 in daily use: less memory, tool calls that arrive whole, a server that can stay on.** DwarfStar Red Lite is
+now called Red Lite. The default engine of `redlite serve --qwen4` is still llama.cpp. These defaults changed: the
+native Qwen4 server takes memory as the conversation grows (`RL_QWEN4_GROW=0` as before); below 40 GiB Qwen4 through
+llama.cpp gets a context of at most 32768; `redlite serve --qwen4 --native` without a name takes the first build on
+disk, ISTA IQ3_S first; a catalog model file that was cut is refused; without an API key a web page's request gets a
+403. Everything about Qwen4 was measured on the M4 Max 48 GiB with macOS 27.3.1, almost all of it with ISTA-DASLab's
+IQ3_S; nothing in this release was measured on a 24 GiB Mac. The sections below are the work as it was written, not in
+order of date.
 
 
 **Website (dev89).** Corrected after three independent reviews (text, technique, design) on 2026-12-28.
