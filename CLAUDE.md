@@ -220,8 +220,8 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    engine command lines; `--dry-run` prints them. Engine args after the redlite args
    are passed through as a remainder. dev89: `telemetry._run` asks macOS's tools for the C locale (`LC_ALL=C`): they
    print numbers in the user's one, `2116,50M`. The launcher is started with `python3 -I -c '...' ROOT ARGS`
-   (`bin/redlite` of the checkout and of the tarball, the server `delegate` starts, the Homebrew wrapper from the next formula
-   on), never with `-m redlite.cli`: nothing is imported from the current folder. Its probes of its own server
+   (`bin/redlite` of the checkout and of the tarball, the server `delegate` starts, the Homebrew wrapper from the next
+   formula on), never with `-m redlite.cli`: nothing is imported from the current folder. Its probes of its own server
    (`/health`, `/v1/models`) use `service.LOCAL`, an opener without proxies.
 
 2. **Python streaming oracle** (`expert_map.py`, `expert_store.py`, `expert_cache.py`,

@@ -105,7 +105,7 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | E2 | A clean, restartable `claude` driver | CPU | M | E1 | same | merged, pull request 107 |
 | E3 | Driver `alone`: the planner without the worker | CPU | M | E2 | same | merged, pull request 107 |
 | E4 | The three-arm measurement | GPU | M | E3, owner | none | waits for the owner |
-| E5 | More suite runs per engine | GPU | M | E0 | none | running since 2026-12-27 03:13 on the M4 Max: three runs per engine first, at `8c480c0` |
+| E5 | More suite runs per engine | GPU | M | E0 | none | done 2026-12-28 on the M4 Max: five runs per engine at `8c480c0`, a mean of 8.4 of 10 tasks for both |
 | F1 | `scripts/release.sh check / build / publish` | CPU | M | | `dev88/release-tools` | merged, pull request 103 |
 | F2 | Hosted CI: one macOS job per change, the three skipped tests run, packaging exercised | CPU | M | F1 | same | merged, pull request 103 |
 | F3 | Homebrew bottle workflow | CPU | M | F2 | same | merged, pull request 103 (the bottle's pour test fixed in 106) |
@@ -270,7 +270,7 @@ The plan does not take these. Each one names what it blocks.
 | The answer length of the Qwen4 server for a client that sends no `max_tokens` (4096 today, thinking included) | Nothing | Unchanged; A5 publishes both the default and the real limit |
 | How many rounds E4 runs: with three runs per arm "not worse by two tasks" passes a truly worse arm about half the time | E4's claim | Three rounds, with that weakness written into the claim |
 | MTP verify rows that are not bit-identical, as an opt-in mode (estimated ceiling on code about 106 tok/s from 98) | Nothing in this plan | Not built |
-| The native server as the default engine of `redlite serve --qwen4` | Nothing in this plan | llama.cpp stays the default. What would decide it: idle unload (B1), a context at least as large (C3), agent runs not worse by two tasks over at least five runs per engine (E5), and the speed gap with two drafts |
+| The native server as the default engine of `redlite serve --qwen4` | Nothing in this plan | llama.cpp stays the default. What would decide it: idle unload (B1), a context at least as large (C3), agent runs not worse by two tasks over at least five runs per engine (E5: met on 2026-12-28, a mean of 8.4 of 10 for both), and the speed gap with two drafts |
 | The first screen, the README split and the community files | Merging G3, G5, G6 | Opened as pull requests, not merged |
 | A comparison with a current llama.cpp and its expert cache (needs a second checkout) | A line in G2 | The text names the commit and date of every comparison it shows |
 

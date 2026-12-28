@@ -902,7 +902,8 @@ python3 scripts/dev/brew_formula.py <version>   # Formula/redlite.rb for that ta
 What a release carries, from 0.10.0:
 
 - The tarball has `bin/redlite`, the launcher's command (after 0.11.0), and `bin/redlite-qwen4` and
-  `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with `-mcpu=apple-m1`; the script runs their model-free selftests) and `python/integrations/claude-code/redlite-worker`
+  `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with `-mcpu=apple-m1`; the script runs their
+  model-free selftests) and `python/integrations/claude-code/redlite-worker`
   for `redlite setup-claude-code`.
 - `brew_formula.py` writes a formula that also installs `python/integrations`, tests `redlite-qwen4-server --help`
   and the skill, and says in its caveats that Qwen4's llama.cpp is not installed (`REDLITE_QWEN4_LLAMA_SERVER`, or
