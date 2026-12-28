@@ -53,6 +53,11 @@ class BrewFormulaTests(unittest.TestCase):
         self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
         self.assertIn("usage: redlite delegate", r.stdout)
 
+    def test_the_caveats_say_what_to_undo_before_uninstall(self):
+        caveats = brew_formula.TEMPLATE.split("def caveats", 1)[1].split("test do", 1)[0]
+        for command in ("redlite service uninstall", "redlite gpu-limit --off", "brew uninstall"):
+            self.assertIn(command, caveats)
+
     def test_formula_and_template_need_macos_14(self):
         for text in ((ROOT / "Formula" / "redlite.rb").read_text(), brew_formula.TEMPLATE):
             self.assertIn("  depends_on macos: :sonoma\n", text)

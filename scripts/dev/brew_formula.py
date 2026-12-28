@@ -62,6 +62,8 @@ TEMPLATE = '''class Redlite < Formula
       of the repository's scripts/bootstrap_qwen4.sh and set REDLITE_QWEN4_LLAMA_SERVER to it. A server
       `redlite delegate` starts is the native one with `redlite delegate --native --build ista-iq3s ...`
       (or REDLITE_DELEGATE_NATIVE=1). `redlite doctor` lists the Qwen4 pieces it finds.
+      Before `brew uninstall redlite`, while the command is still there: `redlite service uninstall` and, if you
+      ran `redlite gpu-limit`, `redlite gpu-limit --off`.
     EOS
   end
 

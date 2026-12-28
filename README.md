@@ -379,6 +379,30 @@ answers meanwhile. A request that continues the previous conversation exactly re
 engine state and only ingests the new tokens (second-turn first token 3.8 s → 0.17 s on
 an 1185-token conversation); any other request resets. `stop` sequences are supported.
 
+## Update and remove
+
+**Update:** `brew upgrade redlite`, or unpack the new tarball and point its `export PATH` line at it. Then, only if
+you use them: `redlite setup-claude-code` (the Claude Code skill is a copy) and `redlite service restart`.
+
+**Remove,** in this order, because the first two steps need the `redlite` command:
+
+1. `redlite service uninstall`, the login service.
+2. `redlite gpu-limit --off`, only if you ran `redlite gpu-limit` (it asks for your password).
+3. The folder `~/.claude/skills/redlite-worker` (with `--project`: the one under that project's `.claude/`).
+4. The provider `redlite-qwen4` or `redlite` in pi's `models.json` (`~/.pi/agent/models.json`).
+5. The package: `brew uninstall redlite`, or the tarball's folder and its `export PATH` line.
+6. The models, tens of GB: `~/.redlite/models`, the folder in `REDLITE_MODELS`, or `models/` in a checkout.
+7. `~/.cache/redlite` and `~/Library/Logs/redlite`, and any `--state-dir` folder you made.
+
+**When the package is already gone,** what is left of the first two steps:
+
+```bash
+sudo launchctl bootout system/com.redlite.gpulimit
+sudo rm /Library/LaunchDaemons/com.redlite.gpulimit.plist      # the limit itself goes at the next restart
+launchctl bootout gui/$(id -u)/com.redlite.server
+rm ~/Library/LaunchAgents/com.redlite.server.plist
+```
+
 ## FAQ
 
 **Can I run an 80B model on a 24 GB Mac?**
