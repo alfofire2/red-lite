@@ -370,11 +370,14 @@ class ToolCallTests(unittest.TestCase):
         many = {f"p{i}": {"type": "string"} for i in range(20000)}
         emitted = ("<tool_call>\n<function=many>\n" + "<k>1</k>\n" * 4000 + "</parameter><x" * 4000
                    + "\n</function>\n</tool_call>")
-        for name, properties in (("20000 properties", many), ("a name of 1 MB", {"n" * 1_000_000: {"type": "string"}})):
+        # no </k> anywhere: looked for only up to the </parameter> that ends the value
+        short = "<tool_call>\n<function=many>\n" + "<k>1</parameter>\n" * 60000 + "x\n</function>\n</tool_call>"
+        for name, properties, emitted in (("20000 properties", many, emitted), ("no properties", {}, short),
+                                          ("a name of 1 MB", {"n" * 1_000_000: {"type": "string"}}, emitted)):
             tool = {"type": "function", "function": {"name": "many", "parameters": {"type": "object", "properties": properties}}}
             with self.subTest(name):
                 start = time.monotonic()
-                status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + emitted}], [tool], max_tokens=60000)
+                status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + emitted}], [tool], max_tokens=1000000)
                 self.assertEqual(status, 200)
                 self.assertEqual(out["choices"][0]["message"]["content"], emitted)
                 self.assertLess(time.monotonic() - start, 5.0)
