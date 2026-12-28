@@ -150,7 +150,8 @@ it is text, as before K2. Nothing escapes a marker inside a value, so sending th
 `write` cut at a call its content quoted, and the quoted call itself. Decision 8 got a budget, because its search
 multiplied the closing tags of an answer by the properties of a tool, and `<tool_call>` after a `</parameter>` now
 ends the value and makes the call not whole, because a call that had lost both closing tags took the next one into its
-argument. The step `test_an_unfinished_second_call_keeps_the_first` became
+argument. For the same reason a value ends at its first `</parameter>` when a `<function=` stands between that one and
+the one decision 8 would take. The step `test_an_unfinished_second_call_keeps_the_first` became
 `test_an_unfinished_second_call_sends_no_call`. The rules now, the accepted cases and the known limits are in
 [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md), section K2.
 

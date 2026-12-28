@@ -443,9 +443,9 @@ results of the agent suites is claimed.
   went to the client as text with `finish_reason` `stop`. The calls are now sent, 16 at most, and the rest as content.
   A lone `</tool_call>` or `</parameter>` inside a value no longer ends the call or the value. When what follows the
   last whole call holds a marker of the call syntax (`<tool_call>`, `</parameter>` and the like), or `max_tokens` cut
-  it, no call of the turn is sent: the call before may have been cut. A call that lost its closing tags in front of
-  another one is text now, where 0.11.0 sent it with an invented argument; but with prose between the two, which was
-  text in 0.11.0, it is sent with the next call inside its argument.
+  it, no call of the turn is sent: the call before may have been cut. A call that lost `</function>` and
+  `</tool_call>` directly in front of another one is text now, where 0.11.0 sent it with an invented argument; one
+  that lost `</parameter>` too is still sent with the next call inside its argument, as in 0.11.0.
 - **A `<tool_call>` named in prose no longer stops the stream.** A marker starts a tool call only when `{` or
   `<function=` follows it; otherwise it is streamed as text. A whole call that the model only quotes outside a value
   is run, also when text follows it or the marker is named before it; those two were text before.

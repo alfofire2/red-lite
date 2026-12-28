@@ -329,6 +329,14 @@ class ToolCallTests(unittest.TestCase):
                      lost + "Next.\n" + good.replace("<parameter=query>", "<parameter=zz>\n1\n</parameter>\n<query>")):
             self.no_answer_has_a_call({"xml": text, "qwen4": text})
 
+    def test_a_call_that_lost_its_tags_another_way_takes_the_next_one(self):
+        """dev89, a known limit, as before K2: no broken framing is left after these."""
+        good, head = self.search_call("xml", "y"), "<tool_call>\n<function=search>\n<parameter=query>\nx\n"
+        inner = "<tool_call>\n<function=search>\n<parameter=query>\ny"
+        for text, wanted in ((head + good, {"query": "x\n" + inner}),   # </parameter> is missing too
+                             (head + "</parameter>\n<b>Next\n" + good, {"query": "x", "b": "Next\n" + inner})):
+            self.every_answer({"xml": text, "qwen4": text}, {"xml": "", "qwen4": ""}, [("search", wanted)])
+
     def test_a_quoted_whole_call_at_top_level_is_a_call(self):
         """dev89, a known limit: nothing tells a call the model only quotes, whole and outside a value, from a call."""
         prose = "The `<tool_call>` tag wraps a call. Example:"

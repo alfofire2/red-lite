@@ -44,6 +44,10 @@ been cut. The correction of 2026-12-28 replaces the plan's decision 2, and decis
   captured, cut that text. The finish reason stays the one of the calls.
 - **A `</parameter>` that `<tool_call>` follows**, white space aside, ends the value (XML formats), and a
   `<tool_call>` where a parameter should begin makes the call not whole.
+- **A value never runs from its first `</parameter>` past a `<function=`** to a later one (XML formats): it ends at
+  the first, as before K2. So a call that lost `</function>` and `</tool_call>` is not whole either when prose stands
+  before the next call, or when the next call has no `<tool_call>` of its own. The last review of this correction
+  found both: they were text before K2, and the branch sent them with the next call inside the argument.
 
 Two earlier reviews had found that a call that lost one closing tag was run with the whole next call inside its
 argument. Those answers were text before K2 and are text now, also after a whole call
@@ -60,13 +64,14 @@ They hold for both routes, with and without a stream:
   that follows its first `</tool_call>`: a call that lost `</function>`, or `</parameter>` and `</function>`, before
   another call is not whole. This goes beyond the plan's decision 7.
 - An XML value ends at the first `</parameter>` followed by `<parameter=`, `</function>`, `<tool_call>` or `<KEY>`,
-  KEY a property of the tool's schema.
+  KEY a property of the tool's schema; at its very first `</parameter>` when `<function=` stands between the two.
 - That search has one budget for all the calls of an answer (`VALUE_MAX_LOOKS`, 16,777,216). It pays for every byte
   walked from the start of a value to its first `</parameter>`, from there to the next one and so on, or to the end of
   the call when there is no other, and for every property name compared: one, and one for each byte that matches. When
   it is spent, a value ends at its first `</parameter>`, as before K2. What it does not stop: the way to that first
   `</parameter>`, walked once for each value as before K2, and the look for `</KEY>` of a short form, which is not
-  counted and goes no further than that. An answer with very many short parameters closed by `</KEY>` and a far
+  counted and goes no further than that. The look for `<function=` is not counted either: it is made once for a value,
+  over bytes already paid for. An answer with very many short parameters closed by `</KEY>` and a far
   `</parameter>` therefore still costs the square of its length.
 - A JSON call ends after its JSON value.
 - Where none of these is found, the first closing tag counts, as before.
@@ -84,6 +89,8 @@ of the call.
   `test_an_unfinished_second_call_sends_no_call`).
 - A value that really holds `</parameter>` and then `<tool_call>` turns its turn into text. Before K2 every
   `</parameter>` ended a value.
+- A value that really holds `</parameter>` and, anywhere after it, `<function=` is not kept whole: it ends at its
+  first `</parameter>`, as before K2, and the turn is text unless what follows reads as another parameter.
 - A value that holds a whole `</function>`, a newline and `</tool_call>` still ends the call there; its own closing
   tags then follow, so the turn is text. A value that holds `</tool_call>` and, anywhere after it, `<function=`,
   without `</function>` before the first `</tool_call>`, makes the call not whole.
@@ -115,21 +122,27 @@ of the call.
   No parser of this format can tell a quoted call from a call. The two earlier behaviours protected by accident and
   only in part, and losing a real call that follows a remark is what K2 and K3 were made to end
   (`test_a_quoted_whole_call_at_top_level_is_a_call`).
-- **A call that lost its closing tags in another way than above still takes the next call into its argument and is
-  sent**, seen on the echo backend. Without `</function>` and `</tool_call>`, when prose stands before the next call
-  or the next call has no `<tool_call>` of its own: before K2 those answers were text. Without `</parameter>` as well:
-  the same before K2. The first `</parameter>` of such an answer looks like one inside a value (the plan's decision
-  8), and nothing is broken after the call. Open, for the plan's owner.
+- **A call that lost its closing tags in another way than above still takes the next call into an argument and is
+  sent**, seen on the echo backend, the same before K2 and now:
+  - without `</parameter>`, `</function>` and `</tool_call>`: the value runs on to the one of the next call;
+  - without `</function>` and `</tool_call>`, when a tag such as `<b>` that is not closed follows its `</parameter>`:
+    the tag is read as the short form of a parameter, and that invented argument takes the next call.
+
+  Nothing is broken after such a call, and a value may hold `<function=`. Open, for the plan's owner
+  (`test_a_call_that_lost_its_tags_another_way_takes_the_next_one`).
 
 ### Tests
 
 New on 2026-12-28, besides those named above: a value cut at an example call, with one and with two quoted calls; a
-call that lost both closing tags, alone and after a whole one; a marker behind a stop sequence; a marker after 16, 17
-and 19 whole calls; the budget, by what is compared, by what is scanned, and as one for two calls. The first two run
-on both XML formats (Qwen3-Coder and Qwen4). The fuzz's live stage has twelve more scripted outputs than before K2:
+call that lost both closing tags, directly before a whole call, with prose between them, before a call without its
+`<tool_call>`, and after a whole one; the two known limits; text without a marker cut by `max_tokens`; a marker
+behind a stop sequence; a marker after 16, 17 and 19 whole calls; the budget, by what is compared, by what is
+scanned, and as one for two calls. The first two run
+on both XML formats (Qwen3-Coder and Qwen4). The fuzz's live stage has thirteen more scripted outputs than before K2:
 text after a call and an unfinished second call in both formats, `</tool_call>` inside a value in both, `</parameter>`
 inside a value (XML), a call that lost a tag before a good one, with and without prose between them (XML), a value cut
-at an example call and a call that lost both closing tags (XML), and a marker after 17 calls (JSON).
+at an example call and a call that lost both closing tags, with and without prose after it (XML), and a marker after
+17 calls (JSON).
 
 Run on 2026-12-28 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: see "Runs of the whole branch".
 
