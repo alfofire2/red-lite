@@ -436,6 +436,14 @@ results of the agent suites is claimed.
   left), or `REDLITE_EVAL_APPEND_SYSTEM` / `REDLITE_EVAL_APPEND_PROMPT` with `xhard_run.sh`. Each record of such a run
   has `worker_text`, a hash of the two texts.
 
+**The hosted CI runs the SDK suite (dev89).** `tests/test_native_server_sdk.py` drives the official OpenAI and
+Anthropic Python SDKs against the server core. It is skipped where the two SDKs are not installed, and that was
+everywhere but a developer's virtual environment: `make test`, `make sanitize` and both hosted jobs. The last runs on
+record were of 2026-12-25, and at least five later pull requests changed the server core. The hosted Linux job now
+makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic` 2.25.0) and runs the suite in a step
+of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
+client work found the gap: the brief of that work said the hosted CI ran the suite.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
