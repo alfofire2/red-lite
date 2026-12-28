@@ -660,9 +660,10 @@ def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1"
         (path / "mcp.json").symlink_to(mcp_config)
 
 
-def mcp_problem(mcp_config: str, cwd: Path) -> str:
+def mcp_problem(mcp_config: str, cwd: Path, log_dir: str | Path | None = None) -> str:
     """Why the servers of `mcp_config` cannot all be used, or "". pi goes on without a word when one does not start, and
-    the model then works without the tools the task counts on. Only names and errors: the entries can hold tokens."""
+    the model then works without the tools the task counts on. The report goes to a planner elsewhere, and pi's message can
+    quote what the server printed, a token too: it goes into a private log, and only names and states are returned."""
     with tempfile.TemporaryDirectory() as agent_dir:
         (Path(agent_dir) / "mcp.json").symlink_to(mcp_config)
         try:
@@ -675,12 +676,13 @@ def mcp_problem(mcp_config: str, cwd: Path) -> str:
         return ""
     try:
         found = json.loads(r.stdout)
-        why = [f"{s['name']}: {s.get('error') or s['state']}" for s in found["servers"]
-               if s.get("enabled") and s["state"] != "connected"]
-        why += [str(e).replace(str(Path(agent_dir) / "mcp.json"), "the file") for e in found["errors"]]
+        why = [f"{s['name']} ({s['state']})" for s in found["servers"] if s.get("enabled") and s["state"] != "connected"]
+        why = ["not connected: " + ", ".join(why)] * bool(why) + ["wrong entries in the file"] * bool(found["errors"])
     except (ValueError, KeyError, TypeError):
         why = []
-    return "; ".join(why)[:600] or f"`pi mcp list` failed (exit {r.returncode}): this needs a pi with MCP support"
+    log = save_log(r.stdout + r.stderr, log_dir)
+    return ("; ".join(why)[:600] or f"`pi mcp list` failed (exit {r.returncode}): this needs a pi with MCP support") + (
+        f"; pi's message is in {log} (it can quote a token: for the owner's eyes)")
 
 
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
@@ -706,7 +708,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         return {"ok": False, "error": f"--cwd {cwd}: not a directory"}
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
-    if mcp_config and (why := mcp_problem(mcp_config, cwd)):   # before a model is loaded
+    if mcp_config and (why := mcp_problem(mcp_config, cwd, log_dir)):   # before a model is loaded
         return {"ok": False, "error": f"--mcp-config {mcp_config}: {why}"}
 
     def stranger() -> dict | None:

@@ -1054,16 +1054,17 @@ with open("seen", "a") as f:
 
     def test_a_server_that_does_not_start_ends_the_call_before_the_model(self):
         (self.d / "bin" / "mcp_list").write_text(json.dumps({"servers": [
-            {"name": "stock", "enabled": True, "state": "failed", "error": "spawn x ENOENT", "transport": "x " + FAKE_KEY},
+            {"name": "stock", "enabled": True, "state": "failed", "error": "exit 1\n" + FAKE_KEY, "transport": "x"},
             {"name": "other", "enabled": True, "state": "connected"},
             {"name": "off", "enabled": False, "state": "disabled"}], "errors": []}))
         code, text, runs = self.run_cli("--mcp-config", str(self.config))
         self.assertEqual((code, runs, self.asked), (1, [], False))
         self.assertIn("DELEGATE FAILED", text)
-        self.assertIn("stock: spawn x ENOENT", text)
-        self.assertNotIn("other", text)
-        self.assertNotIn("off:", text)
+        self.assertIn("not connected: stock (failed); pi's message is in", text)   # neither "other" nor "off"
         self.assertNotIn(FAKE_KEY, text)
+        [log] = (self.d / "state" / "delegate-logs").iterdir()
+        self.assertIn(FAKE_KEY, log.read_text())
+        self.assertEqual((self.d / "state").stat().st_mode & 0o077, 0)
         (self.d / "bin" / "mcp_list").write_text("unknown command mcp")   # a pi from before MCP
         self.assertIn("needs a pi with MCP support", self.run_cli("--mcp-config", str(self.config))[1])
 

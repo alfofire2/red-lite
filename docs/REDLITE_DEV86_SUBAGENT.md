@@ -176,8 +176,9 @@ redlite delegate --cwd ~/site --skill ~/.agents/skills/humanizer --mcp-config ~/
   "npx", "args": ["-y", "PACKAGE"]}}}`, or `"url"` for a server over HTTP (pi has no support for the older SSE
   transport). The model finds the tools through pi's `codemode`, so many tools do not fill the prompt; `"exposure":
   "direct"` on a server declares its tools one by one, which suits a few.
-- Every server is started once before the task. One that does not connect ends the call with `DELEGATE FAILED` and the
-  reason; pi alone would go on without its tools and say nothing.
+- Every server is started once before the task. One that does not connect ends the call with `DELEGATE FAILED`
+  and its name; pi alone would go on without its tools and say nothing. pi's own message can quote a token, so it is
+  written to a private log and the report gives the path.
 - **The model calls these tools without asking anyone.** Put in the file only the servers the task needs. A
   `.pi/mcp.json` in the task's directory is not read. The `--review` conversation gets neither skills nor servers.
 - The file is linked, not copied, so its tokens stay where they are. A server that needs a sign-in in the browser
