@@ -111,6 +111,7 @@ class Qwen4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
                 mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "qwen4_llama_server", return_value=Path("/x/llama-server")), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             for rel in ("qwen4/ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
                         "qwen4/SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf"):
@@ -120,6 +121,26 @@ class Qwen4Tests(unittest.TestCase):
                 cli.main(["serve", "--qwen4", "--dry-run"])
         self.assertIn("redlite delegate --build NAME", err.getvalue())
         self.assertIn("\n  ISTA-IQ3_S\n  SWIFT-Q4_K_XL", err.getvalue())   # names resolve_qwen4_model takes
+
+    def test_a_missing_llama_cpp_is_said_before_the_model(self):
+        """dev89: an empty models folder and no llama.cpp: the engine is named, not a 36 GB download it cannot run."""
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "QWEN4_LLAMA_BIN", Path(d) / "none"), mock.patch.dict(os.environ):
+            def serve():
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as stop:
+                    cli.main(["serve", "--qwen4", "--dry-run"])
+                self.assertEqual(stop.exception.code, 2)
+                return err.getvalue()
+
+            os.environ.pop(runner.QWEN4_LLAMA_ENV, None)
+            text = serve()
+            self.assertIn("redlite serve --qwen4 --native", text)
+            self.assertIn("qwen4-ista-iq3s", text)
+            self.assertNotIn("redlite download qwen4 (48 GiB)", text)
+            os.environ[runner.QWEN4_LLAMA_ENV] = str(Path(d) / "missing")
+            self.assertIn("is not an executable", serve())
 
     def test_delegate_help_lists_the_exit_codes(self):
         text = cli.build_parser()._subparsers._group_actions[0].choices["delegate"].format_help()

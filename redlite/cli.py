@@ -14,7 +14,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, runner
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import ALIASES, VARIANTS, resolve_variant
 from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, QWEN4_SMALL_CONTEXT, native_defaults, native_mtp_max_context,
@@ -315,9 +315,12 @@ def cmd_setup_pi(args) -> int:
     qwen4 = getattr(args, "qwen4", False)
     name = "redlite-qwen4" if qwen4 else "redlite"
     context = args.context or (262144 if qwen4 else 65536)
-    # dev89: it must agree with the server's window; of another Mac's server this one does not know the memory
-    if (qwen4 and not args.context and args.base_url is None and _loopback(args.host)
-            and detect(ROOT).ram_bytes / GIB < 40):
+    # dev89: it must agree with the server's window; of another Mac's server this one knows neither memory nor engines
+    here = qwen4 and not args.context and args.base_url is None and _loopback(args.host)
+    native = here and not runner._found(runner.qwen4_llama_server) and runner._found(runner.native_qwen4_server)
+    if native:
+        context = qwen4_native_context(detect(ROOT).ram_bytes)
+    elif here and detect(ROOT).ram_bytes / GIB < 40:
         context = QWEN4_SMALL_CONTEXT
     base = None
     if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
@@ -364,7 +367,8 @@ def cmd_setup_pi(args) -> int:
     if qwen4:
         print(f"pi provider \"{name}\" written to {path} ({where}, thinking on)")
         if not base:   # the line would describe this machine, not the server's
-            print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
+            print(f"start the server:  redlite serve --qwen4 {'--native ' * native}--context {context} --port {args.port}"
+                  f"{key_note}")
         print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
         return 0
     print(f"pi provider \"redlite\" written to {path} ({where}, temperature {AGENT_TEMPERATURE})")
@@ -958,10 +962,21 @@ def _qwen4_cmd(args) -> list[str]:
     into a LaunchAgent instead of running it."""
     if args.state_dir and not getattr(args, "native", False):   # also in cmd_serve, which a service does not go through
         _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
+    native = getattr(args, "native", False)
+    if not native:   # dev89: said before the model is looked for, or a download of tens of GB comes first
+        _require_apple(detect(NATIVE_MODELS_DIR))
+        try:
+            runner.qwen4_llama_server()
+        except FileNotFoundError:
+            env = os.environ.get(QWEN4_LLAMA_ENV)
+            _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else
+                 "llama.cpp for Qwen4 not found. Red Lite's own server needs none: redlite serve --qwen4 --native "
+                 "(models: redlite download qwen4-ista-iq3s and redlite download qwen4-table). For llama.cpp: "
+                 f"scripts/bootstrap_qwen4.sh in a checkout, or set {QWEN4_LLAMA_ENV} to a llama-server built at the "
+                 "commit that script pins")
     model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
-    native = getattr(args, "native", False)
     model = model or (select_qwen4_native_model if native else select_qwen4_model)(NATIVE_MODELS_DIR, hw.ram_bytes)
     if model is None and native:
         _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4-ista-iq3s, "
@@ -1034,15 +1049,9 @@ def _qwen4_cmd(args) -> list[str]:
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
     _warn_open_host(_open_host(args.host, key, args.extra, ("--api-key-file", "--api-key")))
-    try:
-        return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
-                                [*args.extra, *(["--api-key-file", key] if key else [])],
-                                str(ple) if ple else None, args.idle_unload)
-    except FileNotFoundError:
-        env = os.environ.get(QWEN4_LLAMA_ENV)
-        _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else
-             "llama.cpp for Qwen4 not found. In a checkout: scripts/bootstrap_qwen4.sh. Otherwise set "
-             f"{QWEN4_LLAMA_ENV} to a llama-server built at the commit that script pins, or serve with --native")
+    return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
+                            [*args.extra, *(["--api-key-file", key] if key else [])],
+                            str(ple) if ple else None, args.idle_unload)
 
 
 CLAUDE_SKILL = ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md"
@@ -1393,7 +1402,8 @@ def build_parser() -> argparse.ArgumentParser:
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
     s.add_argument("--context", type=int, default=None,
                    help="the --context the server runs with (default 65536; --qwen4: 262144, or 32768 on a Mac under 40 GiB "
-                        "of RAM when the server is on it, that is --host a loopback address and no --base-url)")
+                        "of RAM when the server is on it, that is --host a loopback address and no --base-url; there with "
+                        "only Red Lite's own server installed, that server's default)")
     s.add_argument("--qwen4", action="store_true",
                    help="write the provider redlite-qwen4 for redlite serve --qwen4 (with or without --native) instead")
     s.set_defaults(func=cmd_setup_pi)

@@ -221,6 +221,40 @@ class SetupPiTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)   # existing file: unchanged
 
 
+class SetupPiNativeTests(unittest.TestCase):
+    """dev89: with only Red Lite's own server installed, setup-pi --qwen4 names that one and its context."""
+
+    def test_setup_pi_names_the_native_server_when_it_is_the_one_there(self):
+        import io
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from redlite import cli, runner
+
+        def found(there):
+            def lookup():
+                if not there:
+                    raise runner.EngineMissing
+                return Path("/x/engine")
+            return lookup
+
+        for llama, native, context, flag in ((False, True, 131072, True), (True, True, 262144, False),
+                                             (False, False, 262144, False)):
+            with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(ram_bytes=48 << 30)), \
+                    mock.patch.object(runner, "qwen4_llama_server", found(llama)), \
+                    mock.patch.object(runner, "native_qwen4_server", found(native)), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                os.environ.pop("PI_CODING_AGENT_DIR", None)
+                self.assertEqual(cli.main(["setup-pi", "--qwen4"]), 0)
+                config = json.loads((Path(home) / ".pi" / "agent" / "models.json").read_text())
+            with self.subTest(llama=llama, native=native):
+                self.assertEqual(config["providers"]["redlite-qwen4"]["models"][0]["contextWindow"], context)
+                self.assertEqual("redlite serve --qwen4 --native " in out.getvalue(), flag, out.getvalue())
+
+
 class DoctorTests(unittest.TestCase):
     """dev86: redlite doctor reports the Qwen4 pieces and still succeeds when they are missing."""
 
