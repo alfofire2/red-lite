@@ -389,6 +389,14 @@ class PackageCopyTests(unittest.TestCase):
         subprocess.run(["tar", "-xzf", str(self.repo / "dist" / f"{NAME}.tar.gz"), "-C", str(base)], check=True)
         return base / NAME / "bin" / "redlite"
 
+    def test_the_install_page_says_how_to_remove_red_lite(self):
+        self.package()
+        with tarfile.open(self.repo / "dist" / f"{NAME}.tar.gz") as t:
+            text = t.extractfile(f"{NAME}/INSTALL.md").read().decode()
+        off, by_hand = text.find("redlite gpu-limit --off"), text.find("sudo rm /Library/LaunchDaemons/")
+        self.assertTrue(0 <= off < by_hand, (off, by_hand))
+        self.assertIn("launchctl bootout gui/$(id -u)/com.redlite.server", text)   # not the builder's user number
+
     def packaged(self):
         """The files under python/ in the tarball, with their text."""
         self.package()

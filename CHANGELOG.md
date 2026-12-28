@@ -449,6 +449,13 @@ makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic`
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
 
+**The launcher says what is there (dev89).** `redlite models` shows each entry's short names and whether it is on
+disk. `redlite doctor` lists the models present, the ones `chat` and `serve --qwen4 --native` would take, and an engine
+whose version is not the launcher's. `redlite serve --qwen4` without llama.cpp says so before it asks for a model and
+names the native server first; `setup-pi --qwen4` writes that server's context when it is the only one installed. The
+README, the tarball's INSTALL.md and the formula's caveats say how to update and remove Red Lite. An Intel Python under
+Rosetta is no longer taken for an Intel Mac.
+
 **The project is called Red Lite (2026-12-28).** It was DwarfStar Red Lite, which read as a fork of DwarfStar; it shares
 no code with it. The repository is `alfofire2/red-lite` (GitHub redirects the old address), the Python package
 `red-lite`. The `redlite` command, the Homebrew tap and the website keep their names. Older entries and records keep the
