@@ -361,7 +361,8 @@ both routes with and without a stream, a second call, text after the call, prose
 Qwen3 formats) and `test_a_forced_request_takes_the_non_thinking_preset`. Both failed before the change: the prompt
 ended in `<think>`. `test_a_forced_call_cut_at_a_quoted_closing_tag_is_not_sent` (a quoted closing sequence, a cut
 second call, `max_tokens`) failed with 20 of its cases on the first version. The server fuzz sends a quoted closing
-sequence to a forced request in every run of `live`; on the first version it fails. `tests/test_native_server_sdk.py` has one test per SDK with a named tool; they
+sequence to a forced request in every run of `live`; on the first version it fails.
+`tests/test_native_server_sdk.py` has one test per SDK with a named tool; they
 were **not run** here (the SDKs are not installed on this machine now), so their first run is the hosted Linux job's.
 
 ### On the model
