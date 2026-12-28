@@ -57,7 +57,8 @@ done
 "$STAGE/bin/redlite-generate" --help >/dev/null
 "$STAGE/bin/redlite-server" --help >/dev/null
 "$STAGE/bin/redlite-qwen4-server" --help >/dev/null
-"$STAGE/bin/redlite-qwen4" selftest >/dev/null
+# build_qwen4.sh has just run this selftest on the same file: only binaries of an earlier build are tried again
+[[ "$BUILD" == 1 ]] || "$STAGE/bin/redlite-qwen4" selftest >/dev/null
 
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$ROOT/VERSION" "$STAGE/"
 # dev57: the Python launcher (pure stdlib) travels with the binaries, for Homebrew and tarball users

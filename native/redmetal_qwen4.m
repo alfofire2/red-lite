@@ -981,7 +981,10 @@ typedef struct {
 
 /* the backend's own kernels, with the K/V element type of the engine's libraries */
 static id<MTLLibrary> q4m_library(id<MTLDevice> dev, NSError **err) {
-    return [dev newLibraryWithSource:[NSString stringWithFormat:@"%s%@", rl_kv_defines(), kQwen4Source] options:nil error:err];
+    const double t0 = rl_engine_now_ms();
+    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithFormat:@"%s%@", rl_kv_defines(), kQwen4Source] options:nil error:err];
+    redmetal_open_times_add(RL_OPEN_QWEN4, rl_engine_now_ms() - t0);
+    return lib;
 }
 
 static id<MTLBuffer> q4m_buf(Q4Metal *g, size_t bytes) {
@@ -1540,6 +1543,8 @@ static void q4m_table_warm(const rl_qwen4 *m) {
 }
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap) {
+    redmetal_open_times_clear();   /* dev89: a kernel self-test before this open compiles the same libraries */
+    const double open_t0 = rl_engine_now_ms();
     if (!m || m->metal) { snprintf(error, cap, "invalid Qwen4 Metal open"); return 0; }
     const rl_qwen4_info *in = &m->info;
     const uint32_t H = in->hidden, hc = in->hc, W = hc * H, S = in->d_state, D = in->head_dim;
@@ -1765,6 +1770,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                     {g->p_v_q4k, vlib, @"q4v_q4k"}, {g->p_v_q5k, vlib, @"q4v_q5k"}, {g->p_v_q6k, vlib, @"q4v_q6k"}, {g->p_v_iq2xxs, vlib, @"q4v_iq2xxs"},
                     {g->p_v_iq3, vlib, @"q4v_iq3"}, {g->p_v_q8, vlib, @"q4v_q8"}, {g->p_rows_wide2, lib, @"q4_rows_wide2"}, {g->p_sh_gu2, lib, @"q4_sh_gu2"}};
                 const int fc[] = {0, 2, 0, 0, 0, 0, 1, 1};   /* 1: a function constant picks three vectors; 0: q4v3_* is the kernel of three; 2: none */
+                const double vp_t0 = rl_engine_now_ms();
                 for (int k = 0; k < 2; ++k) {
                     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
                     const bool three = k == 1;
@@ -1777,6 +1783,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                         if (!vp[i].p[k]) { if (k) g->verify3 = 0; else g->verify = 0; }
                     }
                 }
+                redmetal_open_times_add(RL_OPEN_VERIFY_PIPELINES, rl_engine_now_ms() - vp_t0);
             }
             for (int k = 0; k < 2 && g->verify; ++k) {   /* k: row k + 1's plan, and the snapshot after row k */
                 if (k == 1 && !g->verify3) break;
@@ -1861,6 +1868,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         g->stats.mtp = (uint32_t)g->mtp;
         g->stats.gpu_select = (uint32_t)g->gpu_select;
         rl_qwen4_metal_reset(m);
+        redmetal_open_times_print(rl_engine_now_ms() - open_t0);
         return 1;
     fail:
         rl_qwen4_metal_close(m);
