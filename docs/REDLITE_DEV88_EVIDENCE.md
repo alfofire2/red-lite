@@ -210,7 +210,7 @@ llama.cpp `3a4d304`, ISTA-DASLab IQ3_S with unsloth's n-gram table, the ten `xha
 
 What this does not separate: each engine ran at the launcher's defaults, so the draft settings differ too (two
 drafts with a gate on the native server). Other work ran on the CPU meanwhile. A short native generation before and
-after each run gave 74 to 78 tok/s, but for 65.8 to 66.9 on three occasions (after llama.cpp's runs 1 and 4, and
+after each run (not after the last) gave 74 to 78 tok/s, but for 65.8 to 66.9 on three occasions (after llama.cpp's runs 1 and 4, and
 before native run 5); the cause was not looked for. The battery fell in every run but one, to 52 % in the last. The
 script that starts the runs was paused for 100 minutes on 2026-12-27, after llama.cpp's first run had begun; the run
 itself was not touched. Record, with every run: `benchmarks/m4max-dev88-qwen4-xhard-engines.json`.

@@ -9,7 +9,7 @@
  "settings": "xhard suite (10 tasks), thinking high, driver delegate (redlite delegate through pi), 1200 s per task, context 131072",
  "client": "scripts/dev/xhard_run.sh native|llama RUN, through scripts/dev/gpu_job.sh, engines alternated",
  "source": "docs/REDLITE_DEV88_EVIDENCE.md",
- "notes": "Five runs per engine. The engines have their launcher defaults, so they differ in the draft settings too. Other work ran on the CPU meanwhile. check_tok_s: one short native generation before and after each run. Prompt token counts are left out: the two engines do not count the same thing.",
+ "notes": "Five runs per engine. The engines have their launcher defaults, so they differ in the draft settings too. Other work ran on the CPU meanwhile. check_tok_s: one short native generation before and after each run; the one after the last run was not made. Prompt token counts are left out: the two engines do not count the same thing.",
  "engines": {
   "native": {
    "passed_mean": 8.4,
