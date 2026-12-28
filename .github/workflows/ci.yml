@@ -2,9 +2,10 @@ name: CI
 
 # Model-free checks for every pull request and every push to main (dev28; removed 2026-10-03 while hosted runners were
 # paid, restored when the repository went public). The real-model parity suite cannot run on hosted runners: it is
-# scripts/regress_m4.sh on a local Apple Silicon Mac. The macOS job runs scripts/dev/local_ci.sh: the Linux job's
-# steps but the SDK suite, plus the Metal builds and their model-free self-tests. On main and on a manual run it
-# also packages the release.
+# scripts/regress_m4.sh on a local Apple Silicon Mac. The three macOS jobs run scripts/dev/local_ci.sh: the Linux
+# job's steps but the SDK suite, plus the Metal builds and their model-free self-tests, one long step (make native,
+# make sanitize, make test) in each. On main and on a manual run the test job also packages the release.
+# scripts/release.sh wants all three of them by name (MACOS_JOBS).
 # A macOS job cancelled with "The job was not acquired by Runner" is missing capacity, not a failure of the code:
 # rerun it (gh run rerun RUN_ID --failed). Do not change code for it.
 on:
@@ -81,10 +82,14 @@ jobs:
           if grep -nE "skipped|NO TESTS RAN" sdk.log; then echo "::error::the SDK suite skipped a test or ran none"; exit 1; fi
 
   macos:
-    name: macOS / local_ci.sh (Metal builds + self-tests)
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [native, sanitize, test]
+    name: macOS / ${{ matrix.step }}
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
-    # on macos-latest the job takes 41 to 47 minutes on a pull request and 58 to 67 on a push to main (eight runs of
-    # 2026-12-27 and 2026-12-28); with a limit of 60 it was cancelled in the middle of the script
+    # as one job the three steps took 41 to 47 minutes on a pull request and 58 to 67 on a push to main (eight runs of
+    # 2026-12-27 and 2026-12-28); the longest of the three is make native on main
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -108,9 +113,18 @@ jobs:
           # each open of the Metal backend says what it cost, on a line "[redlite open]" (the step after the silences)
           RL_METAL_OPEN_TIMES: "1"
         run: |
-          bash scripts/dev/local_ci.sh || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
+          bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
 
-      # the job is close to its limit: this says where the time of the long steps went on this runner. In make test
+      # make test runs before anything is built, so there these tests skip; here they run against the built tools
+      - name: The option tests against the built tools
+        if: matrix.step == 'native'
+        shell: bash
+        run: |
+          set -o pipefail
+          PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_native_cli_options.py' -v 2>&1 | tee options.log
+          if grep -n 'is not built' options.log; then echo "::error::a tool was not built: a test was skipped"; exit 1; fi
+
+      # this says where the time of the long steps went on this runner. In make test
       # (run with -v) the line after a silence names the slow test.
       - name: Silences in the logs of make native, make sanitize (5 s or more) and make test (2 s or more)
         if: always()
@@ -143,6 +157,6 @@ jobs:
           PY
 
       - name: Package the release tarball (main and manual runs)
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: matrix.step == 'test' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         shell: bash
         run: bash scripts/package_release.sh --out "$RUNNER_TEMP/dist"

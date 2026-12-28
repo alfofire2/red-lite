@@ -22,11 +22,13 @@ with open(os.environ["FAKE_GH_LOG"], "a") as f:
 jobs = os.environ.get("FAKE_GH_JOBS", "linux=success,macos=success")
 if jobs == "error":
     sys.exit(1)
-names = {"linux": "Linux / native + sanitize + tests + ruff", "macos": "macOS / local_ci.sh (Metal builds + self-tests)"}
+macos_jobs = ("native", "sanitize", "test")
+names = {"linux": "Linux / native + sanitize + tests + ruff", **{n: "macOS / " + n for n in macos_jobs}}
 if a[:2] == ["run", "list"]:
     print(json.dumps([{"databaseId": 7}] if jobs else []))
 elif a[:2] == ["run", "view"]:
-    print(json.dumps({"jobs": [{"name": names[k], "conclusion": c} for k, c in (j.split("=") for j in jobs.split(","))]}))
+    pairs = [j.split("=") for j in jobs.split(",")]   # "macos=C": the three macOS jobs ended with C
+    print(json.dumps({"jobs": [{"name": names[n], "conclusion": c} for k, c in pairs for n in (macos_jobs if k == "macos" else (k,))]}))
 elif a[:2] == ["release", "create"]:
     open(a[a.index("--notes-file") + 1]).close()   # the script has changed directory: the path must still resolve
 elif a[:2] == ["release", "download"]:
@@ -213,6 +215,28 @@ class ReleaseScriptTests(unittest.TestCase):
             r = self.release("check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(f"(found: {found})", r.stdout)
+
+    def test_one_failed_macos_job_is_refused(self):
+        jobs = "linux=success,native=success,sanitize=failure,test=success"
+        for flag in ((), ("--allow-no-macos-ci",)):
+            self.assertIn("(macOS / sanitize)", self.refused("the macOS CI job for ", "check", V, *flag, FAKE_GH_JOBS=jobs))
+
+    def test_a_missing_macos_job_is_refused(self):
+        jobs = "linux=success,native=success,test=success"
+        self.assertIn(", macOS / sanitize (found: none)", self.refused("no successful macOS CI job", FAKE_GH_JOBS=jobs))
+        r = self.release("check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"NOTE: no successful macOS CI job for \w+, macOS / sanitize \(found: none\)")
+
+    def test_a_failure_is_not_waived_behind_a_missing_job(self):
+        jobs = "linux=success,native=cancelled,sanitize=failure,test=success"
+        err = self.refused("the macOS CI job for ", "check", V, "--allow-no-macos-ci", FAKE_GH_JOBS=jobs)
+        self.assertIn("(macOS / sanitize)", err)
+
+    def test_a_rerun_of_one_job_wins(self):
+        jobs = "linux=success,native=success,sanitize=failure,sanitize=success,test=success"
+        r = self.release("check", V, FAKE_GH_JOBS=jobs)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_refuses_when_origin_or_gh_cannot_be_read(self):
         self.refused("cannot read the CI runs with gh", FAKE_GH_JOBS="error")
