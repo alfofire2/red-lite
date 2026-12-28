@@ -47,7 +47,8 @@ MacBook Pro.
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
   6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.†
 - **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
-  and long contexts. For Qwen3-Next, llama.cpp is an oracle only, never linked; for Qwen4 it is also the default engine.
+  and long contexts. The native engines never link llama.cpp. The older launcher (`redlite serve MODEL` without
+  `--native`) runs it, and for Qwen4 it is the default engine.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): on an M4 Max, agent sessions decode 15–25 % faster with the same output (7–10 %
@@ -423,9 +424,9 @@ a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 
 **Does it work with coding agents and the OpenAI API?**
 Yes. `redlite serve --native` speaks the OpenAI chat API with tool calling (and, from 0.11.0, the Anthropic Messages
-API on `POST /v1/messages`), and `redlite setup-pi` configures the pi coding agent. On harder tasks Qwen3-Coder-Next
-at 2 bits passed 70 % against 83 % for the full-precision model
-(dev62).
+API on `POST /v1/messages`), and `redlite setup-pi` configures the pi coding agent. On four harder
+tasks (M4 Max, October 2026, dev62) Bartowski's 2-bit Qwen3-Coder-Next passed 14 of 20 runs; the full-precision
+Qwen3-Next-80B Instruct, a different model, passed 10 of 12 on Qwen's own API.
 
 **Is the output the same as the original model?**
 - **What the files are:** 2-bit quantizations (19.3 GB instead of 160 GB), so answers differ from the

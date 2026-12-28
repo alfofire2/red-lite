@@ -127,7 +127,7 @@ Measured on the M4 Pro 24 GiB, 4 GiB expert cache, six prompts:
 |---|---:|---:|---|
 | prefetch off vs on | 45.5 vs 29.5 | 29.2 vs 32.7 tok/s | **prefetch is worth 12 %** |
 | uniform slots vs slot size classes (dev37) | 39.3 vs 29.5 | +1.6 % | layers with smaller experts fit more of them |
-| cache-aware routing, λ = 0.5 (default with a bounded cache from dev51c to release 0.9.1) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
+| cache-aware routing, λ = 0.5 (default with a bounded cache from release 0.5.2 until 0.9.1 replaced it) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
 | uncached reads (`F_NOCACHE`) | 29.5 | no change | — |
 
 - **Prefetch:** applying the next layer's router to the current layer's input predicts most of the experts
@@ -135,7 +135,8 @@ Measured on the M4 Pro 24 GiB, 4 GiB expert cache, six prompts:
 - **Slot size classes:** with per-layer slot sizes the cache misses 25 % less often.
 - **Cache-aware routing:** prefers experts that are already loaded when the router's scores are close. It
   changes the output but no quality measure moved, so `redlite chat` used it with a bounded cache.
-  Since release 0.9.1 prompt lookup, which needs exact routing and gains more, has taken its place.
+  Since release 0.9.1 prompt lookup, which needs exact routing, has taken its place: 7 to 10 % faster than cache-aware
+  routing in coding-agent sessions (CF2, M4 Pro, October 2026), not measured on F2.
 
 **Smarter replacement than LRU does not pay.** On recorded routing traces, decayed-frequency and segmented LRU
 save at most 5 % of misses. Even a clairvoyant policy, which knows the future, would only halve them (34.7 vs
@@ -325,7 +326,7 @@ ones were run on a copy of this repository:
 - a four-prompt session.
 
 They separate the models:
-- full precision 83 %;
+- full precision, Qwen3-Next-80B Instruct on Qwen's API, 83 %;
 - Qwen3-Coder-Next at 2 bits 70 %;
 - F2 50 %.
 
@@ -533,7 +534,9 @@ a 131072 context and twice through llama.cpp, one after the other.
   ([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md)), and a third the next morning 6 of 10 at 86.5 tok/s (one answer cut
   at the client's output limit, one task out of time with all its tests passing;
   [REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md)): one sampled run is worth about two tasks either way.
-  llama.cpp is still faster in agent work.
+  llama.cpp still decodes code faster with two drafts. Over five later runs on each engine (27 and 28 December 2026) a
+  whole run took about the same time: 54.6 minutes native, 53.9 llama.cpp
+  ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md)).
 - **A text the machine has not read was slower than the published prompt speeds.** Every token needs sixteen rows
   of a 10.7 GiB table on disk, and opening the model pushed that table out of the page cache. With that fixed, a
   server just started reads a new 25,000-token text at about 990 tok/s where it read 820, and decodes it 5.6 % faster.
