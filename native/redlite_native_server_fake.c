@@ -166,7 +166,8 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
     }
     if (strcmp(last, "__drafts__") == 0) { result->drafts1 = 5; result->drafts2 = 2; result->kept1 = 3; result->kept2 = 1; }
     const double t_prefill = mono_ms();
-    for (unsigned t = 0; t < f->prefill_ms; t += 20u) { sleep_ms(20u); if (!emit(sink, "", 0)) break; }
+    /* by the clock, not by counting sleeps: on a busy Mac one of 20 ms can take several times that */
+    while (mono_ms() - t_prefill < (double)f->prefill_ms) { sleep_ms(20u); if (!emit(sink, "", 0)) break; }
     const double t_decode = mono_ms();
     result->prefill_ms = t_decode - t_prefill;
     const int fail_late = strcmp(last, "__fail_late__") == 0;
