@@ -265,6 +265,26 @@ class Qwen4Tests(unittest.TestCase):
         self.assertIn("--cache-mib 18432 --mtp --mtp-depth 2 --mtp-pmin1 0.7 --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
         self.assertNotIn("--api-key-file", text)
 
+    def test_the_memory_warning_below_40_gib(self):
+        """dev89 L2: the 70 % warning is not only for Macs of 40 GiB or more"""
+        def dry_run(ram_gib, *extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=ram_gib * GIB)), \
+                    mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "m.gguf"
+                model.write_bytes(b"x")
+                self.assertEqual(cli.main(["serve", "--qwen4", "--native", str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+        self.assertNotIn("warning", dry_run(24))
+        text = dry_run(24, "--context", "262144")
+        self.assertIn("warning: a full context of 262144 takes about 22 GiB", text)
+        self.assertIn("macOS may swap or the GPU may run out (lower --context, or --kv f16)", text)
+        self.assertNotIn("smaller --cache-mib", text)
+        self.assertIn("warning", dry_run(16))
+        self.assertIn("smaller --cache-mib", dry_run(24, "--context", "262144", "--cache-mib", "8192"))
+
     def test_idle_unload_needs_qwen4(self):
         for argv in (["serve", "--native", "--idle-unload", "30"], ["serve", "m.gguf", "--idle-unload", "30"]):
             with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as stop:

@@ -983,11 +983,13 @@ def _qwen4_cmd(args) -> list[str]:
         now, need = (qwen4_native_gib(n, cache, kv) for n in (min(context, QWEN4_NATIVE_STATE_STEP), context))
         print(f"[redlite] memory: about {now:.0f} GiB after a short conversation, about {need:.0f} GiB with the whole "
               f"context in use (the state grows in steps of {QWEN4_NATIVE_STATE_STEP} positions)")
-        if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
+        if need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
             print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
-                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
+                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: "
+                  f"{'' if big else 'macOS may swap or '}the GPU may run out (lower --context"
                   f"{', or --kv f16' if kv == 'f32' else ''}"
-                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
+                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''}"
+                  f"{', or a smaller --cache-mib' if args.cache_mib and not big else ''})")
         host = _open_host(args.host, key, args.extra)
         if host:
             _die(f"redlite-qwen4-server on {host} would answer anyone who reaches it: add --api-key-file FILE (the "
