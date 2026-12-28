@@ -81,13 +81,16 @@ by name.
 - `test_native_server_clients.py` is two files; the second half is `test_native_server_clients2.py`.
 
 **Measured** on the Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-28, in the worktree without built tools, each
-`make test` through the GPU job lock. **The hosted time is not measured yet.**
+`make test` through the GPU job lock.
 
 | `make test` | Wall clock | Tests, skipped |
 | --- | --- | --- |
 | before (one process), one run | 414 s | 708, 40 |
 | after the switch, before the split, one run | 168 s | 710, 40 (two tests of the CI step are new) |
 | after the split, ten runs in a row | 161 to 185 s | 710, 40 in each |
+
+**On the hosted runners**, one run each: the job `macOS / test` took 4 min 18 s on the pull request (run 52367422917)
+against 10 min 3 s on `main` before it (run 52364296088), the Linux job 5 min 38 s against 11 min 46 s.
 | one more, against the sanitized server (`REDLITE_SERVER_FAKE_BIN`) | 159 s | 710, 40 |
 
 The longest files in one run of the split suite: `test_worker.py` 74 s, `test_gpu_job.py` 72 s (alone),
@@ -123,7 +126,7 @@ Not checked: Python 3.10 (not on this Mac; the script's tests ran on 3.12.3 and 
 
 ## Scope boundary
 
-- Implemented: J1 to J4. J5 to J8 are not. J3 has not run on a hosted runner.
+- Implemented: J1 to J4. J5 to J8 are not.
 - Tested without a model on the Apple M4 Max 48 GiB, macOS 27.3.1: `local_ci.sh` against fake `ruff`, `make` and
   `python3` (`tests/test_local_ci.py`), `release.sh` against a fake `gh` (`tests/test_release_script.py`), the text
   of `ci.yml` (`tests/test_workflows.py`), the open times with the synthetic model,

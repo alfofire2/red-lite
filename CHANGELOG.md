@@ -14,7 +14,6 @@ Everything about Qwen4 was measured on the M4 Max 48 GiB with macOS 27.3.1, almo
 nothing in this release was measured on a 24 GiB Mac. The sections below are the work as it was written, not in order
 of date.
 
-
 **Website (dev89).** Corrected after three independent reviews (text, technique, design) on 2026-12-28.
 
 - **Text:** Qwen4 on 48 GB is named from the title on and has its download commands. llama.cpp is described as what
@@ -38,7 +37,9 @@ of date.
 `mcpServers` in the form of Claude Code's. Before, it had pi's shell and file tools only. The servers are tried before
 the task: one that does not connect then ends the call before the model is asked anything; one that fails later is
 not reported. A skill without a description, or one pi would leave out for another reason the launcher knows, is
-refused. The `--review` conversation gets neither.
+refused. The `--review` conversation gets neither. Run with Qwen4 on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-28), once
+each on the native server and on llama.cpp, with the tool through `codemode` and directly: all four runs used a skill
+and a tool of a small test server and wrote the right files.
 
 **Memory (dev88).** The memory of the Qwen4 native runtime's context (`docs/REDLITE_DEV88_MEMORY.md`), measured on the
 M4 Max 48 GiB on 2026-12-25 and 2026-12-26 with ISTA-DASLab IQ3_S at context 131072.

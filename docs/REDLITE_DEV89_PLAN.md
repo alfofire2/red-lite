@@ -117,8 +117,8 @@ the I and L pages; their sizes are given here only.
 | K3 | A literal <tool_call> in prose does not stop the stream | S | no | K2 (same branch) | merged, pull request 134 |
 | K4 | Retry advice and a request id on every answer | S | no | nothing | merged, pull request 134 |
 | K5 | A missing or null content of an assistant or tool message is empty text | S | no | nothing | merged, pull request 134 |
-| K6 | A fuzz stage that storms the queue, the readers and the unload | M | no | nothing; before K11 | in review |
-| K7 | A named tool is really called (Qwen4) | M | server check with one forced call, under 5 minutes | K1, K2 | in review |
+| K6 | A fuzz stage that storms the queue, the readers and the unload | M | no | nothing; before K11 | done, pull request 144 |
+| K7 | A named tool is really called (Qwen4) | M | server check with one forced call, under 5 minutes | K1, K2 | done, pull request 144 |
 | K8 | response_format and logprobs: refuse instead of silence | S | no | the owner's answer; better after K7 | waits for the owner |
 | K9 | Times and draft counts in the core's log line | S | no | nothing | merged, pull request 134 |
 | K10 | A side request does not cost a long conversation its state | M | state and unload checks, about 20 minutes (estimate) | C3 of dev88; its own measurement first | open |
@@ -142,7 +142,7 @@ the I and L pages; their sizes are given here only.
 | M8 | The draft head on Italian text, simulated | S | no, or about 10 minutes to generate the answers | nothing | open |
 | J1 | The hosted log says where the time goes | M | Metal test and local_ci.sh once; one hosted run | nothing | done, pull request 136 |
 | J2 | Three macOS jobs instead of one | M | local_ci.sh once; one hosted run | J1 | done, pull request 136 |
-| J3 | The Python test files side by side | M | no Metal; lock for about 20 minutes, then local_ci.sh | nothing (J1's list helps) | in review |
+| J3 | The Python test files side by side | M | no Metal; lock for about 20 minutes, then local_ci.sh | nothing (J1's list helps) | done, pull request 143 |
 | J4 | A Metal library compiled once per process in the tests | M | local_ci.sh and regress_m4.sh --quick; one hosted run | J1's figure at 1.5 s or more per open | done, pull request 139 |
 | J5 | Each K/V precision in one of the two builds on a pull request | S | local_ci.sh once; one hosted run | J4 stopped by its rule or by J1's; J2 | not needed: J4 was done |
 | J6 | The two extra Metal runs move to a manual or nightly run | M | no; one hosted run | J2 | waits for the owner |
