@@ -130,12 +130,33 @@ of the call.
 
   Nothing is broken after such a call, and a value may hold `<function=`. Open, for the plan's owner
   (`test_a_call_that_lost_its_tags_another_way_takes_the_next_one`).
+- **A value that quotes parameters can be cut, and its call is still sent** (XML formats). A quoted `</parameter>`
+  with `<parameter=` or a declared `<KEY>` after it ends the value, as the plan's decision 8 says. The rest of the
+  value then goes into an argument the model did not write, or replaces one when a key comes twice. When a later
+  quoted `</parameter>` has plain text after it, that argument runs on to the value's own closing tag: nothing is
+  broken after the call, and the call is sent. A `write` with the path `a.txt` and this content
+  (seen on the echo backend):
+
+  ```
+  Use:
+  <parameter=x>
+  1
+  </parameter>
+  <parameter=y>
+  2
+  </parameter>
+  The end.
+  ```
+
+  is sent with the content `Use:`, `<parameter=x>`, `1`, and an invented argument `y` that holds `2`, `</parameter>`,
+  `The end.`: a file with half its content. Before K2 this answer was text, so here K2 is worse than what it replaced.
+  Open, for the plan's owner (`test_a_value_that_quotes_parameters_is_cut_and_sent`).
 
 ### Tests
 
 New on 2026-12-28, besides those named above: a value cut at an example call, with one and with two quoted calls; a
 call that lost both closing tags, directly before a whole call, with prose between them, before a call without its
-`<tool_call>`, and after a whole one; the two known limits; text without a marker cut by `max_tokens`; a marker
+`<tool_call>`, and after a whole one; the three known limits; text without a marker cut by `max_tokens`; a marker
 behind a stop sequence; a marker after 16, 17 and 19 whole calls; the budget, by what is compared, by what is
 scanned, and as one for two calls. The first two run
 on both XML formats (Qwen3-Coder and Qwen4). The fuzz's live stage has thirteen more scripted outputs than before K2:

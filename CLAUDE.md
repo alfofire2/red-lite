@@ -297,6 +297,7 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    inside a value does not, an XML call never runs past a `<function=` that follows its first `</tool_call>`, and
    `<tool_call>` after a `</parameter>` ends the value and makes the call not whole. A value never runs from its first
    `</parameter>` past a `<function=` to a later one. `value_end` has one budget per answer (`VALUE_MAX_LOOKS`).
+   Not caught: a value that quotes `</parameter>` and then `<parameter=` can be cut there and its call sent.
    `sink_emit` captures from a marker only when `call_follows` sees `{` or `<function=` after it; an undecided marker
    waits in `pending`, and `scan_from` skips the markers that were text.
    Request ids (dev89): `answering`, thread-local, holds the number of the request the thread writes for

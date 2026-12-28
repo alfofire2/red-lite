@@ -152,7 +152,8 @@ multiplied the closing tags of an answer by the properties of a tool, and `<tool
 ends the value and makes the call not whole, because a call that had lost both closing tags took the next one into its
 argument. For the same reason a value ends at its first `</parameter>` when a `<function=` stands between that one and
 the one decision 8 would take. The step `test_an_unfinished_second_call_keeps_the_first` became
-`test_an_unfinished_second_call_sends_no_call`. The rules now, the accepted cases and the known limits are in
+`test_an_unfinished_second_call_sends_no_call`. Still open: by decision 8 a value that quotes parameters can be cut
+and its call sent, where it was text before K2. The rules now, the accepted cases and the known limits are in
 [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md), section K2.
 
 ## K3: A literal `<tool_call>` in prose does not stop the stream

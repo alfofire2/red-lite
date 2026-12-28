@@ -326,7 +326,8 @@ class ToolCallTests(unittest.TestCase):
                      lost + good.removeprefix("<tool_call>\n"),   # the next one lost its <tool_call>
                      lost + good + "\n" + good, lost + "Next.\n" + lost + good,
                      # a declared <KEY> after the next call's first </parameter> does not end the value either
-                     lost + "Next.\n" + good.replace("<parameter=query>", "<parameter=zz>\n1\n</parameter>\n<query>")):
+                     lost + "Next.\n" + good.replace("<parameter=query>", "<parameter=zz>\n1\n</parameter>\n<query>"),
+                     self.search_call("xml", "a </parameter> <tool_call> b")):   # accepted: a value that holds both
             self.no_answer_has_a_call({"xml": text, "qwen4": text})
 
     def test_a_call_that_lost_its_tags_another_way_takes_the_next_one(self):
@@ -335,6 +336,17 @@ class ToolCallTests(unittest.TestCase):
         inner = "<tool_call>\n<function=search>\n<parameter=query>\ny"
         for text, wanted in ((head + good, {"query": "x\n" + inner}),   # </parameter> is missing too
                              (head + "</parameter>\n<b>Next\n" + good, {"query": "x", "b": "Next\n" + inner})):
+            self.every_answer({"xml": text, "qwen4": text}, {"xml": "", "qwen4": ""}, [("search", wanted)])
+
+    def test_a_value_that_quotes_parameters_is_cut_and_sent(self):
+        """dev89, a known limit: a quoted </parameter> with a <parameter= or a declared <KEY> after it ends the value, and
+        the rest of the value becomes an argument, or is lost when a key comes twice. Text before K2."""
+        for quoted, wanted in (
+                ("Use:\n<parameter=x>\n1\n</parameter>\n<parameter=y>\n2\n</parameter>\nThe end.",
+                 {"query": "Use:\n<parameter=x>\n1", "y": "2\n</parameter>\nThe end."}),
+                ("Use:\n<query>\n1\n</parameter>\n<query>\n2\n</parameter>\nThe end.",
+                 {"query": "2\n</parameter>\nThe end."})):   # the key came twice: a reader keeps the last
+            text = self.search_call("xml", quoted)
             self.every_answer({"xml": text, "qwen4": text}, {"xml": "", "qwen4": ""}, [("search", wanted)])
 
     def test_a_quoted_whole_call_at_top_level_is_a_call(self):
