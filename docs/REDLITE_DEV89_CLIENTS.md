@@ -186,18 +186,48 @@ tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server an
 and its live stage with seeds 1, 2 and 3). The two SDK tests were not run here: the SDKs are not installed, so they
 were skipped, and they have not been seen to fail before the change.
 
+## K5: an assistant or tool message without content is empty text
+
+On `/v1/chat/completions`, an assistant message with `reasoning_content` and neither `content` nor calls, and a tool
+message with `content` null or missing, were a 400. A client sends its history again with every request, so every
+later request of that conversation would have failed too. No client was seen doing it.
+
+- For `assistant` and `tool`, a missing or null `content` is the empty string. The rendered prompt is the one of the
+  same history with `"content": ""`.
+- For `user`, `system` and `developer` it stays a 400, now with the words
+  `every message needs "content" (only an assistant or tool message may leave it out)`.
+- A content that is not a string, an array or null is refused as before.
+- `/v1/messages` is unchanged: it took a `tool_result` without content before this change.
+- A repeated `content` key: null after a string now gives empty text. Before, an assistant message kept the string.
+
+Tests: `test_an_empty_assistant_or_tool_message_is_accepted` (`tests/test_native_server_tools.py`): four histories on
+the three tool formats (JSON, XML, Qwen4), and one `/v1/messages` case. Before the change nine of the twelve failed
+with `400 != 200`; the assistant message with `content: null` and no calls was already accepted. The server's selftest
+row for a user message with null now looks for `content`, and the fuzz has one more seed with these forms.
+
+Run on 2026-12-28 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
+(`test_native_server*.py`, 202 tests, 17 skipped), `scripts/build_server.sh` with its selftest and fuzz,
+`scripts/build_qwen4_server.sh`, `redlite-server-fuzz` at its default iterations and `--stage live`, `ruff check redlite
+tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server and the fuzz (all server tests, the fuzz
+and the echo server's selftest).
+
+The rest of the study's item (`seed: -1`, `top_k: -1`, `max_tokens: -1`, `top_p: 0`, more than four stop sequences, a
+top-level `enable_thinking`) is not built: no client was shown to send those forms.
+
 ## Scope boundary
 
 - **Implemented:** the rules above, in the server core that both native servers share.
 - **Tested without a model:** with the echo backend and the server fuzz only.
 - **Not run:** no model and nothing on the GPU; `scripts/dev/local_ci.sh`, `make test`, `make native` and
-  `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite, K4's two SDK tests with it.
+  `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite, K4's two SDK tests with it. For
+  K5 too, the final checks and the SDK suite were not run here.
 - **K4's SDK acceptance is open.** The hosted CI does not run that suite either: it installs neither SDK, so its tests
   are skipped there and nothing fails. It has to be run by hand before the merge (`bash scripts/dev/sdk_venv.sh`, which
   downloads from PyPI, then `test_native_server_sdk.py` with `.deps/venv-sdk/bin/python`). Until then one load for one
   `create()` with the SDKs' default retries has not been seen, nor the three loads without this change.
 - **Not known:** how often a model writes any of these, or the marker in prose; whether llama.cpp's parser ends a value
-  at the same places; how often a queue of 16 fills (the plan found no such refusal in the logs it searched).
+  at the same places; how often a queue of 16 fills (the plan found no such refusal in the logs it searched); which real client sends an
+  assistant or tool message without content.
 
 ## Entries for shared files
 
@@ -220,6 +250,10 @@ were skipped, and they have not been seen to fail before the change.
 > call only when `{` or `<function=` follows it; otherwise it is streamed as text. A whole call quoted after such a
 > mention is now run; it was text before. Tested without a model.
 
+> **A message without content no longer ends a conversation (dev89).** In both native servers, an assistant or tool
+> message with a missing or null `content` is empty text on `/v1/chat/completions`; it was a 400 for a tool message,
+> and for an assistant message with neither content nor calls. Tested without a model.
+
 `CLAUDE.md`, item 5 of *Architecture*, after the tool arguments of the two XML formats:
 
 > Tool calls in the output (dev89): `parse_tool_calls` returns the whole calls the captured answer begins with and where
@@ -238,6 +272,6 @@ were skipped, and they have not been seen to fail before the change.
 
 `docs/README.md`, in the table:
 
-> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose, request ids and retry advice |
+> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose, request ids and retry advice, messages without content |
 
 `docs/ROADMAP.md` and `docs/WHAT_DID_NOT_WORK.md`: nothing.
