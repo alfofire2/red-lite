@@ -218,13 +218,60 @@ and the echo server's selftest).
 The rest of the study's item (`seed: -1`, `top_k: -1`, `max_tokens: -1`, `top_p: 0`, more than four stop sequences, a
 top-level `enable_thinking`) is not built: no client was shown to send those forms.
 
+## K9: times and draft counts in the core's log line
+
+`scripts/dev/agent_eval.py` read the native server's times and drafts from lines of `redlite-qwen4-server` with three
+patterns, so a changed word there made the numbers disappear without an error. The core's own line had no times, and
+nothing said how long a request waited.
+
+The line of a request, on both native servers, now ends with, for example (made-up numbers):
+
+```
+request 3: prompt=812 cached=640 completion=93 finish=stop queued_ms=1 prefill_ms=240 decode_ms=1210 drafts=60,21 kept=44,12
+```
+
+The line `client disconnected after N tokens` has the same tail. A failed request's line has none.
+
+- `queued_ms`: from the request read and parsed to the start of the generation. It includes loading the model again
+  after an idle unload.
+- `prefill_ms`, `decode_ms`: the backend's two times, 0 where it does not know. Both real servers give the values their
+  own lines print.
+- `drafts=first,second kept=first,second`: only when a first draft was made. `redlite-qwen4-server`: its passes, its
+  three-token passes and the drafts kept. `redlite-server`: its one-draft speculation's cycles and accepted drafts, with
+  0 for the second.
+- The new words come after `finish=...` and the words in brackets, so the older pattern `REQ` of `agent_eval.py` still
+  matches. `usage` is unchanged, and there is no `timings` object and no `/metrics` route.
+
+`agent_eval.py` reads the log in `native_times`. With at least one such line, `prompt_s`, `completion_s`,
+`draft_tokens` (first and second), `draft_accepted` and the new `queued_s` come from these lines, each a sum over the
+task's requests; otherwise from the old patterns, so old logs read as before. A run against `redlite-server` gets these
+numbers too now; before, that server's lines matched no pattern. The pattern wants the whole start of the line, because
+other lines of the log quote the model. The server's `/metrics` numbers still come first where there are any
+(llama-server).
+
+Tests: `test_the_log_line_has_the_times` (`tests/test_native_server_clients.py`) and
+`test_times_and_drafts_come_from_the_cores_line_or_from_the_old_lines` (`tests/test_agent_eval.py`); both failed before
+the change, the first because no line matched, the second with `has no attribute 'native_times'`. The echo backend times
+its two loops with its own clock. It also has a new special content, `__drafts__`, which the plan does not name: it
+reports fixed draft counts, so that the core's `drafts=... kept=...` words are tested against what a backend sets.
+
+Run on 2026-12-28 on the Apple M4 Max 48 GiB (macOS 27.3.1), without a model: all server tests
+(`test_native_server*.py`, 204 tests, 17 skipped), `test_agent_eval.py` (24 tests), `scripts/build_server.sh` with its
+selftest and fuzz, `scripts/build_qwen4_server.sh`, `redlite-server-fuzz` at its default iterations and `--stage live`,
+`ruff check redlite tests --select E9,F63,F7,F82`, and an ASan and UBSan build of the echo server and the fuzz (all
+server tests, the fuzz and the echo server's selftest).
+
+**Not seen:** a line written by `redlite-server` or `redlite-qwen4-server` with a model; their new assignments are
+compiled and were not run. The plan asks that the first agent run after the merge show `prompt_s` above 0: open.
+
 ## Scope boundary
 
-- **Implemented:** the rules above, in the server core that both native servers share.
-- **Tested without a model:** with the echo backend and the server fuzz only.
+- **Implemented:** the rules above, in the server core that both native servers share. For K9 also the two times and the
+  draft counts in the two real servers, and the reading of them in `scripts/dev/agent_eval.py`.
+- **Tested without a model:** with the echo backend and the server fuzz only; K9's reading of the log with made-up log text.
 - **Not run:** no model and nothing on the GPU; `scripts/dev/local_ci.sh`, `make test`, `make native` and
   `make sanitize` (left to the end of the chain); the OpenAI and Anthropic SDK suite, K4's two SDK tests with it. For
-  K5 too, the final checks and the SDK suite were not run here.
+  K5 and K9 too, the final checks and the SDK suite were not run here (`scripts/dev/sdk_venv.sh` downloads from PyPI).
 - **K4's SDK acceptance is open.** The hosted CI does not run that suite either: it installs neither SDK, so its tests
   are skipped there and nothing fails. It has to be run by hand before the merge (`bash scripts/dev/sdk_venv.sh`, which
   downloads from PyPI, then `test_native_server_sdk.py` with `.deps/venv-sdk/bin/python`). Until then one load for one
@@ -258,6 +305,10 @@ top-level `enable_thinking`) is not built: no client was shown to send those for
 > message with a missing or null `content` is empty text on `/v1/chat/completions`; it was a 400 for a tool message,
 > and for an assistant message with neither content nor calls. Tested without a model.
 
+> **Times in the server's log (dev89).** In both native servers the line of a request ends with `queued_ms`,
+> `prefill_ms`, `decode_ms` and, with speculation, `drafts=` and `kept=`; `scripts/dev/agent_eval.py` reads them and
+> records `queued_s` too. Tested without a model.
+
 `CLAUDE.md`, item 5 of *Architecture*, after the tool arguments of the two XML formats:
 
 > Tool calls in the output (dev89): `parse_tool_calls` returns the whole calls the captured answer begins with and where
@@ -274,8 +325,14 @@ top-level `enable_thinking`) is not built: no client was shown to send those for
 > (`handle_connection`, the worker, `ping_queued`, `turn_away`); a new thread that writes an answer must set it.
 > `send_response` and `sse_headers` send it as `request-id` and `x-request-id`.
 
+`CLAUDE.md`, item 5 of *Architecture*, after the request ids:
+
+> Log line (dev89): a request's line ends with ` queued_ms= prefill_ms= decode_ms=[ drafts=a,b kept=c,d]`, from
+> `rl_server_result` (a backend that does not know leaves 0); `QN_CORE` of `scripts/dev/agent_eval.py` reads exactly that
+> line, so a change of its words must change the pattern. New words go at its end (`REQ` stops at `finish=`).
+
 `docs/README.md`, in the table:
 
-> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose, request ids and retry advice, messages without content |
+> | [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text or an unfinished call follows them, closing tags inside a value, a marker in prose, request ids and retry advice, messages without content, times in the log |
 
 `docs/ROADMAP.md` and `docs/WHAT_DID_NOT_WORK.md`: nothing.
