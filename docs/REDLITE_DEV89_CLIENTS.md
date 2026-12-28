@@ -342,8 +342,8 @@ On the Apple M4 Max 48 GiB (macOS 27.3.1), on 2026-12-28, without a model:
   every token under ASan. It now grows its buffer by doubling, and one of the two tests has a shorter answer; the
   server core did not change.
 - **The SDK suite** ran with Python 3.12.3, openai 3.76.1 and anthropic 2.25.0: at `d4b8b26` (the tip of K4), after
-  the merge of `main` (`5e19310`), at `63fe37f` and at `4c0d738`; 17 tests each time, `OK`, none skipped. This closes K4's
-  acceptance: one load for one `create()` with the SDKs' default retries.
+  the merge of `main` (`5e19310`), at `63fe37f` and at `4c0d738`; 17 tests each time, `OK`, none skipped. This closes
+  K4's acceptance: one load for one `create()` with the SDKs' default retries.
 
 ## Scope boundary
 
