@@ -252,8 +252,8 @@ both runs ended normally, one solution passed its hidden check (16/16), the othe
 
 - **The launcher imports nothing from the folder it is started in.** Started with `python3 -m redlite.cli`, a
   project's own `random.py` or `calendar.py` ran inside `redlite` and could stop it; release 0.11.0 does. The
-  checkout's `bin/redlite`, the tarball's alias, the server `redlite delegate` starts and the Homebrew wrapper (from
-  the next formula on) now start it with `python3 -I -c`.
+  `bin/redlite` of the checkout and of the tarball, the server `redlite delegate` starts and the Homebrew wrapper
+  (from the next formula on) now start it with `python3 -I -c`.
 - **Launcher messages.** `--coder` without a Coder file names `redlite download coder` (and `coder-48gb`), not the
   Instruct download. `serve`, `run`, `bench` and `sweep` without the llama.cpp engines end in one line and exit 2
   instead of a traceback: `redlite bootstrap` in a source checkout, `redlite chat MODEL` and `redlite serve --native
@@ -443,6 +443,31 @@ record were of 2026-12-25, and six later pull requests changed the server core. 
 makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic` 2.25.0) and runs the suite in a step
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
+
+**Memory policy below 40 GiB (dev89).** Computed from the planner and tested with faked hardware; nothing here was
+measured on a Mac of 24, 32 or 36 GiB.
+
+- `redlite gpu-limit` gives a value that holds a 64K window with the half KV cache and, with the MTP head, MTP at 16K.
+  It counts the Qwen3-Coder-Next files too: with only one of them it used to find no model. On 32 and 36 GiB it sets
+  nothing and suggests `--cache-mib N`. `--boot` rewrites a daemon that holds a lower value; it lowers neither a higher
+  limit in force nor a higher value in the daemon. A tip names the limit that a longer context needs.
+- `redlite serve --qwen4 --native` warns about the memory of a full context below 40 GiB as well.
+- `redlite serve --qwen4` through llama.cpp, `redlite delegate` without `--native` and `redlite setup-pi --qwen4` use
+  at most 32768 positions there, where they took up to 262144 and 131072. pi is told 32768 also when a server with a
+  larger context is already running: pass `--context`.
+- On every Mac with a raised GPU limit, MTP is turned off when it does not fit, also with `--batch`, and the prompt is
+  read in chunks of 512 when nothing fits.
+- A test of the development job lock (`tests/test_gpu_job.py`) took a slow job of one round for the next round's and
+  failed once on GitHub (2026-12-28). The lock was right, the test is corrected.
+
+**Install and release (dev89).**
+
+- **The release tarball has a `redlite` command** in `bin/` (Python 3.10 or later), in place of the shell alias; a
+  symbolic link to it works. It uses the engines of its own folder, also with older ones first on PATH.
+- **A missing native engine is named**, with `make native` in a checkout, and PATH or `brew reinstall redlite` in an
+  installed copy.
+- `scripts/release.sh` refuses a tarball without that command, and a README whose install commands name another
+  version or none. The tarball no longer carries macOS's `._` files.
 
 **CI (dev89).** The hosted macOS job is three jobs, `macOS / native`, `macOS / sanitize` and `macOS / test`, and
 `scripts/release.sh` wants all three. `scripts/dev/local_ci.sh [STEP...]` runs the steps it is asked for.

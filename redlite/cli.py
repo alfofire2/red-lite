@@ -6,6 +6,7 @@ import json
 import os
 import platform
 from pathlib import Path
+import plistlib
 import shlex
 import shutil
 import signal
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import ALIASES, VARIANTS, resolve_variant
-from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
+from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, QWEN4_SMALL_CONTEXT, native_defaults, native_mtp_max_context,
                       native_plan_context, plan_for, qwen4_context, qwen4_models, qwen4_table, refuse_qwen4,
                       resolve_qwen4_model, select_coder_model, select_native_model, select_qwen4_model,
                       select_qwen4_native_model)
@@ -314,6 +315,10 @@ def cmd_setup_pi(args) -> int:
     qwen4 = getattr(args, "qwen4", False)
     name = "redlite-qwen4" if qwen4 else "redlite"
     context = args.context or (262144 if qwen4 else 65536)
+    # dev89: it must agree with the server's window; of another Mac's server this one does not know the memory
+    if (qwen4 and not args.context and args.base_url is None and _loopback(args.host)
+            and detect(ROOT).ram_bytes / GIB < 40):
+        context = QWEN4_SMALL_CONTEXT
     base = None
     if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
         base = args.base_url.rstrip("/")
@@ -523,34 +528,70 @@ def _mtp_for(model, cache_mib, args, quiet: bool = False) -> str | None:
 GPU_LIMIT_DAEMON = Path("/Library/LaunchDaemons/com.redlite.gpulimit.plist")   # dev55b: sets the limit at boot
 
 
+def _gpu_limit_files(model=None) -> list:
+    """(path, residency) of the files a GPU limit is computed for: `model`, or every 24 GiB native file in models/"""
+    from .planner import NATIVE_CODER_SMALL, NATIVE_SMALL_MODELS, native_residency
+    paths = [Path(model)] if model is not None else [
+        NATIVE_MODELS_DIR / n for n in NATIVE_SMALL_MODELS + NATIVE_CODER_SMALL if (NATIVE_MODELS_DIR / n).is_file()]
+    return [(p, res) for p in paths if (res := native_residency(p)) is not None]
+
+
+def _gpu_limit_cap(hw) -> int:
+    return int(hw.ram_bytes // (1024 * 1024)) - 2048 - 1   # cmd_gpu_limit refuses RAM - 2048 itself
+
+
+def _default_limit_advice(hw, model=None, command: str = "", context: int = 4096) -> str | None:
+    """dev89: below 40 GiB, when by their size all these files may fit at macOS's default limit (32 and 36 GiB), what to
+    try instead of raising the limit; None otherwise. Not measured: that default is not known on these Macs."""
+    from .planner import NATIVE_CODER_SMALL, native_full_residency_fits
+    files = _gpu_limit_files(model)
+    if hw.ram_gib >= 40 or not files or not all(
+            native_full_residency_fits(hw.ram_bytes, res, context=context) for _, res in files):
+        return None
+    path, res = files[0]
+    if command and path.name in NATIVE_CODER_SMALL:   # `redlite chat` alone does not look for a coder file
+        command += "--coder "
+    return (f"by its size every expert of {path.name} may fit at the default limit on this Mac (not measured on one): "
+            f"try {command}--cache-mib {res.cache_mib}")
+
+
 def _gpu_limit_need(hw, model=None) -> tuple[int, int | None] | None:
     """dev51: (GPU limit full residency needs, the same with MTP when its head is in models/) on a Mac below 40 GiB
-    where it fits under RAM - 2 GiB; None otherwise. `model` defaults to the first small native model in models/."""
-    from .planner import NATIVE_MTP_FILE, NATIVE_SMALL_MODELS, native_full_residency_mib, native_residency
-    if model is None:
-        model = next((NATIVE_MODELS_DIR / n for n in NATIVE_SMALL_MODELS if (NATIVE_MODELS_DIR / n).is_file()), None)
-    if hw.ram_gib >= 40 or model is None:
+    where it fits under RAM - 2 GiB; None otherwise. `model` defaults to every 24 GiB native file in models/.
+    dev89: the value covers a 4K context with the float KV cache and a 64K one with the half cache; with MTP also 16K,
+    and 32K with the half cache, in chunks of 512."""
+    from .planner import NATIVE_MTP_FILE, native_full_residency_mib
+    files = _gpu_limit_files(model)
+    if hw.ram_gib >= 40 or not files or _default_limit_advice(hw, model):
         return None
-    res = native_residency(model)
-    if res is None:
-        return None
-    need = native_full_residency_mib(res)
-    head = NATIVE_MODELS_DIR / NATIVE_MTP_FILE
-    need_mtp = native_full_residency_mib(res, mtp=True) if head.is_file() else None
-    if need > hw.ram_bytes / (1024 * 1024) - 2048:
-        return None
-    return need, need_mtp
+    cap = _gpu_limit_cap(hw)
+    head = (NATIVE_MODELS_DIR / NATIVE_MTP_FILE).is_file()
+    needs, mtp_needs = [], []
+    for path, res in files:
+        need = max(native_full_residency_mib(res, 4096, 2048, kv_half=False),
+                   native_full_residency_mib(res, 65536, 512, kv_half=True))
+        if need > cap:
+            continue
+        needs.append(min(need + 200, cap))
+        need = native_full_residency_mib(res, 4096, 2048, mtp=True, kv_half=False)
+        if head and "Qwen3-Next-80B-A3B-Instruct" in path.name and need <= cap:
+            mtp_needs.append(min(max(need + 200, 21741), cap))   # 21741: what dev55 ran with on the M4 Pro
+    return (max(needs), max(mtp_needs, default=None)) if needs else None
 
 
 def _no_gpu_limit_reason(hw) -> str:
     """dev82: why `redlite gpu-limit` has nothing to set on this Mac"""
-    from .planner import NATIVE_SMALL_MODELS, native_full_residency_mib, native_residency
+    from .planner import native_full_residency_mib
     if hw.ram_gib >= 40:
         return "No GPU limit to set: on a Mac with 40 GiB or more every expert stays resident at the default limit."
-    model = next((NATIVE_MODELS_DIR / n for n in NATIVE_SMALL_MODELS if (NATIVE_MODELS_DIR / n).is_file()), None)
-    res = native_residency(model) if model else None
-    if res is None:
+    files = _gpu_limit_files()
+    if not files:
         return f"No GPU limit to set: no 24 GiB native model in {NATIVE_MODELS_DIR} (redlite download 24gb)."
+    advice = _default_limit_advice(hw, command="redlite chat ")
+    if advice:
+        lower = " (redlite gpu-limit --off removes the one in force)" if gpu_wired_limit_mib() else ""
+        return f"No GPU limit to set{lower}: {advice}."
+    model, res = files[0]
     return (f"No GPU limit to set: every expert of {model.name} needs {native_full_residency_mib(res)} MiB, more than this "
             f"Mac's {hw.ram_gib:.0f} GiB leave after 2 GiB for macOS. Red Lite streams the experts from the SSD here "
             "(bounded expert cache).")
@@ -567,24 +608,50 @@ def _print_gpu_advice(hw, wired: int) -> None:
     """dev51: on Macs where full residency does not fit by default, the GPU limit that would allow it."""
     target = _gpu_limit_need(hw)
     if target is None:
+        advice = _default_limit_advice(hw, command="redlite chat ")
+        if advice and not wired:
+            print(advice)
         return
     need, need_mtp = target
     print(f"Full residency: needs a GPU limit of {need} MiB"
           + (f" ({need_mtp} MiB with MTP)" if need_mtp else "")
-          + f"; now {'OK' if wired >= need else 'not enabled'}")
+          + f"; now {'OK' if wired >= need else f'{wired} MiB' if wired else 'not enabled'}")
     if wired < need:
         print("  enable until reboot: redlite gpu-limit   (at every boot: redlite gpu-limit --boot)")
 
 
-def _gpu_limit_tip(hw, model, cache_mib) -> None:
-    """dev79: with a bounded cache on a Mac where a raised GPU limit would hold every expert, say how to raise it"""
-    from .planner import native_residency
-    if _full_residency(native_residency(model), cache_mib):
+def _at_context(args) -> str:
+    parallel = getattr(args, "parallel", 1) or 1
+    return f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
+
+
+def _gpu_limit_tip(hw, model, cache_mib, args, context: int) -> None:
+    """dev79: with a bounded cache on a Mac where a raised GPU limit would hold every expert, say how to raise it.
+    `context`: the positions of all parallel requests (native_plan_context)"""
+    from .planner import NATIVE_BOUNDED_CACHE_MIB, native_full_residency_mib, native_residency
+    res = native_residency(model)
+    if _full_residency(res, cache_mib):
         return
     target = _gpu_limit_need(hw, model)
-    if target is not None and gpu_wired_limit_mib() < target[0]:
-        print("[redlite] tip: `redlite gpu-limit` raises the GPU memory limit so every expert stays resident "
+    wired = gpu_wired_limit_mib()
+    if target is None:
+        advice = _default_limit_advice(hw, model, context=context)
+        if advice and not wired and str(cache_mib) == str(NATIVE_BOUNDED_CACHE_MIB):
+            print(f"[redlite] tip: {advice}")
+        return
+    if wired < (value := target[1] or target[0]):   # below what `redlite gpu-limit` sets
+        # without a value the command looks at its own list of files in models/ only
+        known = any(Path(model).resolve() == p.resolve() for p, _ in _gpu_limit_files())
+        print(f"[redlite] tip: `redlite gpu-limit{'' if known else f' --mib {value}'}` raises the GPU memory limit so every expert stays resident "
               "(on a 24 GiB M4 Pro, 36 -> 59 tok/s)")
+        return
+    # dev89: at or above that value and still too low for this context
+    cap = _gpu_limit_cap(hw)
+    full, half = (native_full_residency_mib(res, context, 512, kv_half=h) for h in (False, True))
+    need = half if args.kv == "f16" or (args.kv is None and full > cap) else full
+    if wired < need <= cap:
+        print(f"[redlite] tip: every expert at {_at_context(args)} needs a GPU limit of {need} MiB: "
+              f"redlite gpu-limit --mib {need}")
 
 
 def _half_kv_makes_full(hw, model, context) -> bool:
@@ -613,6 +680,15 @@ GPU_LIMIT_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def _daemon_limit_mib() -> int:
+    """the limit the LaunchDaemon sets at boot; 0 when there is none or its file cannot be read"""
+    try:
+        argv = plistlib.loads(GPU_LIMIT_DAEMON.read_bytes())["ProgramArguments"]
+        return next(int(a.split("=", 1)[1]) for a in argv if a.startswith("iogpu.wired_limit_mb="))
+    except Exception:   # any unreadable file is rewritten
+        return 0
+
+
 def cmd_gpu_limit(args) -> int:
     """dev79: raise macOS's GPU memory limit (iogpu.wired_limit_mb) to what full residency needs, with sudo; --boot also
     installs the LaunchDaemon of dev55b, --off restores the macOS default and removes it. A ceiling, not a reservation."""
@@ -625,20 +701,24 @@ def cmd_gpu_limit(args) -> int:
         plist = None
     else:
         target = args.mib
+        live = False   # the limit in force is enough: only the daemon is written
         if target is None:
             need = _gpu_limit_need(hw)
             if need is None:
                 _die(_no_gpu_limit_reason(hw) + " Pass --mib N to set one anyway.")
             target = need[1] or need[0]
             now = gpu_wired_limit_mib()
-            if now >= target and (not args.boot or GPU_LIMIT_DAEMON.is_file()):
+            if now >= target and (not args.boot or _daemon_limit_mib() >= target):
                 print(f"[redlite] GPU limit already {now} MiB, enough for every expert (needs {target}); nothing to do")
                 return 0
+            if args.boot:   # dev89: a higher value, in force or in the daemon, is never lowered
+                target = min(max(target, now, _daemon_limit_mib()), _gpu_limit_cap(hw))
+                live = now >= target
         if target < 1024:
             _die(f"--mib {target}: give the limit in MiB (redlite gpu-limit --off restores the macOS default)")
         if target >= hw.ram_bytes / (1024 * 1024) - 2048:
             _die(f"{target} MiB leaves less than 2 GiB of RAM to macOS; refusing.")
-        cmds = [["sudo", "/usr/sbin/sysctl", f"iogpu.wired_limit_mb={target}"]]
+        cmds = [] if live else [["sudo", "/usr/sbin/sysctl", f"iogpu.wired_limit_mb={target}"]]
         plist = GPU_LIMIT_PLIST.format(mib=target) if args.boot else None
         print(f"[redlite] GPU memory limit {target} MiB: a ceiling, the memory stays free for other apps when Red Lite "
               "is not running", flush=True)
@@ -668,23 +748,25 @@ ROUTE_CACHE_BIAS_DEFAULT = "0.5"
 def _gpu_tuning(model, cache_mib, args, context: int):
     """dev55: (prefill chunk, MTP head) for this run. Under a raised GPU limit at full residency the chunk and MTP are
     chosen so the measured need (planner.native_full_residency_mib) fits; otherwise the defaults stand."""
-    from .planner import native_gpu_plan, native_residency
+    from .planner import native_full_residency_mib, native_gpu_plan, native_residency
     head = _mtp_for(model, cache_mib, args, quiet=True)
     wired = gpu_wired_limit_mib()
     res = native_residency(model)
     full = _full_residency(res, cache_mib)
     batch = args.batch
-    parallel = getattr(args, "parallel", 1) or 1
-    where = f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
-    if wired > 0 and full and batch is None:
-        plan = native_gpu_plan(res, wired, context, head is not None)
-        if plan is not None:
-            batch, use_mtp = plan
-            if head and not use_mtp:
-                print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
-                head = None
-            if batch != 2048:
-                print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
+    where = _at_context(args)
+    if wired > 0 and full:
+        # dev89: also with --batch, and when nothing fits (the need is an estimate: the run is not refused)
+        plan = native_gpu_plan(res, wired, context, head is not None, batch)
+        batch, use_mtp = plan or (batch or 512, False)
+        if head and not use_mtp:
+            print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
+            head = None
+        if args.batch is None and batch != 2048:
+            print(f"[redlite] prefill chunks of {batch} tokens " +
+                  (f"to fit the GPU limit ({wired} MiB) at {where}" if plan else
+                   f"(the GPU limit, {wired} MiB, is below the {native_full_residency_mib(res, context, batch)} MiB "
+                   f"estimated at {where})"))
     if wired == 0 and full and head:   # dev64: at the default limit, MTP must fit the RAM rule at this context too
         from .planner import native_full_residency_fits
         if not native_full_residency_fits(detect(Path(model).parent).ram_bytes, res, 0, context, mtp=True):
@@ -798,7 +880,7 @@ def cmd_chat(args) -> int:
         cache_mib = defaults.cache_mib
         print(f"[redlite] expert cache {cache_mib} MiB ({defaults.reason}); override with --cache-mib")
     _small_mac_note(hw)
-    _gpu_limit_tip(hw, model, cache_mib)
+    _gpu_limit_tip(hw, model, cache_mib, args, args.context)
     batch, mtp = _gpu_tuning(model, cache_mib, args, args.context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
@@ -810,8 +892,8 @@ def cmd_chat(args) -> int:
             batch=batch, json_stats=args.json, min_p=args.min_p,
             mtp=mtp, steer=_steer_args(args), mtp_max_context=native_mtp_max_context(hw.ram_bytes), lookup=lookup,
         )
-    except FileNotFoundError:
-        _die("Native Red Lite runtime not built. Run: make native")
+    except FileNotFoundError as e:
+        _die(str(e))
 
 
 # dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
@@ -894,7 +976,7 @@ def _qwen4_cmd(args) -> list[str]:
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
     if args.kv and not getattr(args, "native", False):
         _die("--kv with --qwen4 is an option of the native server: add --native")
-    context = args.context or qwen4_context(model)
+    context = args.context or qwen4_context(model, hw.ram_bytes)
     ple = qwen4_table(model, NATIVE_MODELS_DIR)
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
@@ -924,11 +1006,13 @@ def _qwen4_cmd(args) -> list[str]:
         now, need = (qwen4_native_gib(n, cache, kv) for n in (min(context, QWEN4_NATIVE_STATE_STEP), context))
         print(f"[redlite] memory: about {now:.0f} GiB after a short conversation, about {need:.0f} GiB with the whole "
               f"context in use (the state grows in steps of {QWEN4_NATIVE_STATE_STEP} positions)")
-        if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
+        if need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
             print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
-                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
+                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: "
+                  f"{'' if big else 'macOS may swap or '}the GPU may run out (lower --context"
                   f"{', or --kv f16' if kv == 'f32' else ''}"
-                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
+                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''}"
+                  f"{', or a smaller --cache-mib' if args.cache_mib and not big else ''})")
         host = _open_host(args.host, key, args.extra)
         if host:
             _die(f"redlite-qwen4-server on {host} would answer anyone who reaches it: add --api-key-file FILE (the "
@@ -937,9 +1021,8 @@ def _qwen4_cmd(args) -> list[str]:
             return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
                                            cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv,
                                            args.idle_unload)
-        except FileNotFoundError:
-            _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
-                 "scripts/build_qwen4_server.sh)")
+        except FileNotFoundError as e:
+            _die(str(e))
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
@@ -1084,7 +1167,9 @@ def cmd_delegate(args) -> int:
         if not Path(kw["state_dir"]).is_dir():
             _die(f"--state-dir {args.state_dir}: not a directory")
     if kw["context"] is None:
-        kw["context"] = qwen4_native_context(detect(ROOT).ram_bytes) if args.native else 131072
+        ram = detect(ROOT).ram_bytes
+        kw["context"] = (qwen4_native_context(ram) if args.native
+                         else 131072 if ram / GIB >= 40 else QWEN4_SMALL_CONTEXT)
     kw.update(native=args.native, api_key_file=_api_key_file(args))
     if served:
         given = [flag for flag, value in (("--build", args.build), ("--context", args.context), ("--native", args.native),
@@ -1175,7 +1260,7 @@ def _serve_native(args) -> int:
         cache_mib = defaults.cache_mib
         print(f"[redlite] expert cache {cache_mib} MiB ({defaults.reason}); override with --cache-mib")
     _small_mac_note(hw)
-    _gpu_limit_tip(hw, model, cache_mib)
+    _gpu_limit_tip(hw, model, cache_mib, args, plan_context)
     batch, mtp = _gpu_tuning(model, cache_mib, args, plan_context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
@@ -1194,8 +1279,8 @@ def _serve_native(args) -> int:
             batch=batch, dry_run=args.dry_run, mtp=mtp, mtp_max_context=native_mtp_max_context(hw.ram_bytes),
             steer=_steer_args(args), parallel=args.parallel, lookup=lookup, api_key_file=key,
         )
-    except FileNotFoundError:
-        _die("Native Red Lite server not built. Run: make native")
+    except FileNotFoundError as e:
+        _die(str(e))
 
 
 def cmd_bench(args) -> int:
@@ -1269,7 +1354,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
 
-    s = sub.add_parser("gpu-limit", help="Raise the GPU memory limit so every expert stays resident (Macs below 40 GiB, sudo)")
+    s = sub.add_parser("gpu-limit", help="Raise the GPU memory limit so every expert stays resident (Macs below 40 GiB, sudo)",
+                       description="Raise the GPU memory limit so every expert stays resident (Macs below 40 GiB, sudo). "
+                                   "The value covers one request at a time, not serve --parallel 2.")
     s.add_argument("--boot", action="store_true", help="also set it at every boot (installs a LaunchDaemon)")
     s.add_argument("--off", action="store_true", help="restore the macOS default and remove the LaunchDaemon")
     s.add_argument("--mib", type=int, default=None, help="the limit in MiB (default: what full residency needs)")
@@ -1305,7 +1392,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "(\"apiKey\": \"!head -n 1 FILE\"), the key itself is not written to models.json")
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
     s.add_argument("--context", type=int, default=None,
-                   help="the --context the server runs with (default 65536; --qwen4: 262144)")
+                   help="the --context the server runs with (default 65536; --qwen4: 262144, or 32768 on a Mac under 40 GiB "
+                        "of RAM when the server is on it, that is --host a loopback address and no --base-url)")
     s.add_argument("--qwen4", action="store_true",
                    help="write the provider redlite-qwen4 for redlite serve --qwen4 (with or without --native) instead")
     s.set_defaults(func=cmd_setup_pi)
@@ -1376,7 +1464,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
                                  "best build for this Mac)",
                    context_help="context positions (default: the plan's; --native 4096; --qwen4 the build's, 262144 for "
-                                "UD-Q4_K_XL; --qwen4 --native 131072, 65536 below 40 GiB of RAM)")
+                                "UD-Q4_K_XL, at most 32768 below 40 GiB of RAM; --qwen4 --native 131072, 65536 below 40 GiB)")
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
@@ -1478,8 +1566,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=_env_number("REDLITE_PORT", "--port", "a number") or 8080,
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=None,
-                   help="context of a server this command starts, and the window pi is told (default 131072; with "
-                        "--native on a Mac under 40 GiB of RAM 65536; with a running server that has less, pass its value)")
+                   help="context of a server this command starts, and the window pi is told (default 131072; on a Mac "
+                        "under 40 GiB of RAM 32768, with --native 65536; with a running server that has less, pass its "
+                        "value)")
     s.add_argument("--native", action="store_true", default=os.environ.get("REDLITE_DELEGATE_NATIVE") == "1",
                    help="a server this command starts is Red Lite's own (redlite serve --qwen4 --native), not llama.cpp "
                         "(default: REDLITE_DELEGATE_NATIVE=1)")

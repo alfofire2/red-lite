@@ -1,7 +1,7 @@
 # dev89: the time the CI takes
 
-Track J of [REDLITE_DEV89_PLAN_J_CI.md](REDLITE_DEV89_PLAN_J_CI.md). J1 and J2 are implemented. **No hosted run
-has been made with them yet**: every hosted figure below is open and says so.
+Track J of [REDLITE_DEV89_PLAN_J_CI.md](REDLITE_DEV89_PLAN_J_CI.md). J1 and J2 are implemented. The hosted
+figures below are of their first complete run, 52326569600 of 2026-12-28 on pull request 136 (`macos-latest`).
 
 ## J1: the hosted log says where the time goes
 
@@ -26,14 +26,20 @@ pipelines 0; pipelines, pool pipelines and specialized 1 each; rest 8. The sum o
 open: 4 ms. The first open took 598 ms (engine 262, prefill 88, qwen4 89, pool 94, rest 52). Without the variable:
 no `[redlite open]` line. This Mac keeps what it has compiled, so these figures say nothing about the hosted runner.
 
-**Not yet run (hosted):**
+**On the hosted runner** (one run, the 69 opens before the half-precision suite):
 
-- The median open by part on the hosted macOS runner: not yet run.
-- The verdict on J4: not yet decided. The rule: the sum of all parts but "rest" per open, median over the second and
-  later opens of the plain suite (the `make native` log of the native job). At least 1.5 s: do J4. Under 1.5 s: J4 is
-  stopped and J5 is done. The step prints that figure for the native log.
-- The ten slowest Python tests: not yet run. They are the largest figures under `== test:` in the silences step of
-  the test job.
+- Median per open in ms, native job: total 4523; the five libraries 0 to 1 each; pipelines 1036, pool pipelines 2372,
+  specialized 637, verify pipelines 545, rest 31. The sanitize job is alike: total 4437.
+- **The verdict on J4: do it.** The rule was: the sum of all parts but "rest" per open, median over the second and
+  later opens of the plain suite in the native job, at least 1.5 s. It is 4.4 s. These 69 opens add up to 316 s of the
+  native job's 16 minutes, and the half-precision suite after them opens the backend 65 times more. The libraries cost
+  nothing after the first open; the pipelines are made again each time.
+- The ten slowest Python tests (`== test:` in the silences step), in seconds:
+  `test_no_ping_when_text_went_out_less_than_ping_ms_ago` 23,
+  `test_a_failed_load_is_an_error_and_the_next_request_tries_again` 12, `test_a_call_with_its_own_timeout_gets_more`
+  10, `test_a_stream_that_arrives_while_unloaded_is_pinged_and_answered` 10, `test_refusal_lines_are_cut_and_limited`
+  10, `test_storm` 10, `test_each_request_in_flight_has_its_own_id` 8, `test_one_job_at_a_time` 8,
+  `test_pings_while_a_tool_call_is_written` 7, `test_health_answers_while_a_count_runs` 7 (two more took 7).
 
 ## J2: three macOS jobs instead of one
 
@@ -50,9 +56,10 @@ no `[redlite open]` line. This Mac keeps what it has compiled, so these figures 
   the flag and a note that names it.
 - `scripts/package_release.sh` runs the staged `redlite-qwen4 selftest` only with `--no-build`.
 
-**Not yet run (hosted):** that the three jobs are green, their times (the plan expects the longest near 18 minutes
-on a pull request), the option tests with 0 skipped in the native job, and whether the three jobs start together or
-wait for each other (compare the start times of the first two runs).
+**On the hosted runner** (the same run): native 16 min 20 s, sanitize 20 min 9 s, test 7 min 47 s; the one job
+before took 41 to 47 minutes on a pull request. The option tests ran in the native job, 10 tests, none skipped. The
+three jobs did not start together: GitHub found no machine for native and test at first ("not acquired"), and it took
+two reruns, so the run ended an hour after its first macOS job was offered. No run on `main` is recorded here yet.
 
 **Branch protection** (looked up on 2026-12-28): `main` has no protection and no ruleset, so GitHub requires no job
 by name.
@@ -63,7 +70,6 @@ by name.
 - Tested without a model on the Apple M4 Max 48 GiB, macOS 27.3.1: `local_ci.sh` against fake `ruff`, `make` and
   `python3` (`tests/test_local_ci.py`), `release.sh` against a fake `gh` (`tests/test_release_script.py`), the text
   of `ci.yml` (`tests/test_workflows.py`), the open times with the synthetic model.
-- Not run: the workflow itself on GitHub, so the matrix, the two new steps and the `if:` of the packaging have only
-  been read and, for the shell and Python of the steps that read logs, tried by hand on local logs.
-  `scripts/package_release.sh` was not run with the changed line.
-- Measured: nothing on a hosted runner. The local open times above are a field observation.
+- Hosted: one run on a pull request, all four jobs green. Not run there yet: the packaging step, which only `main` and
+  a manual run have. `scripts/package_release.sh` with the changed line was run on the M4 Max (2026-12-28).
+- Measured: the times above, each in one run on shared machines. The local open times are a field observation.

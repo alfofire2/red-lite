@@ -223,11 +223,13 @@ NATIVE_GPU_BASE_MIB = 580                       # pool, scratch and buffers abov
 NATIVE_KV_MIB_PER_POS = 48.0 / 1024.0           # 12 attention layers x K,V x 512 floats per position
 
 
-def native_kv_mib_per_pos() -> float:
+def native_kv_mib_per_pos(half: bool | None = None) -> float:
     """dev75: KV cache MiB per position: 48 KiB, or 24 KiB with the half cache (RL_KV_F16=1, set by --kv f16; the
-    native binaries read the same variable)"""
+    native binaries read the same variable). dev89: `half` decides instead of the variable."""
     import os
-    return NATIVE_KV_MIB_PER_POS / 2 if os.environ.get("RL_KV_F16") == "1" else NATIVE_KV_MIB_PER_POS
+    if half is None:
+        half = os.environ.get("RL_KV_F16") == "1"
+    return NATIVE_KV_MIB_PER_POS / 2 if half else NATIVE_KV_MIB_PER_POS
 NATIVE_BATCH_MIB_PER_TOKEN = 572.0 / 1536.0     # prefill scratch per token of chunk above 512 (2048: +572 MiB)
 NATIVE_MTP_MIB = 1787                           # the resident MTP block (Q8_0 head file)
 # dev31: native models in preference order (better quality first); `redlite chat` without a model path takes the
@@ -276,9 +278,11 @@ def native_residency(model_path: str | Path) -> NativeResidency | None:
     return NativeResidency(-(-total // (1024 * 1024)), max(0, size - emap.total_routed_payload_bytes))
 
 
-def native_full_residency_mib(residency: NativeResidency, context: int = 4096, batch: int = 2048, mtp: bool = False) -> int:
+def native_full_residency_mib(residency: NativeResidency, context: int = 4096, batch: int = 2048, mtp: bool = False,
+                              kv_half: bool | None = None) -> int:
     """GPU memory full residency needs (dev55 model): the value to give iogpu.wired_limit_mb."""
-    need = (residency.cache_mib + residency.dense_bytes / (1024 * 1024) + NATIVE_GPU_BASE_MIB + context * native_kv_mib_per_pos()
+    need = (residency.cache_mib + residency.dense_bytes / (1024 * 1024) + NATIVE_GPU_BASE_MIB
+            + context * native_kv_mib_per_pos(kv_half)
             + max(0, batch - 512) * NATIVE_BATCH_MIB_PER_TOKEN + (NATIVE_MTP_MIB if mtp else 0))
     return int(-(-need // 1))
 
@@ -304,11 +308,13 @@ def native_plan_context(context: int, parallel: int = 1) -> int:
     return context * parallel + round(NATIVE_SLOT_STATE_MIB / native_kv_mib_per_pos()) * (parallel - 1)
 
 
-def native_gpu_plan(residency: NativeResidency, wired_mib: int, context: int, mtp_available: bool) -> tuple[int, bool] | None:
-    """dev55: under a raised GPU limit, the (prefill chunk, MTP) that fits, preferring MTP, then 2048-token chunks."""
-    for batch, mtp in ((2048, True), (512, True), (2048, False), (512, False)):
-        if (mtp_available or not mtp) and native_full_residency_mib(residency, context, batch, mtp) <= wired_mib:
-            return batch, mtp
+def native_gpu_plan(residency: NativeResidency, wired_mib: int, context: int, mtp_available: bool,
+                    batch: int | None = None) -> tuple[int, bool] | None:
+    """dev55: under a raised GPU limit, the (prefill chunk, MTP) that fits, preferring MTP, then 2048-token chunks.
+    dev89: with a `batch`, only that chunk is tried."""
+    for chunk, mtp in ((2048, True), (512, True), (2048, False), (512, False)) if batch is None else ((batch, True), (batch, False)):
+        if (mtp_available or not mtp) and native_full_residency_mib(residency, context, chunk, mtp) <= wired_mib:
+            return chunk, mtp
     return None
 
 
@@ -460,8 +466,14 @@ def resolve_qwen4_model(models_dir: str | Path, name: str) -> Path:
                      f"Present:\n  {listing}")
 
 
-def qwen4_context(model: str | Path) -> int:
-    return next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), 32768)
+QWEN4_SMALL_CONTEXT = 32768   # dev89: the most llama.cpp is started with below 40 GiB of RAM; untested there too
+
+
+def qwen4_context(model: str | Path, ram_bytes: int | None = None) -> int:
+    context = next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), QWEN4_SMALL_CONTEXT)
+    if ram_bytes is not None and ram_bytes / GIB < NATIVE_FULL_RESIDENCY_MIN_RAM_GIB:
+        return min(context, QWEN4_SMALL_CONTEXT)
+    return context
 
 
 NATIVE_MTP_FILE = "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf"
