@@ -36,7 +36,8 @@ class SiteBuildTests(unittest.TestCase):
                         if frag and frag not in ids:
                             broken.append(f"{page.relative_to(out)}: #{frag}")
                         continue
-                    target = (page.parent / unquote(path)).resolve()
+                    base = out if path.startswith("/") else page.parent    # 404.html is served at any depth
+                    target = (base / unquote(path).lstrip("/")).resolve()
                     if target.is_dir():
                         target = target / "index.html"
                     if not target.exists():

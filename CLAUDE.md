@@ -10,7 +10,7 @@ Qwen4-35B-A3B, both on Apple Silicon Macs. It is not a generic model runner. The
 `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` (~17.97 GiB), normally kept in
 `models/` (gitignored).
 
-Everything lives on `main` (latest release 0.11.0, tag `v0.11.0`; 0.10.0 was the first with Qwen4-35B-A3B: see item 6 of
+Everything lives on `main` (latest release 0.12.0, tag `v0.12.0`; 0.10.0 was the first with Qwen4-35B-A3B: see item 6 of
 *Architecture*), which holds two runtimes:
 
 - the **launcher** (the v0.2.x path): a Python control plane that picks a memory

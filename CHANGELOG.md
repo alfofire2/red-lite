@@ -1,6 +1,52 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 2026-12-29
+
+**Qwen4 in daily use: less memory, fewer lost tool calls, a server that can stay on.** DwarfStar Red Lite is now
+called Red Lite. The default engine of `redlite serve --qwen4` is still llama.cpp. What changed for who updates: the
+native Qwen4 server takes memory as the conversation grows (`RL_QWEN4_GROW=0` as before); below 40 GiB Qwen4 through
+llama.cpp, also under `redlite delegate`, starts with a context of at most 32768 unless `--context` is given, and
+`redlite setup-pi --qwen4` has to run again there; `redlite gpu-limit` sets nothing on 32 and 36 GiB; `redlite serve
+--qwen4 --native` without a name takes the first build on disk, ISTA IQ3_S first; a catalog model file that was cut is
+refused, and so is a key file that is not one line with the key; `redlite delegate` stops a hung command after a
+quarter of the time left, at most 600 s; without an API key the native servers answer a web page's request with a 403.
+Everything about Qwen4 was measured on the M4 Max 48 GiB with macOS 27.3.1, almost all of it with ISTA-DASLab's IQ3_S;
+nothing in this release was measured on a 24 GiB Mac. The sections below are the work as it was written, not in order
+of date.
+
+**Checked for this release on the M4 Max 48 GiB** (2026-12-28, macOS 27.3.1; the commit checked differs from the
+release in documentation only): the local CI; the Qwen3 regression suite, 60 of 60; with ISTA-DASLab's IQ3_S the Qwen4
+Metal checks with `--long`, the tokenizer against llama.cpp, the chat template against llama.cpp on 10 conversations,
+and the native server checks: two drafts, a forced tool call, `--state-dir`, idle unload, a client that leaves, and a
+state that finds no memory. No speed was measured. Not run: anything on 24 GiB, the second Qwen3 file (IQ3_XXS), a
+full check on UD-Q4_K_XL.
+
+**Website (dev89).** Corrected after three independent reviews (text, technique, design) on 2026-12-28.
+
+- **Text:** Qwen4 on 48 GB is named from the title on and has its download commands. llama.cpp is described as what
+  it is: never linked into the native engines, run by the older launcher and, by default, for Qwen4. Cache-aware
+  routing is no longer presented as the default, which it has not been since 0.9.1. A token uses about 4 % of the
+  parameters, not 3 %. The kernel panics on macOS 27.0.1 are in the FAQ. The 70 and 83 % on harder agent tasks belong
+  to two different models, and the page says so. Agent runs on the two Qwen4 engines take about the same time (54.6
+  and 53.9 minutes).
+- **Phones:** no page of the site or the documentation scrolls sideways at 375 px in Chrome (59 of 137 did); Docs is
+  reachable from the top bar; the benchmark table shows the generation speed first.
+- **Order:** installation and the fit check come right after the first screen; the scrolling strip and the numbers on
+  the design cards are gone.
+- **Logo:** a new one, the R of Red Lite with the red dwarf as its bowl, in two flat colors
+  (`scripts/dev/make_logo.py`: `logo.svg` for light backgrounds, `logo-on-dark.svg`, and `icon.svg` on a tile), with a
+  `favicon.ico`, a home-screen icon and a new preview image. The star with 48 rays stays as the page's animation.
+- **Also:** a page for wrong addresses, a readable page without JavaScript, more contrast for small text, and a search
+  that says when its index did not load and tries again.
+
+**The worker's tools (dev89).** `redlite delegate` can give the local model skills and MCP servers
+(`docs/REDLITE_DEV86_SUBAGENT.md`): `--skill DIR`, repeatable, and `--mcp-config FILE`, a JSON file with
+`mcpServers` in the form of Claude Code's. Before, it had pi's shell and file tools only. The servers are tried before
+the task: one that does not connect then ends the call before the model is asked anything; one that fails later is
+not reported. A skill without a description, or one pi would leave out for another reason the launcher knows, is
+refused. The `--review` conversation gets neither. Run with Qwen4 on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-28), once
+each on the native server and on llama.cpp, with the tool through `codemode` and directly: all four runs used a skill
+and a tool of a small test server and wrote the right files.
 
 **The worker's tools (dev89).** `redlite delegate` can give the local model skills and MCP servers
 (`docs/REDLITE_DEV86_SUBAGENT.md`): `--skill DIR`, repeatable, and `--mcp-config FILE`, a JSON file with

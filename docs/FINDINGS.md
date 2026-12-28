@@ -13,11 +13,11 @@ nothing newer is measured on 24 GiB). No result is carried over from one to the 
 Every M4 Pro 24 GiB number on this page was measured before 2026-12-20. That machine is no longer available, so these are dated
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
-## 1. The idea: an 80B model that touches 3 % of itself per token
+## 1. The idea: an 80B model that touches 4 % of itself per token
 
 Qwen3-Next-80B-A3B has 48 layers. Each layer ends in a mixture of 512 experts, of which a token uses 10.
 Of the 18 GiB IQ2_XXS file, only about 1 GiB is dense weights that every token needs. The other ~17 GiB are
-experts, and one token reads about 3 % of them.
+experts, and one token reads about 2 % of them (10 of 512 a layer): 3 of the 80 billion parameters in all.
 
 So Red Lite keeps the dense part resident and treats the experts as a cache:
 
@@ -127,15 +127,16 @@ Measured on the M4 Pro 24 GiB, 4 GiB expert cache, six prompts:
 |---|---:|---:|---|
 | prefetch off vs on | 45.5 vs 29.5 | 29.2 vs 32.7 tok/s | **prefetch is worth 12 %** |
 | uniform slots vs slot size classes (dev37) | 39.3 vs 29.5 | +1.6 % | layers with smaller experts fit more of them |
-| cache-aware routing, λ = 0.5 (default with a bounded cache since dev51c) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
+| cache-aware routing, λ = 0.5 (default with a bounded cache from release 0.5.2 until 0.9.1 replaced it) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
 | uncached reads (`F_NOCACHE`) | 29.5 | no change | — |
 
 - **Prefetch:** applying the next layer's router to the current layer's input predicts most of the experts
   that layer will choose. The CPU loads them while the GPU is still computing.
 - **Slot size classes:** with per-layer slot sizes the cache misses 25 % less often.
 - **Cache-aware routing:** prefers experts that are already loaded when the router's scores are close. It
-  changes the output but no quality measure moved, so `redlite chat` uses it with a bounded cache
-  (`--exact-routing` turns it off).
+  changes the output but no quality measure moved, so `redlite chat` used it with a bounded cache.
+  Since release 0.9.1 prompt lookup, which needs exact routing, has taken its place: 7 to 10 % faster than cache-aware
+  routing in coding-agent sessions (CF2, M4 Pro, October 2026), not measured on F2.
 
 **Smarter replacement than LRU does not pay.** On recorded routing traces, decayed-frequency and segmented LRU
 save at most 5 % of misses. Even a clairvoyant policy, which knows the future, would only halve them (34.7 vs
@@ -325,7 +326,7 @@ ones were run on a copy of this repository:
 - a four-prompt session.
 
 They separate the models:
-- full precision 83 %;
+- full precision, Qwen3-Next-80B Instruct on Qwen's API, 83 %;
 - Qwen3-Coder-Next at 2 bits 70 %;
 - F2 50 %.
 
@@ -533,7 +534,9 @@ a 131072 context and twice through llama.cpp, one after the other.
   ([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md)), and a third the next morning 6 of 10 at 86.5 tok/s (one answer cut
   at the client's output limit, one task out of time with all its tests passing;
   [REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md)): one sampled run is worth about two tasks either way.
-  llama.cpp is still faster in agent work.
+  llama.cpp still decodes code faster with two drafts. Over five later runs on each engine (27 and 28 December 2026) a
+  whole run took about the same time: 54.6 minutes native, 53.9 llama.cpp
+  ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md)).
 - **A text the machine has not read was slower than the published prompt speeds.** Every token needs sixteen rows
   of a 10.7 GiB table on disk, and opening the model pushed that table out of the page cache. With that fixed, a
   server just started reads a new 25,000-token text at about 990 tok/s where it read 820, and decodes it 5.6 % faster.
@@ -579,9 +582,9 @@ the same builds, and wrote 0.83 times the tokens.
 ## 12. The local server in daily use
 
 dev88 worked on what happens around the model: agent clients, memory, a server that stays on. This section says what
-you can rely on after it and what is still open. It describes `main` after release 0.11.0; no release has it yet
-(2026-12-26). Everything run on a model ran on the M4 Max 48 GiB with macOS 27.3.1, on 2026-12-24 to 26, and for
-Qwen4 with ISTA-DASLab's IQ3_S and the n-gram table of UD-Q4_K_XL. Nothing was measured on 24 GiB.
+you can rely on after it and what is still open. It describes the dev88 part of release 0.12.0; the dev89 part is in
+the [CHANGELOG](../CHANGELOG.md). Everything run on a model ran on the M4 Max 48 GiB with macOS 27.3.1, on 2026-12-24
+to 28, and for Qwen4 with ISTA-DASLab's IQ3_S and the n-gram table of UD-Q4_K_XL. Nothing was measured on 24 GiB.
 
 **No new speed is given here.** From about midday on 2026-12-25 macOS held this Mac's GPU in its lowest performance
 states: plain decode read 20 to 45 tok/s instead of about 74. It was the thermal manager, with both fans at 0 rpm

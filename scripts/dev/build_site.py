@@ -96,6 +96,7 @@ def rewrite(body: str, src: str, pages: dict[str, str]) -> str:
             return m.group(0)
         return f'{attr}="{html.escape(new, quote=True)}"'
 
+    body = re.sub(r"<source\b[^>]*>", "", body)      # a picture's light variant: the site is always dark
     return re.sub(r'\b(href|src)="([^"]*)"', fix, body)
 
 
@@ -185,7 +186,8 @@ def main() -> int:
                 .replace("{{updated}}", f" · updated {date}" if date else "")
                 .replace("{{built}}", datetime.date.today().isoformat()).replace("{{body}}", body))
         (out / "docs" / pages[s]).write_text(page, encoding="utf-8")
-        index.extend(sections)
+        if "_PLAN" not in s:      # working plans are readable, but a search should not lead there
+            index.extend(sections)
         urls.append(f"{SITE}docs/{pages[s]}")
     (out / "search.json").write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (out / "sitemap.xml").write_text(

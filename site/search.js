@@ -6,28 +6,28 @@
   .search-btn { display: inline-flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 8px;
     border: 1px solid #2E3758; background: rgba(255,255,255,0.02); color: #9AA1B9; font: 13px ui-monospace, "SF Mono", Menlo, monospace;
     cursor: pointer; }
-  .search-btn:hover { color: #E9EBF4; border-color: #687090; }
-  .search-btn kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid #2E3758; border-radius: 5px; color: #687090; }
+  .search-btn:hover { color: #E9EBF4; border-color: #8088A8; }
+  .search-btn kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid #2E3758; border-radius: 5px; color: #8088A8; }
   dialog.srch { width: min(680px, calc(100vw - 32px)); max-height: min(70vh, 640px); margin: 12vh auto auto; padding: 0;
     border: 1px solid #2E3758; border-radius: 14px; background: #0E1222; color: #E9EBF4; box-shadow: 0 40px 120px rgba(0,0,0,0.6);
     display: none; flex-direction: column; overflow: hidden; }
   dialog.srch[open] { display: flex; }
   dialog.srch::backdrop { background: rgba(5, 7, 14, 0.7); backdrop-filter: blur(3px); }
   .srch-top { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #222A45;
-    font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 1.4px; color: #687090; }
+    font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 1.4px; color: #8088A8; }
   .srch-top b { color: #FFB070; font-weight: 500; }
   .srch-top input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: #E9EBF4;
     font: 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing: 0; }
   .srch-top input::-webkit-search-cancel-button { display: none; }
-  .srch-top button { font: inherit; color: #687090; background: none; border: 1px solid #2E3758; border-radius: 5px; padding: 2px 7px; cursor: pointer; }
+  .srch-top button { font: inherit; color: #8088A8; background: none; border: 1px solid #2E3758; border-radius: 5px; padding: 2px 7px; cursor: pointer; }
   .srch-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; }
   .srch-list a { display: block; padding: 10px 12px; border-radius: 8px; text-decoration: none; color: #9AA1B9; font-size: 14px; line-height: 1.45; }
   .srch-list a[aria-selected="true"] { background: rgba(242, 84, 45, 0.12); outline: 1px solid rgba(242, 84, 45, 0.45); }
   .srch-list .h { display: block; color: #E9EBF4; font-weight: 600; font-size: 15px; }
-  .srch-list .t { color: #687090; font: 11px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 1.2px; text-transform: uppercase; }
+  .srch-list .t { color: #8088A8; font: 11px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 1.2px; text-transform: uppercase; }
   .srch-list mark { background: none; color: #FF7A52; font-weight: 600; }
   .srch-foot { padding: 10px 16px; border-top: 1px solid #222A45; font: 11px ui-monospace, "SF Mono", Menlo, monospace;
-    letter-spacing: 1.4px; color: #687090; display: flex; justify-content: space-between; gap: 12px; }
+    letter-spacing: 1.4px; color: #8088A8; display: flex; justify-content: space-between; gap: 12px; }
   .srch-empty { padding: 26px 18px; color: #9AA1B9; font-size: 14.5px; }
   @media (max-width: 480px) { .search-btn kbd { display: none; } dialog.srch { margin-top: 64px; max-height: calc(100vh - 90px); } }`;
   const style = document.createElement("style");
@@ -37,7 +37,7 @@
   const dlg = document.createElement("dialog");
   dlg.className = "srch";
   dlg.setAttribute("aria-label", "Search the docs");
-  dlg.innerHTML = `<div class="srch-top"><b>SEARCH</b><input type="search" placeholder="A flag, a model, a number…"
+  dlg.innerHTML = `<div class="srch-top"><b>SEARCH</b><input type="search" role="combobox" aria-expanded="true" placeholder="A flag, a model, a number…"
     aria-label="Search the docs" aria-controls="srch-list" autocomplete="off" spellcheck="false"><button type="button" data-close>ESC</button></div>
     <ul class="srch-list" id="srch-list" role="listbox"></ul>
     <div class="srch-foot"><span data-count>DOCS, FINDINGS, MILESTONES</span><span>↑↓ MOVE · ↵ OPEN</span></div>`;
@@ -49,12 +49,15 @@
   const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   async function load() {
-    if (index) return;
+    if (index) return true;
+    list.innerHTML = '<li class="srch-empty">Loading the search index…</li>';
     try {
       const r = await fetch(root + "search.json");
       index = (await r.json()).map((e) => ({ ...e, lt: e.t.toLowerCase(), lh: e.h.toLowerCase(), lx: e.x.toLowerCase() }));
+      return true;
     } catch {
-      index = [];
+      index = null;   /* the next opening tries again */
+      count.textContent = "NOT LOADED";
       list.innerHTML = '<li class="srch-empty">The search index did not load. Check the connection and open search again.</li>';
     }
   }
@@ -70,7 +73,8 @@
 
   function search() {
     const q = input.value.trim().toLowerCase();
-    if (!q || !index) { list.innerHTML = ""; count.textContent = "DOCS, FINDINGS, MILESTONES"; hits = []; return; }
+    if (!index) return;   /* loading, or not loaded: keep the message */
+    if (!q) { list.innerHTML = ""; count.textContent = "DOCS, FINDINGS, MILESTONES"; hits = []; return; }
     const terms = q.split(/\s+/).filter(Boolean);
     hits = [];
     for (const e of index) {
@@ -90,7 +94,7 @@
     sel = 0;
     count.textContent = hits.length + (hits.length === 30 ? "+" : "") + " HITS";
     list.innerHTML = hits.length
-      ? hits.map((e, i) => `<li><a role="option" id="srch-${i}" href="${esc(root + e.u)}" aria-selected="${i === 0}">
+      ? hits.map((e, i) => `<li role="presentation"><a role="option" id="srch-${i}" href="${esc(root + e.u)}" aria-selected="${i === 0}">
           <span class="t">${esc(e.t)}</span><span class="h">${esc(e.h)}</span>${snippet(e.x, terms)}</a></li>`).join("")
       : `<li class="srch-empty">Nothing found for “${esc(input.value.trim())}”. Try a model name, a command such as
           <code>redlite serve</code>, or a number such as 24 GiB.</li>`;
@@ -111,8 +115,7 @@
     if (dlg.open) return;
     dlg.showModal();
     input.select();
-    await load();
-    search();
+    if (await load()) search();
   }
 
   input.addEventListener("input", search);
