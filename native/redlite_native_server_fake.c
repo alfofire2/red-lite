@@ -16,6 +16,7 @@
  *   "__fail_late__"    backend error after two tokens (SSE error event when streaming)
  *   "__too_long__"     request-level error (400), like a prompt exceeding the context
  *   "__params__"       replies with the effective sampling parameters
+ *   "__drafts__"       dev89: an echo that reports draft counts (5 first, 2 second, 3 and 1 kept), for the log line
  *   "__prompt__"       dev59: replies with the prompt as rendered for the model (--tool-format json|xml), in hex
  *                      (the tools prompt contains <tool_call>, which would otherwise be read as a call)
  *   "__emit__:TEXT"    dev59: replies with TEXT verbatim, as if the model had written it (tool-call outputs)
@@ -57,6 +58,12 @@ static void state_append(fake_ctx *f, const char *p, size_t n) {
     memcpy(grown + f->state_len, p, n);
     f->state = grown;
     f->state_len += n;
+}
+
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 
 static void sleep_ms(unsigned ms) {
@@ -148,7 +155,11 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
     } else {
         snprintf(buf, sizeof(buf), "Echo: %s", last);
     }
+    if (strcmp(last, "__drafts__") == 0) { result->drafts1 = 5; result->drafts2 = 2; result->kept1 = 3; result->kept2 = 1; }
+    const double t_prefill = mono_ms();
     for (unsigned t = 0; t < f->prefill_ms; t += 20u) { sleep_ms(20u); if (!emit(sink, "", 0)) break; }
+    const double t_decode = mono_ms();
+    result->prefill_ms = t_decode - t_prefill;
     const int fail_late = strcmp(last, "__fail_late__") == 0;
     const size_t n = strlen(reply);
     result->completion_tokens = 0;
@@ -165,12 +176,13 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
         }
         const size_t len = n - off < 3u ? n - off : 3u;
         result->completion_tokens++;
-        if (!emit(sink, reply + off, len)) { free(rendered); return 1; } /* client gone, shutdown or stop sequence: stop cleanly */
+        if (!emit(sink, reply + off, len)) break;   /* client gone, shutdown or stop sequence: stop cleanly */
         if (result->completion_tokens < req->max_tokens) {   /* the engine feeds it back */
             pthread_mutex_lock(&f->mu); state_append(f, reply + off, len); pthread_mutex_unlock(&f->mu);
         }
         sleep_ms(f->token_delay_ms);
     }
+    result->decode_ms = mono_ms() - t_decode;
     free(rendered);
     return 1;
 }

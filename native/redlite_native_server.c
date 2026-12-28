@@ -2596,6 +2596,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     rl_server_result result = {0};
     int status = 500;
     s.result = &result;
+    const double waited = mono_ms() - job->queued_ms;   /* dev89: since the request was read, an idle reload included */
     const int ok = backend->generate(backend->ctx, &req, sink_emit, &s, &result, &status, error, sizeof(error));
 
     /* dev88: the server's own stop flag cut the answer (stopped is not set after a stop sequence matched): an error, not a
@@ -2653,6 +2654,14 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     const char *finish = call_count ? "tool_calls" : result.finish_length && !s.stop_matched ? "length" : "stop";
     const char *a_reason = call_count ? "tool_use" : s.stop_matched ? "stop_sequence" : result.finish_length ? "max_tokens" : "end_turn";
 
+    /* dev89: the end of the request's line, after what REQ of scripts/dev/agent_eval.py stops at */
+    char times[256];
+    const int timed = snprintf(times, sizeof(times), " queued_ms=%.0f prefill_ms=%.0f decode_ms=%.0f", waited,
+                               result.prefill_ms, result.decode_ms);
+    if (result.drafts1)
+        snprintf(times + timed, sizeof(times) - (size_t)timed, " drafts=%u,%u kept=%u,%u", result.drafts1, result.drafts2,
+                 result.kept1, result.kept2);
+
     if (!ok) {
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
         sb line = {0};
@@ -2665,7 +2674,8 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
             send_api_error(fd, sent, error, s.anthropic, sent == 500 ? NO_RETRY : "");
         }
     } else if (s.client_gone) {
-        fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens\n", request_no, result.completion_tokens);
+        fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens%s\n", request_no, result.completion_tokens,
+                times);
     } else if (cut) {   /* the words a queued request gets */
         if (s.headers_sent) sse_error(&s, 503, "server is shutting down");
         else send_api_error(fd, 503, "server is shutting down", s.anthropic, "");
@@ -2717,9 +2727,9 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         sb_free(&b);
     }
     if (ok && !s.client_gone) {
-        fprintf(stderr, "[redlite-server] request %lu: prompt=%u cached=%u completion=%u finish=%s%s%s\n", request_no,
+        fprintf(stderr, "[redlite-server] request %lu: prompt=%u cached=%u completion=%u finish=%s%s%s%s\n", request_no,
             result.prompt_tokens, result.cached_tokens, result.completion_tokens, finish,
-            s.stop_matched ? " (stop sequence)" : "", s.stopped ? " (shutdown)" : "");
+            s.stop_matched ? " (stop sequence)" : "", s.stopped ? " (shutdown)" : "", times);
     }
     for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
     sb_free(&s.pending);

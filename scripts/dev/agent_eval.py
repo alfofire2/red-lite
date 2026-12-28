@@ -319,6 +319,11 @@ QN4_MTP = re.compile(r"\[redlite-qwen4-server\] MTP: (\d+) two-token passes, dra
 # at depth 2 a pass drafts one token and, in the three-token passes, a second: (first drafts, second drafts, first kept, second kept)
 QN4_MTP2 = re.compile(r"\[redlite-qwen4-server\] MTP depth 2: (\d+) passes \((\d+) of three tokens\), first draft kept in (\d+) "
                       r"\([^)]*\), second in (\d+)")
+# dev89: the core's line of a request ends with its times and, with speculation, its drafts. The whole start of the line
+# is matched: another line of the log can quote the model
+QN_CORE = re.compile(r"^\[redlite-server\] request \d+: (?:prompt=\d+ cached=\d+ completion=\d+ finish=\w+(?: \([a-z ]+\))*"
+                     r"|client disconnected after \d+ tokens) queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)"
+                     r"(?: drafts=(\d+),(\d+) kept=(\d+),(\d+))?$", re.M)
 
 
 SCORE = re.compile(r"^SCORE (\d+)/(\d+)\s*$", re.M)
@@ -326,6 +331,22 @@ METRICS = {"llamacpp:prompt_tokens_total": "prompt_tokens", "llamacpp:tokens_pre
            "llamacpp:prompt_seconds_total": "prompt_s", "llamacpp:tokens_predicted_seconds_total": "completion_s",
            "llamacpp:prompt_tokens_cached_total": "cached_tokens", "llamacpp:spec_decode_num_draft_tokens_total": "draft_tokens",
            "llamacpp:spec_decode_num_accepted_tokens_total": "draft_accepted"}
+
+
+def native_times(log: str) -> dict:
+    """Times and drafts of a native server's requests; {} for a log without them. dev89: from the core's lines when the log
+    has them, else from the lines of redlite-qwen4-server."""
+    core = [[int(x or 0) for x in m.groups()] for m in QN_CORE.finditer(log)]
+    if core:
+        queued, prefill, decode, first, second, kept, kept2 = (sum(c) for c in zip(*core))
+        return {"prompt_s": round(prefill / 1000, 2), "completion_s": round(decode / 1000, 2), "queued_s": round(queued / 1000, 2),
+                "draft_tokens": first + second, "draft_accepted": kept + kept2}
+    native = QN4.findall(log)
+    if not native:
+        return {}
+    drafts = QN4_MTP.findall(log) + [(int(p) + int(t), int(k1) + int(k2)) for p, t, k1, k2 in QN4_MTP2.findall(log)]
+    return {"prompt_s": round(sum(int(a) for a, _ in native) / 1000, 2), "completion_s": round(sum(int(b) for _, b in native) / 1000, 2),
+            "draft_tokens": sum(int(a) for a, _ in drafts), "draft_accepted": sum(int(b) for _, b in drafts)}
 
 
 def read_metrics(port: int) -> dict:
@@ -806,11 +827,8 @@ def run_task(task: dict, args, run: int = 0) -> dict:
         result["score"] = score
     if events:
         result.update(events)
-    native = QN4.findall(log)
-    if native and not (m0 and m1):
-        drafts = QN4_MTP.findall(log) + [(int(p) + int(t), int(k1) + int(k2)) for p, t, k1, k2 in QN4_MTP2.findall(log)]
-        result.update({"prompt_s": round(sum(int(a) for a, _ in native) / 1000, 2), "completion_s": round(sum(int(b) for _, b in native) / 1000, 2),
-                       "draft_tokens": sum(int(a) for a, _ in drafts), "draft_accepted": sum(int(b) for _, b in drafts)})
+    if not (m0 and m1):
+        result.update(native_times(log))
     if m0 and m1:   # llama-server: tokens it evaluated (reused prefix tokens are not counted) and the time in each phase
         result.update({k: round(m1[k] - m0.get(k, 0.0), 2) for k in m1})
         for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "draft_tokens", "draft_accepted"):

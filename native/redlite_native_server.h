@@ -86,6 +86,10 @@ typedef struct {
     uint32_t completion_tokens;
     int finish_length;     /* 1: stopped by max_tokens, 0: end-of-generation token or stop sequence */
     uint32_t cached_tokens; /* prompt tokens reused from the previous request's state (usage.prompt_tokens_details) */
+    /* dev89: for the request's line in the log, 0 where the backend does not know: the two times, and the drafts of
+     * speculative decoding: first and second drafts, and how many of each were kept */
+    double prefill_ms, decode_ms;
+    uint32_t drafts1, drafts2, kept1, kept2;
 } rl_server_result;
 
 /* Receives generated UTF-8 bytes (any split). Returns 0 when generation must stop

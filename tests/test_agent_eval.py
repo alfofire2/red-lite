@@ -118,6 +118,22 @@ class PlannerTests(unittest.TestCase):
                                   "saw_solutions": True})
 
 
+class NativeLogTests(unittest.TestCase):
+    def test_times_and_drafts_come_from_the_cores_line_or_from_the_old_lines(self):
+        old = ("[redlite-qwen4-server] prefill 100 tok (0 cached) 1500 ms (66.7 tok/s), ttft 1600 ms, decode 20 tok 500 ms (38.0 tok/s)\n"
+               "[redlite-qwen4-server] MTP depth 2: 10 passes (6 of three tokens), first draft kept in 7 (70.0 %), second in 4, 1 single steps (0 gated)\n"
+               "[redlite-server] request 1: prompt=100 cached=0 completion=20 finish=stop\n")
+        self.assertEqual(ae.native_times(old), {"prompt_s": 1.5, "completion_s": 0.5, "draft_tokens": 16, "draft_accepted": 11})
+        new = old.replace("finish=stop\n", "finish=stop (stop sequence) queued_ms=30 prefill_ms=1510 decode_ms=520 drafts=10,6 kept=7,4\n")
+        new += "[redlite-server] request 2: client disconnected after 3 tokens queued_ms=2000 prefill_ms=100 decode_ms=40\n"
+        # text of the model in another line of the log is not a time
+        new += "[redlite-server] request 3: unparsed tool call (9 bytes, sent as text): queued_ms=9 prefill_ms=9 decode_ms=9\n"
+        self.assertEqual(ae.native_times(new), {"prompt_s": 1.61, "completion_s": 0.56, "queued_s": 2.03,
+                                                "draft_tokens": 16, "draft_accepted": 11})
+        self.assertEqual(ae.REQ.search(new).groups(), ("100", "0", "20", "stop"))
+        self.assertEqual(ae.native_times("[redlite-server] listening\n"), {})
+
+
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 from pathlib import Path

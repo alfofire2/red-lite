@@ -397,6 +397,8 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
     }
     rl_sampler_free(&sampler);
     result->completion_tokens = generated;
+    result->prefill_ms = prefill_ms; result->decode_ms = gen_ms;
+    result->drafts1 = spec_cycles; result->kept1 = spec_accepted;
     if (!ok) S->history_len = 0;   /* unknown state: the next request resets */
     pthread_mutex_lock(&c->mu);
     S->busy = 0;

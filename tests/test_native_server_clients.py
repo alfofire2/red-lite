@@ -1094,6 +1094,28 @@ class ClientTests(unittest.TestCase):
         resp, data = srv.request("GET", "/nope")
         self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (404, None, None), data)
 
+    # ---- dev89 K9
+
+    def test_the_log_line_has_the_times(self):
+        srv = self.server("--prefill-ms", "200", "--token-delay-ms", "10")
+        first = self.open(srv, CHAT, "x" * 150)   # 52 tokens: running while the second arrives
+        self.assertEqual(self.post(srv, MESSAGES, "__drafts__")[0].status, 200)
+        self.answer(first)
+        gone = self.open(srv, CHAT, "x" * 3000)
+        time.sleep(0.5)
+        gone.close()
+        srv.wait_for("client disconnected after")
+        log = self.log(srv)
+        tail = r" queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)( drafts=\d+,\d+ kept=\d+,\d+)?$"
+        done = re.findall(r"^\[redlite-server\] request \d+: prompt=\d+ cached=\d+ completion=\d+ finish=stop" + tail, log, re.M)
+        self.assertEqual(len(done), 2, log)
+        (_, prefill, decode, drafts), (queued, _, _, drafts2) = done
+        self.assertGreaterEqual(int(prefill), 200, log)
+        self.assertGreaterEqual(int(decode), 200, log)
+        self.assertGreaterEqual(int(queued), 200, log)
+        self.assertEqual((drafts, drafts2), ("", " drafts=5,2 kept=3,1"))
+        self.assertRegex(log, re.compile(r"^\[redlite-server\] request \d+: client disconnected after \d+ tokens" + tail, re.M))
+
     def test_expect_100_continue(self):
         srv = self.server("--api-key-file", self.keyed())
         body = json.dumps(self.body("hi")).encode()
