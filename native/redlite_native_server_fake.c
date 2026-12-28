@@ -52,8 +52,17 @@ typedef struct {
     int hold_unload;    /* --hold-unload: an unload lasts until SIGINT or SIGTERM */
 } fake_ctx;
 
+/* The buffer holds a power of two bytes, so its size follows from state_len: a realloc per token copies it every time under
+ * ASan, and an answer of 1 MB ran past the test client's 10 s. */
+static size_t state_cap(size_t need) {
+    size_t cap = 64u;
+    while (cap < need) cap *= 2u;
+    return cap;
+}
+
 static void state_append(fake_ctx *f, const char *p, size_t n) {
-    char *grown = (char *)realloc(f->state, f->state_len + n + 1u);
+    const size_t cap = state_cap(f->state_len + n + 1u);
+    char *grown = f->state && cap == state_cap(f->state_len + 1u) ? f->state : (char *)realloc(f->state, cap);
     if (!grown) { free(f->state); f->state = NULL; f->state_len = 0; return; }
     memcpy(grown + f->state_len, p, n);
     f->state = grown;

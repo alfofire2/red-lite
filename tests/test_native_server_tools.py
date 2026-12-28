@@ -397,16 +397,16 @@ class ToolCallTests(unittest.TestCase):
 
     def test_the_budget_counts_what_is_scanned_and_is_one_for_all_calls(self):
         """dev89: a first call whose values each look through a long text for another closing tag, on a tool without
-        declared parameters, leaves nothing for a second one. 20 times 1.2 million bytes are over the budget, 4 are not."""
+        declared parameters, leaves nothing for a second one: 1000 values of 20 to 37 KB are over the budget, 100 are not."""
         def answer(values, second="one\n</parameter>\ntwo"):
-            first = ("<tool_call>\n<function=other>\n" + "<k>1</parameter>\n" * values + "<big>" + "b" * 1_200_000
+            first = ("<tool_call>\n<function=other>\n" + "<k>1</parameter>\n" * values + "<big>" + "b" * 20_000
                      + "</big>\n</function>\n</tool_call>\n")
             text = first + self.search_call("xml", second)
-            status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + text}], [SEARCH], max_tokens=1000000)
+            status, out = self.chat(self.xml_srv, [{"role": "user", "content": "__emit__:" + text}], [SEARCH], max_tokens=100000)
             return [json.loads(c["function"]["arguments"]).get("query") for c in out["choices"][0]["message"].get("tool_calls", [])]
-        self.assertEqual(answer(4), [None, "one\n</parameter>\ntwo"])
-        self.assertEqual(answer(20, "one"), [None, "one"])   # a value that needs no search is read as ever
-        self.assertEqual(answer(20), [])   # cut at its first </parameter>, the second call is not whole
+        self.assertEqual(answer(100), [None, "one\n</parameter>\ntwo"])
+        self.assertEqual(answer(1000, "one"), [None, "one"])   # a value that needs no search is read as ever
+        self.assertEqual(answer(1000), [])   # cut at its first </parameter>, the second call is not whole
 
     def test_a_cut_after_a_call_runs_no_call(self):
         """dev89: max_tokens inside a second call: an agent must not run the first of two. The fake's token is 3 bytes."""
