@@ -7,6 +7,7 @@ import os
 import platform
 from pathlib import Path
 import plistlib
+import re
 import shlex
 import shutil
 import signal
@@ -176,6 +177,25 @@ def _models_report(hw) -> dict:
             "chat": takes(select_native_model, gpu_wired_limit_mib()), "qwen4_native": takes(select_qwen4_native_model)}
 
 
+ENGINE_HELP_SECONDS = 5
+
+
+def _engine_versions() -> dict[str, str]:
+    """dev89: the version each native engine names on the first line of its --help ("NAME VERSION - ..."); an engine
+    that is not there, does not start or says something else is left out."""
+    found = {}
+    for name, lookup in (("redlite-generate", runner.native_generate), ("redlite-server", runner.native_server),
+                         ("redlite-qwen4-server", runner.native_qwen4_server)):
+        try:
+            r = subprocess.run([str(lookup()), "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               errors="replace", timeout=ENGINE_HELP_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if m := re.match(rf"{name} (\S+) - ", r.stdout or r.stderr):
+            found[name] = m[1]
+    return found
+
+
 def cmd_doctor(args) -> int:
     hw = detect(ROOT)
     status = engine_status()
@@ -203,6 +223,7 @@ def cmd_doctor(args) -> int:
             "pi": shutil.which("pi") is not None,   # dev86: the coding agent `redlite delegate` drives (optional)
         },
         "engines": status,
+        "engine_versions": _engine_versions(),
         "worker_skill": worker_skill_status(),
         "models": _models_report(hw),
     }
@@ -234,6 +255,10 @@ def cmd_doctor(args) -> int:
         width = max(map(len, status))
         for k, v in status.items():
             print(f"{k:{width}}: {'READY' if v else 'NOT BUILT'}")
+        for name, version in out["engine_versions"].items():
+            if version not in (__version__, "dev"):
+                print(f"{name} is {version}, the launcher is {__version__}: "
+                      f"{'reinstall' if _installed_copy() else 'rebuild with make native'}")
         skill = [f"{where}{'' if state == 'current' else ' (older copy: run redlite setup-claude-code again)'}"
                  for where, state in out["worker_skill"].items() if state]
         print(f"worker skill  : {', '.join(skill) if skill else 'not installed (redlite setup-claude-code)'}")

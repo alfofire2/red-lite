@@ -309,6 +309,7 @@ class DoctorTests(unittest.TestCase):
             os.chdir(project)
             with mock.patch.dict(os.environ, {"HOME": str(home)}), \
                     mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(home) / "models"), \
+                    mock.patch.object(cli, "_engine_versions", return_value=getattr(self, "versions", {})), \
                     mock.patch.object(cli, "detect", return_value=hw), \
                     mock.patch.object(cli, "snapshot", return_value=None), \
                     mock.patch.object(cli, "gpu_wired_limit_mib", return_value=0), \
@@ -376,6 +377,43 @@ class DoctorTests(unittest.TestCase):
                 rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
             self.assertEqual(rc, 0)
             self.assertIn("redlite chat takes: unreadable\n", text)
+
+    def test_doctor_names_an_engine_of_another_version(self):
+        import io
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from redlite import __version__, cli, runner
+
+        def missing():
+            raise runner.EngineMissing("x")
+
+        real = cli._engine_versions
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / "redlite-generate"
+
+            def doctor(body, installed=False):
+                exe.write_text(f"#!/bin/sh\n{body}\n")
+                exe.chmod(0o755)
+                with mock.patch.object(runner, "native_generate", return_value=exe), \
+                        mock.patch.object(runner, "native_server", missing), \
+                        mock.patch.object(runner, "native_qwen4_server", missing), \
+                        mock.patch.object(cli, "_installed_copy", return_value=installed):
+                    found = real()
+                    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
+                            mock.patch.object(self, "versions", found, create=True):
+                        return found, self.run_doctor(home, project, {"native_redlite_generate": True}, True)[1]
+
+            said = f"redlite-generate is 0.0.1, the launcher is {__version__}: "
+            found, text = doctor("echo 'redlite-generate 0.0.1 - test'")
+            self.assertEqual(found, {"redlite-generate": "0.0.1"})
+            self.assertIn(said + "rebuild with make native\n", text)
+            self.assertIn(said + "reinstall\n", doctor("echo 'redlite-generate 0.0.1 - test' >&2", installed=True)[1])
+            for body in (f"echo 'redlite-generate {__version__} - test'", "echo 'redlite-generate dev - test'",
+                         "echo usage"):
+                self.assertNotIn("the launcher is", doctor(body)[1], body)
+            with mock.patch.object(cli, "ENGINE_HELP_SECONDS", 0.2):
+                self.assertEqual(doctor("exec sleep 30")[0], {})
 
     def test_macos_below_14_warns(self):
         import json
