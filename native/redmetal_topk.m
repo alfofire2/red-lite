@@ -3,9 +3,12 @@
 #include "redlite_native_iq3.h"
 
 #include "redmetal_topk.h"
+#include "redmetal_memo.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #ifndef F_NOCACHE
 #define F_NOCACHE 48   /* <sys/fcntl.h> hides it under _POSIX_C_SOURCE */
 #endif
@@ -95,6 +98,36 @@ void redmetal_open_times_print(double total_ms) {
             g_open_ms[RL_OPEN_POOL], g_open_ms[RL_OPEN_PIPELINES], g_open_ms[RL_OPEN_POOL_PIPELINES], g_open_ms[RL_OPEN_SPECIALIZED],
             g_open_ms[RL_OPEN_VERIFY_PIPELINES], rest);
     redmetal_open_times_clear();
+}
+
+/* dev89: redmetal_memo.h */
+static _Atomic uint64_t g_memo_compiles;
+static pthread_mutex_t g_memo_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSString *, id<MTLLibrary>> *g_memo_libraries;
+
+static int memo_on(void) {
+    const char *v = getenv("RL_METAL_MEMO");
+    return v && strcmp(v, "1") == 0;
+}
+
+uint64_t redmetal_memo_compiles(void) { return atomic_load(&g_memo_compiles); }
+
+id<MTLLibrary> redmetal_memo_library(id<MTLDevice> dev, NSString *source, NSError **err) {
+    if (!memo_on()) {
+        atomic_fetch_add(&g_memo_compiles, 1u);
+        return [dev newLibraryWithSource:source options:nil error:err];
+    }
+    NSString *key = [NSString stringWithFormat:@"%llu\n%@", (unsigned long long)dev.registryID, source];
+    pthread_mutex_lock(&g_memo_lock);
+    if (!g_memo_libraries) g_memo_libraries = [NSMutableDictionary dictionary];
+    id<MTLLibrary> lib = g_memo_libraries[key];
+    if (!lib) {
+        atomic_fetch_add(&g_memo_compiles, 1u);
+        lib = [dev newLibraryWithSource:source options:nil error:err];
+        if (lib) g_memo_libraries[key] = lib;
+    }
+    pthread_mutex_unlock(&g_memo_lock);
+    return lib;
 }
 
 static uint64_t round_up_u64(uint64_t value, uint64_t alignment) {
@@ -854,7 +887,7 @@ static NSString * const kTopKSource = @
     NSString *source = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s\n%@", iq3, kTopKSource];
     free(iq3);
     const double lib_t0 = topk_now_ms();
-    id<MTLLibrary> library = [_device newLibraryWithSource:source options:nil error:&libraryError];
+    id<MTLLibrary> library = redmetal_memo_library(_device, source, &libraryError);
     const double pipes_t0 = topk_now_ms();
     redmetal_open_times_add(RL_OPEN_POOL, pipes_t0 - lib_t0);
     if (!library) {

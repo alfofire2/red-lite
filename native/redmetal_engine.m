@@ -969,7 +969,7 @@ id<MTLLibrary> rl_metal_engine_library_extra(id<MTLDevice> dev, const char *extr
     NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@%s", rl_kv_defines(), iq3, kEngineSource, extra];
     free(iq3);
     const double t0 = rl_engine_now_ms();
-    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:err];
+    id<MTLLibrary> lib = redmetal_memo_library(dev, src, err);
     redmetal_open_times_add(extra[0] ? RL_OPEN_VERIFY : RL_OPEN_ENGINE, rl_engine_now_ms() - t0);
     return lib;
 }

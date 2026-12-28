@@ -982,7 +982,7 @@ typedef struct {
 /* the backend's own kernels, with the K/V element type of the engine's libraries */
 static id<MTLLibrary> q4m_library(id<MTLDevice> dev, NSError **err) {
     const double t0 = rl_engine_now_ms();
-    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithFormat:@"%s%@", rl_kv_defines(), kQwen4Source] options:nil error:err];
+    id<MTLLibrary> lib = redmetal_memo_library(dev, [NSString stringWithFormat:@"%s%@", rl_kv_defines(), kQwen4Source], err);
     redmetal_open_times_add(RL_OPEN_QWEN4, rl_engine_now_ms() - t0);
     return lib;
 }

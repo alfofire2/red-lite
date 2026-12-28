@@ -2,6 +2,7 @@
 /* Private layout of the persistent Metal engine, shared by redmetal_engine.m and redmetal_engine_prefill.m. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "redmetal_memo.h"
 #include "redlite_native_engine_internal.h"
 #include "redlite_native_metal.h"
 
