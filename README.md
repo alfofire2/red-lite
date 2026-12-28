@@ -99,6 +99,8 @@ To keep it, put the `export` line in your shell's profile (`~/.zshrc`) with the 
 `$PWD`, for example `export PATH="$HOME/.../redlite-0.11.0-macos-arm64/bin:$PATH"`. A symbolic link to `bin/redlite`
 works, a copy does not, because the script looks for the files next to it. Models go to `~/.redlite/models`
 (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+The `redlite` command is in the tarballs built after 0.11.0. The 0.11.0 tarball has only the native binaries in `bin/`:
+its launcher is the `alias redlite=` line of its own `INSTALL.md`.
 `redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
 huggingface_hub`); `redlite download NAME --dry-run` prints the URLs and the folder for a download by hand.
 `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the catalog that is smaller than the
