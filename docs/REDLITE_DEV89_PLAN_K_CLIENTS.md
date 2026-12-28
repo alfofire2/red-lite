@@ -144,6 +144,18 @@ observed.
 
 **Not known:** whether llama.cpp's parser ends a value at the same places (its rule was read as "until the suffix").
 
+**Corrected on 2026-12-28.** Decision 2, and decision 5 where it differs, were replaced: when the text after the last
+whole call, those beyond the 16th included, holds a marker of the call syntax, no call of the turn is sent and all of
+it is text, as before K2. Nothing escapes a marker inside a value, so sending the calls before a broken one ran a
+`write` cut at a call its content quoted, and the quoted call itself. Decision 8 got a budget, because its search
+multiplied the closing tags of an answer by the properties of a tool, and `<tool_call>` after a `</parameter>` now
+ends the value and makes the call not whole, because a call that had lost both closing tags took the next one into its
+argument. For the same reason a value ends at its first `</parameter>` when a `<function=` stands between that one and
+the one decision 8 would take. The step `test_an_unfinished_second_call_keeps_the_first` became
+`test_an_unfinished_second_call_sends_no_call`. Still open: by decision 8 a value that quotes parameters can be cut
+and its call sent, where it was text before K2. The rules now, the accepted cases and the known limits are in
+[REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md), section K2.
+
 ## K3: A literal `<tool_call>` in prose does not stop the stream
 
 **Source:** S6. **Size:** S. **GPU:** no. **Depends on:** K2 (same branch, next commit). **Owner:** none.

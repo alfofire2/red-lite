@@ -480,6 +480,9 @@ static const char *const fz_openai[] = {
     "{\"name\":\"g\",\"arguments\":\"not json\"}},{\"id\":null,\"function\":{\"name\":\"h\"}}]},{\"role\":\"tool\",\"content\":[{\"type\":\"text\",\"text\":\"R1\"}],"
     "\"tool_call_id\":\"a\"},{\"role\":\"tool\",\"content\":\"R2\"}],\"tools\":[{\"name\":\"bare\",\"description\":5,\"parameters\":{\"properties\":{\"p\":3}}}]}",
 
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"Go\"},{\"role\":\"assistant\",\"reasoning_content\":\"Hm.\"},"
+    "{\"role\":\"tool\",\"content\":null},{\"role\":\"tool\",\"tool_call_id\":\"a\"},{\"role\":\"user\",\"content\":\"v\"}]}",
+
     "{\"model\":null,\"messages\":[{\"role\":\"developer\",\"content\":\"D\",\"name\":\"dev\"},{\"role\":\"user\",\"content\":\"u\"},{\"role\":\"assistant\","
     "\"content\":\"a\",\"tool_calls\":null,\"function_call\":null},{\"role\":\"user\",\"content\":\"v\"}],\"stream\":null,\"max_tokens\":null,\"temperature\":null,"
     "\"top_p\":null,\"top_k\":null,\"min_p\":null,\"seed\":null,\"n\":null,\"stop\":null,\"tools\":null,\"functions\":null,\"presence_penalty\":null}",
@@ -1332,6 +1335,21 @@ static const fz_output fz_outputs[] = {
     {W("<tool_call>\n<function=get_weather>\n<parameter=days>\nnot a number\n</parameter>\n</function>\n</tool_call> and more"), 0},
     {W("<tool_call>\n<function=place>\n<parameter=at>\n{\"x\": 1}\n</parameter>\n<parameter=tree>\nnull\n</parameter>\n</function>\n</tool_call>\n"
        "<tool_call>\n<function=tag>\n<parameter=tags>\n[\"a\"]\n</parameter>\n<parameter=id>\n5\n</parameter>\n</function>\n</tool_call>"), 0},
+    /* dev89: text or an unfinished call after a whole one, and the closing tags inside a value */
+    {W(CALL_JSON "\nDone END more"), 0}, {W(CALL_XML "\nDone END more"), 0},
+    {W(CALL_JSON "\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": "), 0},
+    {W(CALL_XML "\n<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo"), 0},
+    {W("<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"a </tool_call> b\"}}\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na </tool_call> b\n</parameter>\n</function>\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</parameter>\n<div>b</div>\n</parameter>\n<days>\n2\n</parameter>\n</function>\n</tool_call>"), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</tool_call>\n" CALL_XML), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</parameter>\n</tool_call>\nNow the next one.\n" CALL_XML), 0},
+    /* dev89: no call of these is sent: a value cut at an example call, both closing tags lost, a marker after 17 calls */
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\nExample:\n" CALL_XML "\nThe end.\n</parameter>\n</function>\n</tool_call>"), 0},
+    {W(CALL_XML "\n<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo\n</parameter>\n" CALL_XML), 0},
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo\n</parameter>\nNow the next one.\n" CALL_XML), 0},
+    {W(FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) CALL_JSON "\nsee </parameter>"), 0},
+    {W("The tag\n<tool_call> opens a call. It is only named here, so this is prose."), 0},   /* dev89: the marker is text */
 };
 #define FZ_OUTPUTS (sizeof(fz_outputs) / sizeof(fz_outputs[0]))
 

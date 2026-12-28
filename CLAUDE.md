@@ -292,6 +292,25 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    `$defs` or `definitions`, at most 16 references in a row (`SCHEMA_MAX_HOPS`) and 2^20 schema members per parameter
    (`SCHEMA_MAX_LOOKS`: keep it, circular references multiply through `anyOf`); a schema that says nothing leaves the
    string.
+   Tool calls in the output (dev89, `docs/REDLITE_DEV89_CLIENTS.md`): `parse_tool_calls` returns the whole calls the
+   captured answer begins with, 16 at most, and where they end; the rest is content. It fails closed: when one of the
+   six markers (`<tool_call>`, `<function=`, `<parameter=` and their closing tags) stands anywhere after the last
+   whole call, those beyond the 16th included, no call of the turn is sent and all of it is text, because nothing
+   escapes a marker inside a value and a break after a call is the only sign that it was cut. `max_tokens` with a rest
+   sends no call either. `call_end` and `value_end` decide where a call and an XML value end: a lone closing tag
+   inside a value does not, an XML call never runs past a `<function=` that follows its first `</tool_call>`, and
+   `<tool_call>` after a `</parameter>` ends the value and makes the call not whole. A value never runs from its first
+   `</parameter>` past a `<function=` to a later one. `value_end` has one budget per answer (`VALUE_MAX_LOOKS`).
+   Not caught: a value that quotes `</parameter>` and then `<parameter=` can be cut there and its call sent.
+   `sink_emit` captures from a marker only when `call_follows` sees `{` or `<function=` after it; an undecided marker
+   waits in `pending`, and `scan_from` skips the markers that were text.
+   Request ids (dev89): `answering`, thread-local, holds the number of the request the thread writes for
+   (`handle_connection`, the worker, `ping_queued`, `turn_away`); a new thread that writes an answer must set it.
+   `send_response` and `sse_headers` send it as `request-id` and `x-request-id`.
+   Log line (dev89): a request's line ends with ` queued_ms= prefill_ms= decode_ms=[ drafts=a,b kept=c,d]`, from
+   `rl_server_result` (a backend that does not know leaves 0); `QN_CORE` of `scripts/dev/agent_eval.py` reads exactly
+   that line, so a change of its words must change the pattern (`test_the_log_line_has_the_times` fails otherwise).
+   New words go at its end (`REQ` stops at `finish=`).
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
    agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches

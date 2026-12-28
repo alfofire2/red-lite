@@ -137,6 +137,18 @@ class FailedCasesTests(unittest.TestCase):
         r, _ = self.run_suite()
         self.assertEqual((r["pass"], "failed_cases" in r, "failed_count" in r, "tree" in r), (True, False, False, False))
 
+    def test_the_record_has_the_times_the_server_logged_during_the_task(self):
+        log = self.tmp / "server.log"
+        line = "[redlite-server] request %d: prompt=9 cached=4 completion=2 finish=stop queued_ms=%d prefill_ms=1500 decode_ms=500\n"
+        log.write_text(line % (1, 7000))   # before the task
+
+        def work(_):
+            with log.open("a") as f:
+                f.write(line % (2, 30))
+        r, _ = self.run_suite("--server-log", str(log), work_does=work)
+        self.assertEqual({k: r[k] for k in ("requests", "prompt_s", "completion_s", "queued_s", "draft_tokens")},
+                         {"requests": 1, "prompt_s": 1.5, "completion_s": 0.5, "queued_s": 0.03, "draft_tokens": 0})
+
     def test_the_token_is_in_no_name_reason_or_problem_of_a_check(self):
         self.suite("print('FAIL test-token-123: says test-token-123')\n"
                    "print('FAIL ' + 'n' * 75 + 'test-token-123: ' + 'r' * 195 + 'test-token-123')\n"
@@ -284,6 +296,22 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(events, {"planner_shell": 2, "delegations": 1, "redlite_commands": 1,
                                   "planner_writes": ["sed -i '' s/a/b/ a.py"], "planner_edits": ["a.py", "b.py"],
                                   "saw_solutions": True})
+
+
+class NativeLogTests(unittest.TestCase):
+    def test_times_and_drafts_come_from_the_cores_line_or_from_the_old_lines(self):
+        old = ("[redlite-qwen4-server] prefill 100 tok (0 cached) 1500 ms (66.7 tok/s), ttft 1600 ms, decode 20 tok 500 ms (38.0 tok/s)\n"
+               "[redlite-qwen4-server] MTP depth 2: 10 passes (6 of three tokens), first draft kept in 7 (70.0 %), second in 4, 1 single steps (0 gated)\n"
+               "[redlite-server] request 1: prompt=100 cached=0 completion=20 finish=stop\n")
+        self.assertEqual(ae.native_times(old), {"prompt_s": 1.5, "completion_s": 0.5, "draft_tokens": 16, "draft_accepted": 11})
+        new = old.replace("finish=stop\n", "finish=stop (stop sequence) queued_ms=30 prefill_ms=1510 decode_ms=520 drafts=10,6 kept=7,4\n")
+        new += "[redlite-server] request 2: client disconnected after 3 tokens queued_ms=2000 prefill_ms=100 decode_ms=40\n"
+        # text of the model in another line of the log is not a time
+        new += "[redlite-server] request 3: unparsed tool call (9 bytes, sent as text): queued_ms=9 prefill_ms=9 decode_ms=9\n"
+        self.assertEqual(ae.native_times(new), {"prompt_s": 1.61, "completion_s": 0.56, "queued_s": 2.03,
+                                                "draft_tokens": 16, "draft_accepted": 11})
+        self.assertEqual(ae.REQ.search(new).groups(), ("100", "0", "20", "stop"))
+        self.assertEqual(ae.native_times("[redlite-server] listening\n"), {})
 
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3

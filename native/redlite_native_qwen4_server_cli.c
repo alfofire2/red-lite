@@ -473,6 +473,8 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     const double gen_ms = now_ms() - t_gen;
     rl_sampler_free(&sampler);
     result->completion_tokens = generated;
+    result->prefill_ms = prefill_ms; result->decode_ms = gen_ms;
+    result->drafts1 = passes; result->drafts2 = three; result->kept1 = kept; result->kept2 = kept2;
     if (!ok) { c->history_len = 0; c->mark_len = 0; }   /* unknown state: the next request resets */
     if (ok) {
         const uint32_t fed = at - reused;

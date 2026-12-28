@@ -20,6 +20,7 @@ import time
 import unittest
 from unittest import mock
 
+from test_agent_eval import ae
 from test_native_server import FakeServer, NATIVE, _compiler, fake_binary, parse_sse
 from test_native_server_anthropic import CALL, WEATHER, WEATHER_OAI, parse_events
 
@@ -91,6 +92,19 @@ class ClientTests(unittest.TestCase):
                 args = "".join(c["function"]["arguments"] for e in events for c in e["choices"][0]["delta"].get("tool_calls", []))
             self.assertEqual(json.loads(args), {"city": "Rome", "days": 2})
             self.assertNotIn("ping", self.post(srv, path, "__emit__:" + CALL, tools=[tool])[1].decode())   # not streaming
+
+    def test_pings_while_a_marker_is_undecided(self):
+        """dev89: white space after <tool_call> says neither call nor text: the marker waits, and the client hears pings."""
+        srv = self.server("--token-delay-ms", "20", "--ping-ms", "100")   # 40 tokens of white space, about 800 ms
+        text = "<tool_call>" + " " * 120 + "is a tag."
+        for path, tool in ((CHAT, WEATHER_OAI), (MESSAGES, WEATHER)):
+            data = self.post(srv, path, "__emit__:" + text, tools=[tool], stream=True)[1].decode()
+            self.assertGreaterEqual(data.count(PINGS[path]), 2, data)
+            if path == MESSAGES:
+                content = "".join(e["delta"]["text"] for k, e in parse_events(data.encode()) if k == "content_block_delta")
+            else:
+                content = "".join(e["choices"][0]["delta"].get("content", "") for e in parse_sse(data.replace(PINGS[path], "").encode())[0])
+            self.assertEqual(content, text)
 
     def test_no_ping_when_text_went_out_less_than_ping_ms_ago(self):
         # over 6.6 s of text, then a call of about 0.6 s: a tenth of --ping-ms. With 2000 ms and 2.4 s of text GitHub's
@@ -219,7 +233,7 @@ class ClientTests(unittest.TestCase):
         resp, data = self.post(srv, CHAT, "hi", reasoning_effort="\x1b[31m\nFAKE\x7f")
         self.assertEqual(resp.status, 400, data)   # queued, then refused by the backend: not a refusal line
         forged = "[redlite-server] forged line"
-        call = f"__emit__:<tool_call>\x1b]0;pwn\x07\x9b\n{forged} </tool_call>"
+        call = f"__emit__:<tool_call><function=\x1b]0;pwn\x07\x9b\n{forged} </tool_call>"
         self.assertEqual(self.post(srv, CHAT, call, tools=[WEATHER_OAI], reasoning_effort="off")[0].status, 200)
         log = self.log(srv)
         self.assertRegex(log, r"request \d+ failed: reasoning_effort ")
@@ -637,6 +651,7 @@ class ClientTests(unittest.TestCase):
     def assert_shutdown_status(self, text, path):
         head, body = text.split("\r\n\r\n", 1)
         self.assertTrue(head.startswith("HTTP/1.1 503 "), text)
+        self.assertNotIn("x-should-retry", head)   # K4: another server, or the same one restarted, can answer
         error = json.loads(body)["error"]
         self.assertEqual((error["message"], error["type"]),
                          ("server is shutting down", "server_error" if path == CHAT else "overloaded_error"))
@@ -841,6 +856,7 @@ class ClientTests(unittest.TestCase):
         srv = self.server("--readers", "2", "--reader-wait-ms", "500")   # the default deadlines: 10 s
         stalled = [self.connect(srv, b"POST /v1/chat"), self.connect(srv, self.head(1000) + b"{")]
         time.sleep(0.2)
+        ids = []
         for low, high in ((0.4, 5.0), (0.0, 2.0)):   # the first waits for a reader, the next is turned away at once
             t0 = time.monotonic()
             answer = self.answer(self.connect(srv))   # not read: nothing has to be sent
@@ -848,12 +864,23 @@ class ClientTests(unittest.TestCase):
             head, _, body = answer.partition(b"\r\n\r\n")
             self.assertTrue(head.startswith(b"HTTP/1.1 503 ") and b"\r\nRetry-After: 1" in head, answer)
             self.assertEqual(json.loads(body)["error"]["type"], "overloaded_error")
+            rid = json.loads(body)["request_id"]
+            self.assertTrue(re.fullmatch(r"req_\d+", rid), answer)
+            ids.append(rid)
+            self.assertIn(b"\r\nrequest-id: %s\r\nx-request-id: %s\r\n" % (rid.encode(), rid.encode()), head)
         for sock in stalled:
             sock.close()
         deadline = time.monotonic() + 5
-        while srv.request("GET", "/health")[0].status != 200:
+        others = []   # a number taken for a refusal is not handed to the next connection
+        while (resp := srv.request("GET", "/health")[0]).status != 200:
+            others.append(resp.getheader("request-id"))
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
+        others.append(self.request_id(resp))
+        self.assertEqual(len(set(ids + others)), len(ids + others), (ids, others))
+        log = self.log(srv)
+        for rid in ids:
+            self.assertIn("too many requests are being read (request %s)\n" % rid[4:], log)
 
     def test_what_arrived_before_the_close_does_not_reset_the_answer(self):
         # the request is all there before the server closes: the connection waits for a reader, then is turned away.
@@ -998,7 +1025,122 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(lines), 21, lines)
         self.assertIn("GET /00" + "a" * 77 + " 404: unknown endpoint", lines[0])
         self.assertNotIn("a" * 78, lines[0])
-        self.assertIn("GET /last 404: unknown endpoint (5 refusal lines dropped)", lines[20])
+        self.assertIn("GET /last 404: unknown endpoint (request 26) (5 refusal lines dropped)", lines[20])
+
+    # ---- K4
+
+    def request_id(self, resp) -> str:
+        rid = resp.getheader("request-id")
+        self.assertTrue(re.fullmatch(r"req_\d+", rid or ""))
+        self.assertEqual(resp.getheader("x-request-id"), rid)
+        return rid
+
+    def test_every_answer_has_a_request_id(self):
+        srv = self.server()
+        ids = [self.request_id(srv.request("GET", path)[0]) for path in ("/health", "/v1/models")]
+        refused = {}
+        for path in (CHAT, MESSAGES):
+            for stream in (False, True):
+                ids.append(self.request_id(self.post(srv, path, "hi", stream=stream)[0]))
+            resp, data = self.post(srv, path, 5)   # content is neither a string nor an array
+            self.assertEqual(resp.status, 400)
+            refused[path] = rid = self.request_id(resp)
+            ids.append(rid)
+            self.assertEqual(json.loads(data).get("request_id"), rid if path == MESSAGES else None, data)
+        self.assertEqual(len(set(ids)), len(ids), ids)
+        # an error on an open stream
+        resp, data = self.post(srv, MESSAGES, "__fail_late__", stream=True)
+        event, error = parse_events(data)[-1]
+        self.assertEqual((event, error["request_id"]), ("error", self.request_id(resp)))
+        log = self.log(srv)
+        for path, rid in refused.items():
+            self.assertRegex(log, r"refused POST %s 400: .* \(request %s\)\n" % (path, rid[4:]))
+
+    def raw_id(self, head: str) -> str:
+        m = re.search(r"\r\nrequest-id: (req_\d+)\r\nx-request-id: \1\r\n", head)
+        self.assertIsNotNone(m, head)
+        return m[1]
+
+    def test_each_request_in_flight_has_its_own_id(self):
+        for path, ping in PINGS.items():
+            # the ping and /health are seen after 0.1 to 0.2 s: the request ahead lasts at least ten times that
+            srv = self.server("--prefill-ms", "4000", "--ping-ms", "100")
+            ahead = self.open(srv, path, "hi")
+            queued = self.open(srv, path, "__fail__", stream=True)
+            early = b""
+            while ping.encode() not in early:   # its headers go out with the first ping, from the accepting thread
+                chunk = queued.recv(4096)
+                self.assertTrue(chunk, early)
+                early += chunk
+            health = self.request_id(srv.request("GET", "/health")[0])   # a reader, while the worker has the first
+            self.assertEqual(select.select([ahead], [], [], 0)[0], [], "the request ahead had already finished")
+            first = self.answer(ahead).decode()
+            head, body = (early + self.answer(queued)).decode().split("\r\n\r\n", 1)
+            log = self.log(srv)
+            first_id = "req_" + re.search(r"request (\d+): prompt=", log)[1]
+            queued_id = "req_" + re.search(r"request (\d+) queued behind", log)[1]
+            self.assertEqual((self.raw_id(first), self.raw_id(head + "\r\n")), (first_id, queued_id), log)
+            self.assertNotIn(health, (first_id, queued_id))
+            self.assertTrue(head.startswith("HTTP/1.1 200 "), head)
+            for header in ("Retry-After", "x-should-retry"):   # the 200 went out before the failure
+                self.assertNotIn(header, head)
+            self.assertIn("fake backend failure", body)
+            if path == MESSAGES:
+                event, error = parse_events(body.encode())[-1]
+                self.assertEqual((event, error["request_id"]), ("error", queued_id))
+            else:   # OpenAI's error has no id in it
+                [error] = [json.loads(e[6:]) for e in body.split("\n\n") if e.startswith('data: {"error"')]
+                self.assertEqual((list(error), sorted(error["error"])), (["error"], ["code", "message", "param", "type"]))
+
+    def test_retry_advice(self):
+        for path in (CHAT, MESSAGES):
+            srv = self.server("--queue", "1", "--token-delay-ms", "20")
+            self.open(srv, path, "x" * 3000)   # 20 s of answer: it runs until the server is stopped
+            waiting = self.open(srv, path, "waits")
+            resp, data = self.post(srv, path, "third")
+            self.assertEqual((resp.status, resp.getheader("Retry-After"), resp.getheader("x-should-retry")), (503, "5", None), data)
+            srv.proc.send_signal(signal.SIGINT)   # the one still waiting is told, with no advice against trying again
+            text = self.answer(waiting).decode()
+            self.assert_shutdown_status(text, path)
+            head = text.split("\r\n\r\n", 1)[0]
+            self.assertIn("request %s: not answered, the server is shutting down\n" % self.raw_id(head)[4:], self.log(srv))
+        srv = self.server()
+        for path in (CHAT, MESSAGES):
+            for content, status, advice in (("__fail__", 500, "false"), ("__too_long__", 400, None), (5, 400, None)):
+                resp, data = self.post(srv, path, content)
+                self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (status, advice, None), data)
+        resp, data = srv.request("GET", "/nope")
+        self.assertEqual((resp.status, resp.getheader("x-should-retry"), resp.getheader("Retry-After")), (404, None, None), data)
+
+    # ---- dev89 K9
+
+    def test_the_log_line_has_the_times(self):
+        srv = self.server("--prefill-ms", "200", "--token-delay-ms", "10")
+        first = self.open(srv, CHAT, "x" * 150)   # 52 tokens: running while the second arrives
+        self.assertEqual(self.post(srv, MESSAGES, "__drafts__")[0].status, 200)
+        self.answer(first)
+        gone = self.open(srv, CHAT, "x" * 3000)
+        time.sleep(0.5)
+        gone.close()
+        srv.wait_for("client disconnected after")
+        log = self.log(srv)
+        tail = r" queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)( drafts=\d+,\d+ kept=\d+,\d+)?$"
+        done = re.findall(r"^\[redlite-server\] request \d+: prompt=\d+ cached=\d+ completion=\d+ finish=stop" + tail, log, re.M)
+        self.assertEqual(len(done), 2, log)
+        (queued1, prefill, decode, drafts), (queued, _, _, drafts2) = done
+        self.assertLess(int(queued1), int(prefill), log)   # nothing was ahead of it
+        self.assertGreater(int(decode), int(prefill), log)   # 520 ms against 200
+        self.assertGreaterEqual(int(prefill), 200, log)
+        self.assertGreaterEqual(int(decode), 200, log)
+        self.assertGreaterEqual(int(queued), 200, log)
+        self.assertEqual((drafts, drafts2), ("", " drafts=5,2 kept=3,1"))
+        self.assertRegex(log, re.compile(r"^\[redlite-server\] request \d+: client disconnected after \d+ tokens" + tail, re.M))
+        # what scripts/dev/agent_eval.py reads from this very log: all three lines
+        times = [[int(x) for x in m] for m in re.findall(r" queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)", log)]
+        self.assertEqual(len(times), 3, log)
+        queued_s, prompt_s, completion_s = (round(sum(t) / 1000, 2) for t in zip(*times))
+        self.assertEqual(ae.native_times(log), {"prompt_s": prompt_s, "completion_s": completion_s, "queued_s": queued_s,
+                                             "draft_tokens": 7, "draft_accepted": 4})
 
     def test_expect_100_continue(self):
         srv = self.server("--api-key-file", self.keyed())

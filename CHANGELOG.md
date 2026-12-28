@@ -444,6 +444,35 @@ makes the environment of `scripts/dev/sdk_venv.sh` (`openai` 3.76.1, `anthropic`
 of its own; a skipped test, or none, fails the step. First run, 2026-12-28: 15 tests, `OK`. A reviewer of the dev89
 client work found the gap: the brief of that work said the hosted CI ran the suite.
 
+**Agent clients (dev89).** What an agent gets from `redlite-server` and `redlite-qwen4-server`
+(`docs/REDLITE_DEV89_CLIENTS.md`), from the same study. Release 0.11.0 behaves as each entry says it was before.
+
+- **A tool call is no longer lost to what surrounds it.** Whole tool calls followed by text, or more than 16 of them,
+  went to the client as text with `finish_reason` `stop`. The calls are now sent, 16 at most, and the rest as content.
+  A lone `</tool_call>` or `</parameter>` inside a value no longer ends the call or the value. When what follows the
+  last whole call holds a marker of the call syntax (`<tool_call>`, `</parameter>` and the like), or `max_tokens` cut
+  it, no call of the turn is sent: the call before may have been cut. A call that lost `</function>` and
+  `</tool_call>` directly in front of another one is text now, where 0.11.0 sent it with an invented argument; one
+  that lost `</parameter>` too is still sent with the next call inside its argument, as in 0.11.0. In the XML formats
+  a value that quotes parameters (`</parameter>`, then `<parameter=`) can be cut there and its call sent, with the
+  rest of the value in another argument; 0.11.0 sent some of these answers, such as the page's example, as text.
+- **A `<tool_call>` named in prose no longer stops the stream.** A marker starts a tool call only when `{` or
+  `<function=` follows it; otherwise it is streamed as text. A whole call that the model only quotes outside a value
+  is run, also when text follows it or the marker is named before it; those two were text before.
+- **A request id on every answer, and advice on retrying.** `request-id` and `x-request-id` (`req_N`, the number in
+  the log), `request_id` in Anthropic errors, and the number at the end of a refusal's log line. A full queue answers
+  with `Retry-After: 5`; a model that cannot be loaded and a failed generation with `x-should-retry: false` when the
+  answer has not started yet (a stream that is already open gets the error event only).
+- **A message without content no longer ends a conversation.** On `/v1/chat/completions` an assistant or tool message
+  with a missing or null `content` is empty text; it was a 400 for a tool message, and for an assistant message
+  without calls whose `content` key was missing.
+- **Times in the server's log.** The line of a request ends with `queued_ms`, `prefill_ms`, `decode_ms` and, when a
+  draft was verified, `drafts=` and `kept=`; `scripts/dev/agent_eval.py` reads them and records `queued_s` too.
+
+Tested on the Apple M4 Max 48 GiB (macOS 27.3.1) on 2026-12-28, with the echo backend: `scripts/dev/local_ci.sh`, the
+server fuzz with its live stage, and the suite of the two official Python SDKs (17 tests, none skipped). Both real
+servers pass their own checks with a model, and their new log line has the engine's times and drafts. Not run: an agent.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
