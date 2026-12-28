@@ -129,6 +129,51 @@ def _api_key_file(args) -> str | None:
     return _check_key_file(Path(value).expanduser())
 
 
+def _skill_name(p: Path) -> str:
+    """The name of the skill in folder `p`. Dies on what pi leaves out without a word in a run."""
+    if not (p / "SKILL.md").is_file():
+        _die(f"--skill {p}: no SKILL.md there")
+    if str(p) != str(p).strip():
+        _die(f"--skill {str(p)!r}: pi cannot load a folder whose name ends in a blank")
+    # ponytail: three lines of the frontmatter, no YAML parser; pi can still refuse a file that is broken elsewhere
+    head = re.match(r"\ufeff?---\n(.*?)\n---", (p / "SKILL.md").read_text(encoding="utf-8", errors="replace"), re.S)
+    field = lambda k: (m := re.search(rf"^{k}:[ \t]*(.*(?:\n[ \t]+\S.*)*)", head[1] if head else "", re.M)) and m[1].strip()
+    text = field("description")
+    if not text:
+        _die(f"--skill {p}: its SKILL.md has no description, and the model would never see it")
+    if text[0] not in "\"'|>" and ": " in text.split(" #")[0]:
+        _die(f"--skill {p}: the description in its SKILL.md has a colon, so it needs quotes around it")
+    if (field("disable-model-invocation") or "").lower().startswith("true"):
+        _die(f"--skill {p}: its SKILL.md has disable-model-invocation, which hides it from the model")
+    return (field("name") or p.name).strip("\"'")
+
+
+def _worker_tools(args) -> dict:
+    """delegate --skill and --mcp-config: checked before anything starts; pi resolves paths from the task's directory."""
+    skills = [Path(p).expanduser().absolute() for p in args.skill]
+    names = [_skill_name(p) for p in skills]
+    for i, name in enumerate(names):
+        if name in names[:i]:
+            _die(f"--skill {skills[i]}: same name as {skills[names.index(name)]} ({name}): pi loads only the first")
+    if args.mcp_config is None:
+        return {"skills": [str(p) for p in skills], "mcp_config": None}
+    if args.mcp_config.lstrip().startswith("{"):   # Claude Code takes it; not printed, it can hold a token
+        _die("--mcp-config: give a file, not JSON")
+    path = Path(args.mcp_config).expanduser().absolute()
+    if path.exists() and not path.is_file():   # `<(...)`, /dev/stdin: pi reads it again, and more than once
+        _die(f"--mcp-config {path}: not a regular file")
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        _die(f"--mcp-config: cannot read {path}: {e.strerror}")
+    except ValueError:   # not the parser's message: it can quote the file
+        _die(f"--mcp-config {path}: not JSON")
+    servers = config.get("mcpServers") if isinstance(config, dict) else None
+    if not isinstance(servers, dict) or not servers:
+        _die(f'--mcp-config {path}: no servers in it; it needs {{"mcpServers": {{"NAME": {{"command": ...}}}}}}')
+    return {"skills": [str(p) for p in skills], "mcp_config": str(path)}
+
+
 def _require_apple(hw) -> None:
     if not hw.is_apple_silicon:
         _die(f"Apple Silicon required (detected {hw.system}/{hw.machine}).")
@@ -1226,9 +1271,9 @@ exit codes:
   126  DELEGATE STOPPED: a tool call hung after its command was killed
   123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
   1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port, a --cwd that
-       is not a directory), or the server refused the request
-  2    a wrong option, a key or task file that is not there, an unknown build to start: nothing started, the
-       reason on stderr, no report
+       is not a directory, an MCP server that does not connect), or the server refused the request
+  2    a wrong option, a key or task file that is not there, a skill folder or MCP file that cannot be used, an
+       unknown build to start: nothing started, the reason on stderr, no report
   129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM): pi, the commands it runs and a server still loading
                  for this call were stopped (SIGHUP: a closed terminal or a dropped ssh; under nohup the run goes on)
   other  pi's own exit code (DELEGATE FAILED: pi exit N; pi itself can exit 2 too, and then there is a report)
@@ -1267,7 +1312,7 @@ def cmd_delegate(args) -> int:
         ram = detect(ROOT).ram_bytes
         kw["context"] = (qwen4_native_context(ram) if args.native
                          else 131072 if ram / GIB >= 40 else QWEN4_SMALL_CONTEXT)
-    kw.update(native=args.native, api_key_file=_api_key_file(args))
+    kw.update(native=args.native, api_key_file=_api_key_file(args), **_worker_tools(args))
     if served:
         given = [flag for flag, value in (("--build", args.build), ("--context", args.context), ("--native", args.native),
                                           ("--state-dir", args.state_dir), ("--idle-unload", args.idle_unload)) if value]
@@ -1687,6 +1732,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
     s.add_argument("--no-loop-guard", action="store_true", help="do not stop a run whose reasoning repeats itself")
     s.add_argument("--no-context-files", action="store_true", help="do not load AGENTS.md / CLAUDE.md of the directory")
+    s.add_argument("--skill", action="append", default=[], metavar="DIR",
+                   help="a skill folder (with its SKILL.md) the model may use; can be given more than once (default: none)")
+    s.add_argument("--mcp-config", metavar="FILE",
+                   help="the MCP servers whose tools the model may use: a JSON file with \"mcpServers\", in the "
+                        "form of Claude Code's files (default: none). The model calls them without asking: list only servers "
+                        "the task needs. The --review conversation does not get them")
     s.add_argument("--json", action="store_true", help="print the report as JSON")
     s.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     s.set_defaults(func=cmd_delegate)
