@@ -143,8 +143,8 @@ the I and L pages; their sizes are given here only.
 | J1 | The hosted log says where the time goes | M | Metal test and local_ci.sh once; one hosted run | nothing | done, pull request 136 |
 | J2 | Three macOS jobs instead of one | M | local_ci.sh once; one hosted run | J1 | done, pull request 136 |
 | J3 | The Python test files side by side | M | no Metal; lock for about 20 minutes, then local_ci.sh | nothing (J1's list helps) | open |
-| J4 | A Metal library compiled once per process in the tests | M | local_ci.sh and regress_m4.sh --quick; one hosted run | J1's figure at 1.5 s or more per open | in review |
-| J5 | Each K/V precision in one of the two builds on a pull request | S | local_ci.sh once; one hosted run | J4 stopped by its rule or by J1's; J2 | open |
+| J4 | A Metal library compiled once per process in the tests | M | local_ci.sh and regress_m4.sh --quick; one hosted run | J1's figure at 1.5 s or more per open | done, pull request 139 |
+| J5 | Each K/V precision in one of the two builds on a pull request | S | local_ci.sh once; one hosted run | J4 stopped by its rule or by J1's; J2 | not needed: J4 was done |
 | J6 | The two extra Metal runs move to a manual or nightly run | M | no; one hosted run | J2 | waits for the owner |
 | J7 | Pull requests without native changes skip the native steps | S | no; hosted runs | J2 | waits for the owner |
 | J8 | Merged branches on GitHub | S | no | the owner | waits for the owner |

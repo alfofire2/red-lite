@@ -826,12 +826,22 @@ Red Lite will reject a forced resident plan if its conservative RAM budget says 
 model does not fit. `run`/`serve` expose `--force`, but it should be used only for
 experiments.
 
+## How it started, and where it is now
+
+Alfonso D’Aniello started Red Lite after seeing DwarfStar, which needed a much larger and more expensive Mac than the
+MacBook Pro he had, an M4 Pro with 24 GB. The first goal was Qwen3-Next-80B in that memory. In September 2026 the
+development moved to an M4 Max with 48 GB, and since December 2026 most of the work goes into Qwen4-35B-A3B as a local
+coding agent: it did the same six agent tasks as Qwen3-Coder-Next in less than half the time (M4 Max; the details are
+under [Install](#install)). Qwen3-Next and Qwen3-Coder-Next still run and are still tested on the M4 Max. Nothing new
+can be measured on 24 GB until another such Mac is available.
+
 ## The name, and DwarfStar
 
 Red Lite is an independent project, named after and inspired by [DwarfStar](https://dwarfstar.sh/)
 ([antirez/ds4](https://github.com/antirez/ds4)) by Salvatore Sanfilippo (antirez). It takes from DwarfStar its
 narrow, hardware-aware philosophy and several ideas: MTP verify, steering, checking answers against the model maker's
-API. It shares no code with it and is not affiliated with it.
+API. It shares no code with it and is not affiliated with it. Until December 2026 the project was called DwarfStar Red
+Lite and its repository `dwarfstar-red-lite`; the old GitHub links lead here.
 
 **Why "Red Lite".** Red dwarfs are the smallest and coolest true stars, still burning hydrogen, and the most common
 ones. Red Lite is the small red dwarf of the family: the same idea, made to fit the smallest Apple Silicon

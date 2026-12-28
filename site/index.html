@@ -641,6 +641,11 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
           1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tok/s on an
           M4 Pro 24 GiB (file F2, 4 October 2026)†. With a GPU limit raised with sudo every expert stays on the GPU:
           45 tok/s, 49–58 with MTP.</p></details>
+      <details><summary>How did it start, and where is it now?</summary>
+        <p>Alfonso D’Aniello started it after seeing DwarfStar, on a MacBook Pro M4 Pro with 24 GB: the goal was
+          Qwen3-Next-80B in that memory. In September 2026 the development moved to an M4 Max with 48 GB. Since December
+          2026 most of the work goes into Qwen4-35B-A3B as a local coding agent, which did the same six agent tasks as
+          Qwen3-Coder-Next in less than half the time on the M4 Max.</p></details>
       <details><summary>How is it different from DwarfStar?</summary>
         <p><a href="https://dwarfstar.sh/">DwarfStar</a> (<a href="https://github.com/antirez/ds4">antirez/ds4</a>) by
           Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to

@@ -79,8 +79,10 @@ by name.
   with K and V in half 80.
 - One change on the products' path: the expert pool no longer says `one or more top-k Metal functions were not
   found`; a missing kernel is reported by the pipeline that wanted it.
-- **The gain on the hosted runner is not measured yet.** This Mac keeps what it has compiled, so its times cannot
-  show it. The rule stands: a hosted suite less than 20 % shorter than the 296 to 367 s of 2026-12-27 reverts this.
+- **The gain on the hosted runner**, one run before (52326569600) and one after (52348244544), both on pull requests of
+  2026-12-28: an open's compile parts, median from the second open on, 4436 ms before and 1 ms after in the native job;
+  that job 16 min 20 s before and 5 min 59 s after, sanitize 20 min 9 s and 8 min 22 s. The rule asked for a suite at
+  least 20 % shorter, so it stays. This Mac keeps what it has compiled, so its own times do not show it.
 - Also run there on the same day: `scripts/dev/local_ci.sh` (PASS) and `scripts/regress_m4.sh --quick` on the
   Qwen3-Next IQ2_XXS file (pass=57 fail=0 skip=1).
 
