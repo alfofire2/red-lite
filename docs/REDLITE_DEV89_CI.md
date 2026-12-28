@@ -1,6 +1,6 @@
 # dev89: the time the CI takes
 
-Track J of [REDLITE_DEV89_PLAN_J_CI.md](REDLITE_DEV89_PLAN_J_CI.md). J1 and J2 are implemented. The hosted
+Track J of [REDLITE_DEV89_PLAN_J_CI.md](REDLITE_DEV89_PLAN_J_CI.md). J1, J2 and J4 are implemented. The hosted
 figures below are of their first complete run, 52326569600 of 2026-12-28 on pull request 136 (`macos-latest`).
 
 ## J1: the hosted log says where the time goes
@@ -64,9 +64,29 @@ two reruns, so the run ended an hour after its first macOS job was offered. No r
 **Branch protection** (looked up on 2026-12-28): `main` has no protection and no ruleset, so GitHub requires no job
 by name.
 
+## J4: what a process compiled is kept between opens in the tests
+
+- `native/redmetal_memo.h` has two functions, defined in `native/redmetal_topk.m`: `redmetal_memo_library` (keyed by
+  the device and the whole source text, so the two K/V precisions are two libraries) and `redmetal_memo_pipeline`
+  (keyed by the library object, the kernel's name and a text of its function constants).
+  `redmetal_memo_compiles` counts the real compilations of both kinds. The compile sites of the engine, the prefill,
+  Qwen4 (the MTP verify pass too) and the expert pool go through them.
+- Kept only with `RL_METAL_MEMO=1`, read at each call. `redlite-qwen4-metal-test` and the engine's kernel self-test
+  set it unless it is already set; the products do not. The footprint check and one of the three reopen cycles run
+  with it off.
+- The Metal test has a memo check: on the Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-28, the first open of its
+  fixture compiled 127 libraries and pipelines, the second 0, each open without the variable 127, and the first one
+  with K and V in half 80.
+- One change on the products' path: the expert pool no longer says `one or more top-k Metal functions were not
+  found`; a missing kernel is reported by the pipeline that wanted it.
+- **The gain on the hosted runner is not measured yet.** This Mac keeps what it has compiled, so its times cannot
+  show it. The rule stands: a hosted suite less than 20 % shorter than the 296 to 367 s of 2026-12-27 reverts this.
+- Also run there on the same day: `scripts/dev/local_ci.sh` (PASS) and `scripts/regress_m4.sh --quick` on the
+  Qwen3-Next IQ2_XXS file (pass=57 fail=0 skip=1).
+
 ## Scope boundary
 
-- Implemented: J1 and J2. J3 to J8 are not.
+- Implemented: J1, J2 and J4. J3 and J5 to J8 are not.
 - Tested without a model on the Apple M4 Max 48 GiB, macOS 27.3.1: `local_ci.sh` against fake `ruff`, `make` and
   `python3` (`tests/test_local_ci.py`), `release.sh` against a fake `gh` (`tests/test_release_script.py`), the text
   of `ci.yml` (`tests/test_workflows.py`), the open times with the synthetic model.

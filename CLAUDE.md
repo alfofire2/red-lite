@@ -120,6 +120,7 @@ scripts/release.sh check|build|publish X.Y.Z   # dev88: a release, checked first
 gh workflow run bottle.yml -f version=X.Y.Z   # dev88: Homebrew bottle, a dry run; -f dry_run=false publishes (owner, every release)
 scripts/dev/local_ci.sh [ruff|compileall|native|sanitize|test ...]   # dev89: the named steps only; without arguments all, as before
 RL_METAL_OPEN_TIMES=1 ...   # dev89: one line "[redlite open]" on stderr per open of the Qwen4 Metal backend and per pool of the kernel self-test's expert cases: milliseconds by library, pipeline set and the rest (docs/REDLITE_DEV89_CI.md)
+RL_METAL_MEMO=0|1 ...   # dev89 (tests): the Metal libraries and pipelines a process compiled are kept between opens (native/redmetal_memo.h); redlite-qwen4-metal-test and `redlite-engine kernel-selftest` set 1 unless it is set, the products do not; the footprint check and one reopen cycle run without it
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 
