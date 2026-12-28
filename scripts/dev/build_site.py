@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = "https://redlite.alfonsodaniello.it/"
-REPO = "https://github.com/alfofire2/dwarfstar-red-lite"
+REPO = "https://github.com/alfofire2/red-lite"
 
 FIRST = ["README.md", "docs/FINDINGS.md", "docs/WHAT_DID_NOT_WORK.md", "docs/ROADMAP.md", "CHANGELOG.md",
          "docs/README.md"]

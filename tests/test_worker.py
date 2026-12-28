@@ -682,6 +682,8 @@ class StartedServerTests(unittest.TestCase):
         r, started, err = self.delegate_with_fake_server(exits=True)
         self.assertFalse(r["ok"])
         self.assertIn("qwen4-server-8099.log", r["error"])
+        self.assertIn("none answered", r["error"])
+        self.assertNotIn("in time", r["error"])   # dev89: it exited at once
         self.assertIn("exited with code 3", err)
 
     def test_an_installed_service_is_waited_for(self):

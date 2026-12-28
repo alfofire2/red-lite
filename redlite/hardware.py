@@ -33,6 +33,7 @@ class HardwareInfo:
     perf_cpus: int
     free_disk_bytes: int
     cwd: str
+    translated: bool = False   # dev89: an Intel Python under Rosetta on Apple Silicon; `machine` is the Mac's, arm64
 
     @property
     def is_apple_silicon(self) -> bool:
@@ -52,6 +53,10 @@ def detect(path: str | os.PathLike[str] = ".") -> HardwareInfo:
     machine = platform.machine().lower()
     ram = 0
     chip = platform.processor() or "unknown"
+    # dev89: such a Python says x86_64, and the engines, separate arm64 programs, were refused with it
+    translated = system == "Darwin" and machine == "x86_64" and _sysctl("hw.optional.arm64") == "1"
+    if translated:
+        machine = "arm64"
 
     if system == "Darwin":
         raw = _sysctl("hw.memsize")
@@ -91,4 +96,5 @@ def detect(path: str | os.PathLike[str] = ".") -> HardwareInfo:
         perf_cpus=perf,
         free_disk_bytes=disk.free,
         cwd=str(target),
+        translated=translated,
     )

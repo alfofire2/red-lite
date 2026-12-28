@@ -20,6 +20,9 @@ void redmetal_open_times_add(int part, double ms);
 void redmetal_open_times_print(double total_ms);
 void redmetal_open_times_clear(void);
 
+/* dev89: how many libraries and pipelines were really compiled through redmetal_memo.h, kept or not. */
+uint64_t redmetal_memo_compiles(void);
+
 redmetal_topk_pool_t redmetal_topk_pool_create(
     const char *model_path,
     uint64_t budget_bytes,

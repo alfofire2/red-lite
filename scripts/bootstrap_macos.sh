@@ -11,7 +11,7 @@ OMR_REPO="https://github.com/dimitripavlov/oversized-moe-runtime.git"
 OMR_PIN="18815840f02bd860c2cbb5c6f0ff89e97a837229"
 
 if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
-  echo "error: DwarfStar Red Lite supports Apple Silicon macOS only." >&2
+  echo "error: Red Lite supports Apple Silicon macOS only." >&2
   exit 2
 fi
 for tool in git cmake clang; do

@@ -982,7 +982,7 @@ typedef struct {
 /* the backend's own kernels, with the K/V element type of the engine's libraries */
 static id<MTLLibrary> q4m_library(id<MTLDevice> dev, NSError **err) {
     const double t0 = rl_engine_now_ms();
-    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithFormat:@"%s%@", rl_kv_defines(), kQwen4Source] options:nil error:err];
+    id<MTLLibrary> lib = redmetal_memo_library(dev, [NSString stringWithFormat:@"%s%@", rl_kv_defines(), kQwen4Source], err);
     redmetal_open_times_add(RL_OPEN_QWEN4, rl_engine_now_ms() - t0);
     return lib;
 }
@@ -1778,8 +1778,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                     for (size_t i = 0; i < sizeof(vp) / sizeof(vp[0]); ++i) {
                         if (k && fc[i] == 2) continue;
                         NSString *name = fc[i] || !k ? vp[i].name : [@"q4v3_" stringByAppendingString:[vp[i].name substringFromIndex:4]];
-                        id<MTLFunction> f = !vp[i].lib ? nil : fc[i] ? [vp[i].lib newFunctionWithName:name constantValues:cv error:&ve_err] : [vp[i].lib newFunctionWithName:name];
-                        vp[i].p[k] = f ? [g->eng->dev newComputePipelineStateWithFunction:f error:&ve_err] : nil;
+                        vp[i].p[k] = !vp[i].lib ? nil : redmetal_memo_pipeline(g->eng->dev, vp[i].lib, name, fc[i] ? cv : nil,
+                                                                               fc[i] ? [NSString stringWithFormat:@"20=%d", (int)three] : nil, &ve_err);
                         if (!vp[i].p[k]) { if (k) g->verify3 = 0; else g->verify = 0; }
                     }
                 }
