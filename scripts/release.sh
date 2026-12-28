@@ -54,6 +54,7 @@ if [[ "$CMD" == publish ]]; then
 fi
 cd "$(dirname "$0")/.."
 
+MACOS_JOBS="native sanitize test"   # the jobs "macOS / NAME" of ci.yml: all of them must have succeeded
 NAME="redlite-$V-macos-arm64"
 TARBALL="dist/$NAME.tar.gz"
 TAGGED=""     # commit of the tag vX.Y.Z, set by checks
@@ -70,8 +71,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# the conclusions of the jobs called exactly "macOS / $1", from the caller's $jobs
+macos_job() {
+  sed -n "s/^\([^:]*\): macOS \/ $1\$/\1/p" <<<"$jobs" | sort -u
+}
+
 checks() {
-  local branch status head short a b c ids id some jobs macos found
+  local branch status head short a b c ids id some jobs macos found name
 
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == main ]] || die "not on main (on $branch)"
@@ -120,17 +126,21 @@ checks() {
     jobs="$jobs$some"$'\n'
   done
   grep -q '^success: Linux / ' <<<"$jobs" || die "no successful Linux CI job for $short"
-  macos="$(sed -n 's/^\([^:]*\): macOS \/ .*/\1/p' <<<"$jobs" | sort -u)"
-  if ! grep -qx success <<<"$macos"; then
-    # the flag is for a job that gave no result, not for one that ran and failed
-    if grep -qx failure <<<"$macos"; then
-      die "the macOS CI job for $short failed; --allow-no-macos-ci does not waive that"
+  # the flag is for a job that gave no result, not for one that ran and failed: every name for that first
+  for name in $MACOS_JOBS; do
+    macos="$(macos_job "$name")"
+    if grep -qx failure <<<"$macos" && ! grep -qx success <<<"$macos"; then
+      die "the macOS CI job for $short failed (macOS / $name); --allow-no-macos-ci does not waive that"
     fi
+  done
+  for name in $MACOS_JOBS; do
+    macos="$(macos_job "$name")"
+    if grep -qx success <<<"$macos"; then continue; fi
     found="$(paste -s -d, - <<<"${macos:-none}")"
     [[ "$ALLOW_NO_MACOS" == 1 ]] ||
-      die "no successful macOS CI job for $short (found: $found); wait for a running one, rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
-    echo "release.sh: NOTE: no successful macOS CI job for $short (found: $found), going on because of --allow-no-macos-ci"
-  fi
+      die "no successful macOS CI job for $short, macOS / $name (found: $found); wait for a running one, rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
+    echo "release.sh: NOTE: no successful macOS CI job for $short, macOS / $name (found: $found), going on because of --allow-no-macos-ci"
+  done
 }
 
 assert_tarball() {
