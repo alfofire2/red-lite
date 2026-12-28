@@ -2179,6 +2179,10 @@ typedef struct {
     char *arguments;   /* JSON text, as the OpenAI API carries it */
 } out_call;
 
+static void out_calls_clear(out_call *calls, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) { free(calls[i].name); free(calls[i].arguments); calls[i].name = calls[i].arguments = NULL; }
+}
+
 typedef struct { char **name; char **arguments; } call_slots;
 
 static int out_call_member(jp *j, const char *key, void *user) {
@@ -2281,32 +2285,35 @@ static int starts(const char *p, const char *end, const char *with) {
     return (size_t)(end - p) >= n && memcmp(p, with, n) == 0;
 }
 
-#define VALUE_MAX_LOOKS (1u << 24)   /* bytes the search for the ends of one call's values may scan and compare */
+#define VALUE_MAX_LOOKS (1u << 24)   /* bytes value_end may scan and compare for all the calls of one answer */
 
 /* dev89: where a value ends: the first </parameter> that another parameter or </function> follows, so that a value can
- * hold the tag. <KEY> counts only when the tool declares KEY: a value can hold HTML. When none is followed so, or looks
- * (what is left of VALUE_MAX_LOOKS) runs out, the first: degenerate output is not scanned once per parameter. */
+ * hold the tag. <KEY> counts only when the tool declares KEY: a value can hold HTML. <tool_call> counts too: this call lost
+ * its closing tags, and parse_xml_call refuses it there instead of taking the next call into the value. When none is
+ * followed so, or looks (what is left of VALUE_MAX_LOOKS) runs out, the first: degenerate output costs one scan to it. */
 static const char *value_end(const char *v, const char *end, const struct rl_json *props, uint32_t *looks) {
     static const char tag[] = "</parameter>";
-    const char *first = find(v, end, tag), *seen = v;
-    for (const char *at = first; at && spend(looks, (size_t)(at - seen)); at = find(at + 1, end, tag)) {
-        seen = at;
+    const char *first = find(v, end, tag), *seen = v, *at = first;
+    /* one more than the bytes from tag to tag, or to the end: when nothing is left, not even an adjacent one is looked at */
+    while (spend(looks, (size_t)((at ? at : end) - seen) + 1u) && at) {
         const char *q = at + sizeof(tag) - 1u;
         while (q < end && is_space(*q)) q++;
-        if (starts(q, end, "<parameter=") || starts(q, end, "</function>")) return at;
+        if (starts(q, end, "<parameter=") || starts(q, end, "</function>") || starts(q, end, RL_TOOL_OPEN)) return at;
         for (uint32_t i = 0; props && props->type == 'o' && i < props->count && starts(q, end, "<"); ++i) {
             const char *k = props->keys[i], *t = q + 1;   /* no strlen: a long name costs what matches of it */
             while (t < end && *k && *t == *k) t++, k++;
             if (!spend(looks, (size_t)(t - q))) return first;
             if (!*k && t < end && *t == '>') return at;
         }
+        seen = at;
+        at = find(at + 1, end, tag);
     }
     return first;
 }
 
 /* <function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n...</function> -> name and a JSON object of the values.
  * A value is a JSON string unless the tool's schema leaves no room for text and it parses as JSON. */
-static int parse_xml_call(const char *p, const char *end, const struct rl_json *tools, out_call *c) {
+static int parse_xml_call(const char *p, const char *end, const struct rl_json *tools, uint32_t *looks, out_call *c) {
     while (p < end && is_space(*p)) p++;
     if (!(end - p > 10 && memcmp(p, "<function=", 10) == 0)) return 0;
     p += 10;
@@ -2318,14 +2325,14 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
     const struct rl_json *props = jget(tool_params(tools, c->name), "properties");
     sb a = {0};
     sb_puts(&a, "{");
-    uint32_t count = 0, looks = VALUE_MAX_LOOKS;
+    uint32_t count = 0;
     for (;;) {
         while (p < end && is_space(*p)) p++;
         if (end - p >= 11 && memcmp(p, "</function>", 11) == 0) { p += 11; break; }
         /* <parameter=KEY>; dev62: also <KEY>, which the 2-bit Qwen3-Coder sometimes writes ("<command>" ...
          * "</parameter>"), closed by </parameter> or </KEY> */
         const int short_form = !(end - p > 11 && memcmp(p, "<parameter=", 11) == 0);
-        if (short_form && !(end - p > 2 && p[0] == '<' && p[1] != '/')) { sb_free(&a); return 0; }
+        if (short_form && (!(end - p > 2 && p[0] == '<' && p[1] != '/') || starts(p, end, RL_TOOL_OPEN))) { sb_free(&a); return 0; }
         p += short_form ? 1 : 11;
         const char *kgt = memchr(p, '>', (size_t)(end - p));
         if (!kgt || kgt == p) { sb_free(&a); return 0; }
@@ -2334,12 +2341,12 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
                 sb_free(&a); return 0;
             }
         char *key = strndup(p, (size_t)(kgt - p));
-        const char *v = kgt + 1, *vend = value_end(v, end, props, &looks), *close_end = vend ? vend + 12 : NULL;
+        const char *v = kgt + 1, *vend = value_end(v, end, props, looks), *close_end = vend ? vend + 12 : NULL;
         if (key && short_form) {
             char tag[80];
             snprintf(tag, sizeof(tag), "</%.70s>", key);
-            const char *alt = find(v, end, tag);
-            if (alt && (!vend || alt < vend)) { vend = alt; close_end = alt + strlen(tag); }
+            const char *alt = find(v, vend ? vend : end, tag);
+            if (alt) { vend = alt; close_end = alt + strlen(tag); }
         }
         if (!key || !vend) { free(key); sb_free(&a); return 0; }
         p = close_end;
@@ -2433,34 +2440,40 @@ static const char *call_end(const char *p, const char *end, int xml) {
     return find(p, end, RL_TOOL_CLOSE);
 }
 
-/* The whole <tool_call>...</tool_call> blocks the captured output begins with: how many (dev89: the first ones, up to the
- * limit), and in *used where the last of them ends. */
+/* The whole <tool_call>...</tool_call> blocks the captured output begins with: how many (the first ones, up to the limit),
+ * and in *used where the last of these ends. dev89: 0 when a marker of the call syntax stands anywhere after the last whole
+ * one, beyond the limit or not: nothing escapes a marker inside a value, so broken framing after a call is the only sign
+ * that the call was cut short or only quoted, and none of the answer's calls may run then. */
 static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, size_t *used) {
-    const char *p = text, *end = text + len;
+    static const char *const markers[] = {RL_TOOL_OPEN, RL_TOOL_CLOSE, "<function=", "</function>", "<parameter=", "</parameter>"};
+    const char *p = text, *end = text + len, *tail = text;
     const int xml = format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4;
-    uint32_t count = 0;
+    uint32_t count = 0, looks = VALUE_MAX_LOOKS;
     *used = 0;
-    while (count < RL_SERVER_MAX_TOOL_CALLS) {
+    for (;;) {
         while (p < end && is_space(*p)) p++;
         if (!starts(p, end, RL_TOOL_OPEN)) break;
         p += sizeof(RL_TOOL_OPEN) - 1u;
         const char *close = call_end(p, end, xml);
         if (!close) break;
-        out_call *c = &calls[count];
-        int ok = xml ? parse_xml_call(p, close, tools, c) : parse_json_call(p, close, c);
+        out_call c = {0};
+        int ok = xml ? parse_xml_call(p, close, tools, &looks, &c) : parse_json_call(p, close, &c);
         if (!ok && !xml) {
-            free(c->name); free(c->arguments); c->name = c->arguments = NULL;
+            out_calls_clear(&c, 1u);
             const char *s = p;
             while (s < close && is_space(*s)) s++;
             char *fixed = repair_closers(s, close);
-            ok = fixed && parse_json_call(fixed, fixed + strlen(fixed), c);
+            ok = fixed && parse_json_call(fixed, fixed + strlen(fixed), &c);
             free(fixed);
         }
-        if (!ok) { free(c->name); free(c->arguments); c->name = c->arguments = NULL; break; }
-        count++;
-        p = close + sizeof(RL_TOOL_CLOSE) - 1u;
+        if (!ok) { out_calls_clear(&c, 1u); break; }
+        p = tail = close + sizeof(RL_TOOL_CLOSE) - 1u;
+        if (count == RL_SERVER_MAX_TOOL_CALLS) { out_calls_clear(&c, 1u); continue; }   /* read only to find its end */
+        calls[count++] = c;
         *used = (size_t)(p - text);
     }
+    for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
+        if (count && find(tail, end, markers[i])) { out_calls_clear(calls, count); count = 0; }
     return count;
 }
 
@@ -2624,7 +2637,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     if (ok && s.capturing && !s.client_gone) {
         size_t used = 0, cut_at = 0, white = 0;
         call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &used);
-        /* dev89: what follows the last whole call is content. Stop sequences, not looked at while a call is captured,
+        /* dev89: what follows the calls is content. Stop sequences, not looked at while a call is captured,
          * cut it */
         const char *rest = s.calls.data + used;
         size_t n = s.calls.len - used;
@@ -2632,8 +2645,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         while (white < n && is_space(rest[white])) white++;
         /* an agent must not run the first of two calls when max_tokens cut the second: all of it is text then */
         if (call_count && white < n && result.finish_length) {
-            for (uint32_t i = 0; i < call_count; ++i) { free(calls[i].name); free(calls[i].arguments); }
-            memset(calls, 0, sizeof(calls));
+            out_calls_clear(calls, call_count);
             call_count = 0;
         }
         sb line = {0};
@@ -2731,7 +2743,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
             result.prompt_tokens, result.cached_tokens, result.completion_tokens, finish,
             s.stop_matched ? " (stop sequence)" : "", s.stopped ? " (shutdown)" : "", times);
     }
-    for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
+    out_calls_clear(calls, call_count);
     sb_free(&s.pending);
     sb_free(&s.text);
     sb_free(&s.calls);

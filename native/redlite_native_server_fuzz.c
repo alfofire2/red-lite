@@ -1344,6 +1344,10 @@ static const fz_output fz_outputs[] = {
     {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</parameter>\n<div>b</div>\n</parameter>\n<days>\n2\n</parameter>\n</function>\n</tool_call>"), 0},
     {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</tool_call>\n" CALL_XML), 0},
     {W("<tool_call>\n<function=get_weather>\n<parameter=city>\na\n</parameter>\n</tool_call>\nNow the next one.\n" CALL_XML), 0},
+    /* dev89: no call of these is sent: a value cut at an example call, both closing tags lost, a marker after 17 calls */
+    {W("<tool_call>\n<function=get_weather>\n<parameter=city>\nExample:\n" CALL_XML "\nThe end.\n</parameter>\n</function>\n</tool_call>"), 0},
+    {W(CALL_XML "\n<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo\n</parameter>\n" CALL_XML), 0},
+    {W(FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) FOUR(CALL_JSON) CALL_JSON "\nsee </parameter>"), 0},
     {W("The tag\n<tool_call> opens a call. It is only named here, so this is prose."), 0},   /* dev89: the marker is text */
 };
 #define FZ_OUTPUTS (sizeof(fz_outputs) / sizeof(fz_outputs[0]))
