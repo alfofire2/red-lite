@@ -170,7 +170,8 @@ bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py 
 
 Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when the repository went public): a Linux
 job (portable native subset, sanitizers, tests, ruff, and since 2026-12-28 the SDK suite in the environment of
-`scripts/dev/sdk_venv.sh`: `make test` skips that suite everywhere, the SDKs are not in its Python) and a macOS job
+`scripts/dev/sdk_venv.sh`: `make test` and `make sanitize` skip that suite when their Python has no SDKs, as on
+the hosted runners) and a macOS job
 that runs `scripts/dev/local_ci.sh`. Before every merge run `scripts/dev/local_ci.sh` (ruff, compileall,
 `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes. The hosted CI runs pushes only

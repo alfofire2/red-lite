@@ -1,7 +1,7 @@
 """dev88: the official OpenAI and Anthropic Python SDKs against the native server core (fake backend, no model).
 
-Skipped where the SDKs are missing: in `make test` everywhere. The hosted Linux job runs it in a step of its own,
-where a skipped test fails. To run it:
+Skipped where the SDKs are missing, as in `make test` and `make sanitize` on the hosted runners. The hosted Linux
+job runs it in a step of its own, where a skipped test fails. To run it:
     bash scripts/dev/sdk_venv.sh
     PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v
 """
