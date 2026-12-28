@@ -369,8 +369,8 @@ sequence to a forced request in every run of `live`; on the first version it fai
 An independent review (2026-12-28) found four defects before the merge: the 400 on Claude Code's web search, a good
 first call lost when `max_tokens` fell right after a whole second one, `"none"` followed by a name that forced a call
 without tools, and the refused flat form. Three tests hold them; each failed before its fix.
-`tests/test_native_server_sdk.py` has one test per SDK with a named tool; they
-were **not run** here (the SDKs are not installed on this machine now), so their first run is the hosted Linux job's.
+`tests/test_native_server_sdk.py` has one test per SDK with a named tool. They were not run on this Mac, where the
+SDKs are not installed now; they pass in the hosted Linux job (run 52372691338, 2026-12-28).
 
 ### On the model
 
