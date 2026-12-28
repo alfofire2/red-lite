@@ -780,6 +780,17 @@ them.
   after a signal handler raises inside `Thread.join()`, `is_alive()` returns False while the thread still runs (3.14.8
   says True; six lines show it): a `finally` that asked `is_alive()` after such a join skipped its cleanup, and a
   process pi had left behind outlived the Ctrl-C. `delegate` keeps a flag of its own.
+- **Sending the whole tool calls in front of a broken one (dev89 K2, replaced before it reached `main`).** The server
+  core turned a turn into text when anything but whole calls was in it. The plan's cure was to send the whole calls
+  and give the rest to the client as content. A security review of that commit and the last review of its fixes found
+  outputs where it ran what the model had not asked for. On the echo backend (XML format, M4 Max, without a model): a
+  `write` whose content is `Example:`, a whole `bash` call with `ls`, then `The end.`, came out as `write` with the
+  content `Example:` and the quoted call up to `ls`, plus the content `The end.` and three closing tags; a second
+  quoted call, `rm x`, came out as a call of its own. And a call with the argument `x` that had lost `</function>` and
+  `</tool_call>` came out with the whole next call behind the `x` in its argument. Nothing in the format escapes a
+  marker inside a value, so broken framing after a call is the only sign that the call may have been cut: a marker
+  after the last whole call now sends no call of the turn (`docs/REDLITE_DEV89_CLIENTS.md`, section K2, which also
+  names the cases that are still not caught).
 
 ## Not reached, blocked or not attempted
 
