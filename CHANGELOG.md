@@ -459,7 +459,9 @@ results of the agent suites is claimed.
 - **Times in the server's log.** The line of a request ends with `queued_ms`, `prefill_ms`, `decode_ms` and, when a
   draft was verified, `drafts=` and `kept=`; `scripts/dev/agent_eval.py` reads them and records `queued_s` too.
 
-Without a model; the final checks of the branch are not run yet.
+Tested on the Apple M4 Max 48 GiB (macOS 27.3.1) on 2026-12-28, with the echo backend: `scripts/dev/local_ci.sh`, the
+server fuzz with its live stage, and the suite of the two official Python SDKs (17 tests, none skipped). Not run: any
+model, and so the two real servers' new log line with real numbers.
 
 ## 0.11.0 — 2026-12-24
 
