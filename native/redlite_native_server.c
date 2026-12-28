@@ -818,6 +818,31 @@ static int stream_options_member(jp *j, const char *key, void *user) {   /* dev8
     return jskip(j);
 }
 
+static const char *jstr(const struct rl_json *v) { return v && v->type == 's' ? v->str : NULL; }
+
+/* dev89: a tool_choice object of type is, whose name holder carries, forces that tool; another type is auto */
+static int set_forced(rl_chat_request *r, const struct rl_json *choice, const char *is, const struct rl_json *holder) {
+    const char *type = jstr(jget(choice, "type")), *name = jstr(jget(holder, "name"));
+    free(r->forced_tool);
+    r->forced_tool = NULL;
+    if (!type || strcmp(type, is) != 0) return 1;
+    r->forced_tool = strdup(name ? name : "");
+    return r->forced_tool != NULL;
+}
+
+/* dev89: after the whole body, since tool_choice can come before tools */
+static int check_forced(const rl_chat_request *r, char *error, size_t cap) {
+    if (!r->forced_tool) return 1;
+    if (!r->forced_tool[0]) { set_error(error, cap, "tool_choice needs the name of a tool"); return 0; }
+    for (uint32_t i = 0; r->tools && i < r->tools->count; ++i) {
+        const struct rl_json *t = &r->tools->items[i], *f = jget(t, "function");
+        const char *name = jstr(jget(f ? f : t, "name"));
+        if (name && strcmp(name, r->forced_tool) == 0) return 1;
+    }
+    set_error(error, cap, "tool_choice names \"%.200s\", which is not in tools", r->forced_tool);
+    return 0;
+}
+
 static int request_member(jp *j, const char *key, void *user) {
     rl_chat_request *req = (rl_chat_request *)user;
     double v = NAN;
@@ -915,7 +940,16 @@ static int request_member(jp *j, const char *key, void *user) {
         }
         return 1;
     }
-    if (strcmp(key, "tool_choice") == 0) {   /* "none" drops the tools; "auto", "required" and objects act as auto */
+    /* "none" drops the tools; "auto" and "required" act as auto; a named function is forced (Qwen4) */
+    if (strcmp(key, "tool_choice") == 0) {
+        free(req->forced_tool);
+        req->forced_tool = NULL;
+        if (j->p < j->end && *j->p == '{') {
+            struct rl_json *choice = jvalue_new(j);
+            const int ok = choice && set_forced(req, choice, "function", jget(choice, "function"));
+            rl_json_free(choice);
+            return ok;
+        }
         if (j->p < j->end && *j->p == '"') {
             char *choice = NULL;
             if (!jstring(j, &choice)) return 0;
@@ -955,6 +989,8 @@ void rl_chat_request_free(rl_chat_request *req) {
     req->message_count = req->message_cap = 0;
     rl_json_free(req->tools);
     req->tools = NULL;
+    free(req->forced_tool);
+    req->forced_tool = NULL;
     for (uint32_t i = 0; i < req->stop_count; ++i) { free(req->stop[i]); req->stop[i] = NULL; }
     req->stop_count = 0;
 }
@@ -1007,6 +1043,7 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
     if (ok && out->message_count == 0) ok = jfail(&j, "\"messages\" must contain at least one message");
     if (ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
         ok = jfail(&j, "the last message must not be from the assistant (continuation is not supported)");
+    if (ok) ok = check_forced(out, error, error_cap);
     if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
     if (!ok) {
         if (error && error_cap && !error[0]) set_error(error, error_cap, "invalid request body");
@@ -1026,8 +1063,6 @@ static char *sb_take(sb *b) {
     sb_free(b);
     return d;
 }
-
-static const char *jstr(const struct rl_json *v) { return v && v->type == 's' ? v->str : NULL; }
 
 /* Appends a message that takes ownership of content (NULL: empty). NULL when out of room. */
 static rl_chat_message *am_add(rl_chat_request *r, const char *role, char *content) {
@@ -1174,6 +1209,7 @@ static int messages_parse(const char *body, size_t len, rl_chat_request *out, in
         sb_free(&tl);
     }
     if (ok && (v = jget(root, "tool_choice")) && jstr(jget(v, "type")) && strcmp(jstr(jget(v, "type")), "none") == 0) out->tool_choice_none = 1;
+    if (ok && (v = jget(root, "tool_choice"))) ok = set_forced(out, v, "tool", v) || jfail(&j, "out of memory");
     if (ok && (v = jget(root, "stream"))) out->stream = v->type == 't';
     if (ok && (v = jget(root, "stop_sequences")) && v->type == 'a') {
         for (uint32_t i = 0; ok && i < v->count; ++i) {
@@ -1197,6 +1233,7 @@ static int messages_parse(const char *body, size_t len, rl_chat_request *out, in
         else if (ef && (strcmp(ef, "minimal") == 0 || strcmp(ef, "low") == 0 || strcmp(ef, "high") == 0 || strcmp(ef, "xhigh") == 0 || strcmp(ef, "max") == 0)) snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", ef);
     }
     rl_json_free(root);
+    if (ok) ok = check_forced(out, error, cap);
     if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
     if (!ok) {
         if (error && cap && !error[0]) set_error(error, cap, "invalid request body");
@@ -1499,7 +1536,12 @@ static void render_qwen4(sb *b, const rl_chat_request *req) {
     }
     free(order); free(pos);
     sb_puts(b, "<|im_start|>assistant\n<think>");
-    if (strcmp(effort, "off") == 0) sb_puts(b, "</think>");
+    if (req->forced_tool) {   /* dev89: as the template renders a later turn with no reasoning and one call */
+        sb_puts(b, "</think><tool_call>\n");
+        const size_t from = b->len;
+        sb_puts(b, "<function="); sb_puts(b, req->forced_tool); sb_puts(b, ">\n");
+        sb_data_end(b, from);
+    } else if (strcmp(effort, "off") == 0) sb_puts(b, "</think>");
 }
 
 char *rl_server_prompt_spans(const rl_chat_request *req, int tool_format, rl_text_span **spans, uint32_t *span_count) {
@@ -2445,8 +2487,10 @@ static const char *call_end(const char *p, const char *end, int xml) {
 /* The whole <tool_call>...</tool_call> blocks the captured output begins with: how many (the first ones, up to the limit),
  * and in *used where the last of these ends. dev89: 0 when a marker of the call syntax stands anywhere after the last whole
  * one, beyond the limit or not: nothing escapes a marker inside a value, so broken framing after a call is the only sign
- * that the call was cut short or only quoted, and none of the answer's calls may run then. */
-static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, size_t *used) {
+ * that the call was cut short or only quoted, and none of the answer's calls may run then. A forced request (first_only)
+ * takes the first whole call, whatever follows it. */
+static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, int first_only,
+                                 out_call *calls, size_t *used) {
     static const char *const markers[] = {RL_TOOL_OPEN, RL_TOOL_CLOSE, "<function=", "</function>", "<parameter=", "</parameter>"};
     const char *p = text, *end = text + len, *tail = text;
     const int xml = format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4;
@@ -2473,6 +2517,7 @@ static uint32_t parse_tool_calls(const char *text, size_t len, int format, const
         if (count == RL_SERVER_MAX_TOOL_CALLS) { out_calls_clear(&c, 1u); continue; }   /* read only to find its end */
         calls[count++] = c;
         *used = (size_t)(p - text);
+        if (first_only) return count;
     }
     for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
         if (count && find(tail, end, markers[i])) { out_calls_clear(calls, count); count = 0; }
@@ -2607,6 +2652,15 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         const char *effort = rl_server_qwen4_effort(&req, NULL, 0);
         s.thinking = effort && strcmp(effort, "off") != 0;
     }
+    /* dev89: the prompt ends in the opening of the named tool's call, so the output goes on inside it */
+    const int forced = backend->tool_format == RL_TOOLS_QWEN4 && req.forced_tool;
+    size_t opening = 0;   /* the bytes of s.calls the model did not write */
+    if (forced) {
+        s.thinking = 0;
+        s.capturing = 1;
+        sb_printf(&s.calls, "%s\n<function=%s>\n", RL_TOOL_OPEN, req.forced_tool);
+        opening = s.calls.len;
+    }
 
     rl_server_result result = {0};
     int status = 500;
@@ -2638,7 +2692,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     uint32_t call_count = 0;
     if (ok && s.capturing && !s.client_gone) {
         size_t used = 0, cut_at = 0, white = 0;
-        call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &used);
+        call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, forced, calls, &used);
         /* dev89: what follows the calls is content. Stop sequences, not looked at while a call is captured,
          * cut it */
         const char *rest = s.calls.data + used;
@@ -2646,7 +2700,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         if (call_count && rl_stop_scan(rest, n, s.stops, s.stop_count, &cut_at)) n = cut_at;
         while (white < n && is_space(rest[white])) white++;
         /* an agent must not run the first of two calls when max_tokens cut the second: all of it is text then */
-        if (call_count && white < n && result.finish_length) {
+        if (!forced && call_count && white < n && result.finish_length) {
             out_calls_clear(calls, call_count);
             call_count = 0;
         }
@@ -2655,7 +2709,10 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
             /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
             fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
                     s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
-            sink_out(&s, s.calls.data, s.calls.len);
+            if (s.calls.len > opening) sink_out(&s, s.calls.data + opening, s.calls.len - opening);
+        } else if (forced && white < n) {
+            fprintf(stderr, "[redlite-server] request %lu: %zu bytes after the forced call not sent: %s\n", request_no,
+                    n, log_text(&line, rest, n < 2000u ? n : 2000u));
         } else if (white < n) {
             fprintf(stderr, "[redlite-server] request %lu: %zu bytes after %u tool call(s) sent as text: %s\n", request_no,
                     n, call_count, log_text(&line, rest, n < 2000u ? n : 2000u));
@@ -3081,7 +3138,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         /* dev87: a Qwen4 request with the effort off takes the model card's non-thinking preset where the config has one;
          * its presence penalty only when the request set no temperature either (a greedy request stays greedy) */
         const char *effort = backend->tool_format == RL_TOOLS_QWEN4 ? rl_server_qwen4_effort(r, NULL, 0) : NULL;
-        const int off = effort && strcmp(effort, "off") == 0;
+        const int off = effort && (strcmp(effort, "off") == 0 || r->forced_tool);   /* dev89: a forced answer has no thinking */
         float presence = cfg->default_presence_penalty;
         if (off && r->temperature < 0.0f && !isnan(cfg->nothinking_presence_penalty)) presence = cfg->nothinking_presence_penalty;
         if (r->temperature < 0.0f) r->temperature = off && cfg->nothinking_temperature >= 0.0f ? cfg->nothinking_temperature : cfg->default_temperature;

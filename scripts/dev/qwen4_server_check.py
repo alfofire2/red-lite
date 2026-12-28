@@ -15,6 +15,8 @@
    --api-key-file (dev88: a temporary file with a random key): a chat without the key gets 401, with it 200, /health without it 200
 4. a tool call round trip with thinking on: the model calls get_weather (finish_reason tool_calls, reasoning_content
    present), the result goes back as a tool message, the final answer uses it
+   then (dev89) the same tool is forced by tool_choice: one call of get_weather with a city, and the turn after it must
+   reuse at least that prompt
    then (dev88) POST /v1/messages/count_tokens must report the input tokens the same body reports as a message with max_tokens 1
 5. SIGINT during a long streamed answer: the stream ends with the error event "server is shutting down", without a finish_reason or
    [DONE] (dev88), and the server exits 0 ("shut down cleanly")
@@ -551,6 +553,22 @@ def main() -> int:
             ok_tool = out2["choices"][0]["finish_reason"] == "stop" and "18" in (msg2.get("content") or "") and \
                 out2["usage"]["prompt_tokens_details"]["cached_tokens"] > 0
         results["tool round trip"] = ok_tool
+        # dev89: the same tool, forced; the turn after it reuses the prompt (the call renders back as the prompt ended)
+        forced = {**tool_base, "tool_choice": {"type": "function", "function": {"name": "get_weather"}}}
+        out3 = chat(port, {**forced, "messages": conv[:2]})
+        msg3, finish3 = out3["choices"][0]["message"], out3["choices"][0]["finish_reason"]
+        calls3 = msg3.get("tool_calls") or []
+        print(f"forced call: finish {finish3}, content {msg3.get('content')!r}, "
+              f"calls {[(c['function']['name'], c['function']['arguments']) for c in calls3]}, usage {out3['usage']}")
+        ok_forced = finish3 == "tool_calls" and len(calls3) == 1 and calls3[0]["function"]["name"] == "get_weather" and \
+            "city" in json.loads(calls3[0]["function"]["arguments"])
+        if ok_forced:
+            out4 = chat(port, {**tool_base, "messages": conv[:2] + [
+                {"role": "assistant", "content": msg3.get("content"), "tool_calls": calls3},
+                {"role": "tool", "tool_call_id": calls3[0]["id"], "content": "{\"temperature_c\": 18, \"sky\": \"sunny\"}"}]})
+            print(f"turn after the forced call: finish {out4['choices'][0]['finish_reason']}, usage {out4['usage']}")
+            ok_forced = out4["usage"]["prompt_tokens_details"]["cached_tokens"] >= out3["usage"]["prompt_tokens"]
+        results["forced call"] = ok_forced
         results["count_tokens"] = count_check(port)
         # 5. SIGINT during a long answer
         got, events = {}, []

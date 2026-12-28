@@ -63,6 +63,10 @@ differed by one byte from what the model wrote, every turn would re-read the who
   - A list-valued `type` renders as JSON where Jinja prints a Python list.
 - **Qwen3-Coder turns with text before a call** are rendered by its template with an extra newline that the model
   did not write. Such turns lose the state reuse; the answer is not affected.
-- **`tool_choice: "required"` and named functions** do not force a call.
+- **`tool_choice: "required"` (Anthropic: `any`)** acts as `auto`: a prefix that ends in `<function=` would cut a
+  token in the middle of the tool's name.
+- **A named `tool_choice`** forces the call on Qwen4 only (since dev89, see
+  [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md)). With the Qwen3 formats the name is checked, then the request
+  is `auto`.
 - **Not measured yet:** whether a 2-bit model is reliable enough for agentic coding. That is the next step, with
   Qwen3-Coder-Next and a real agent.

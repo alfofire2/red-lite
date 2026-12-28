@@ -95,6 +95,12 @@ class AnthropicSdkTests(SdkCase):
         count = c.messages.count_tokens(model="m", tools=[WEATHER], messages=messages)
         self.assertEqual(count.input_tokens, second.usage.input_tokens + second.usage.cache_read_input_tokens)
 
+    def test_named_tool(self):   # dev89: A forced call
+        got = self.client(self.qwen4_srv).messages.create(**ask("__emit__:<parameter=city>\nRome\n</parameter>\n</function>\n</tool_call>",
+            tools=[WEATHER], tool_choice={"type": "tool", "name": "get_weather"}))
+        [use] = got.content
+        self.assertEqual((got.stop_reason, use.name, use.input), ("tool_use", "get_weather", {"city": "Rome"}))
+
     # the SDKs drop pings silently: that they are sent is pinned by test_pings_while_a_tool_call_is_written
     def test_slow_tool_call_with_pings(self):   # A18
         with self.client(self.slow_srv).messages.stream(**ask("__emit__:" + CALL, tools=[WEATHER])) as s:
@@ -170,6 +176,14 @@ class OpenAISdkTests(SdkCase):
             {"role": "user", "content": [{"type": "text", "text": "Look"}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}}]}])
         self.assertIn("[image omitted: this server cannot read images]", second.choices[0].message.content)
         self.assertGreater(second.usage.prompt_tokens_details.cached_tokens, 0)
+
+    def test_named_tool(self):   # dev89: a forced call
+        got = self.client(self.qwen4_srv).chat.completions.create(**ask(
+            "__emit__:<parameter=city>\nRome\n</parameter>\n</function>\n</tool_call>", tools=[WEATHER_OAI],
+            tool_choice={"type": "function", "function": {"name": "get_weather"}}))
+        [made] = got.choices[0].message.tool_calls
+        self.assertEqual((got.choices[0].finish_reason, made.function.name, json.loads(made.function.arguments)),
+                         ("tool_calls", "get_weather", {"city": "Rome"}))
 
     def test_slow_tool_call_with_pings(self):   # O11
         chunks = list(self.client(self.slow_srv).chat.completions.create(**ask("__emit__:" + CALL, tools=[WEATHER_OAI], stream=True)))
