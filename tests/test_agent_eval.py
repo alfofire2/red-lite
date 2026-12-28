@@ -1,5 +1,6 @@
 """dev88: scripts/dev/agent_eval.py with fakes (no model, no pi, no claude)."""
 import contextlib
+import hashlib
 import http.server
 import importlib.util
 import io
@@ -95,6 +96,173 @@ class LostServerTests(unittest.TestCase):
         self.assertTrue(ae.server_answers(port))
         status[0] = 500
         self.assertFalse(ae.server_answers(port))
+
+
+class FailedCasesTests(unittest.TestCase):
+    CHECK = ("print('FAIL one: a'); print('second line of one'); print('FAIL two: ' + 'b' * 300)\n"
+             "print('SCORE 3/5'); raise SystemExit(1)\n")
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        self.suite(self.CHECK)
+        self.addCleanup(ae.SUITES.pop, "f")
+
+    def suite(self, check):
+        ae.SUITES["f"] = [{"id": "a", "prompt": "do a", "files": {"a.txt": "x\n"}, "check": check}]
+
+    def run_suite(self, *extra, work_does=lambda work: None):
+        out, err = self.tmp / "out.json", io.StringIO()
+        out.unlink(missing_ok=True)
+
+        def drive(prompts, work, args):
+            work_does(work)
+            return "", 0, "", {}
+
+        argv = ["--driver", "delegate", "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "f",
+                "--json", str(out), *extra]
+        with mock.patch.object(ae, "drive_delegate", side_effect=drive), \
+                mock.patch.object(ae, "server_ok", return_value=True), \
+                mock.patch.object(ae, "server_answers", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            ae.main(argv)
+        return json.loads(out.read_text())[0], err.getvalue()
+
+    def test_the_record_names_the_cases_that_failed(self):
+        r, _ = self.run_suite()
+        self.assertEqual((r["failed_cases"], r["failed_count"], r["score"], r["problems"]),
+                         ([["one", "a"], ["two", "b" * 200]], 2, [3, 5], ["check: score 3/5"]))
+        self.suite("print('SCORE 5/5')\n")
+        r, _ = self.run_suite()
+        self.assertEqual((r["pass"], "failed_cases" in r, "failed_count" in r, "tree" in r), (True, False, False, False))
+
+    def test_the_token_is_in_no_name_reason_or_problem_of_a_check(self):
+        self.suite("print('FAIL test-token-123: says test-token-123')\n"
+                   "print('FAIL ' + 'n' * 75 + 'test-token-123: ' + 'r' * 195 + 'test-token-123')\n"
+                   "print('SCORE 0/5'); raise SystemExit(1)\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}):
+            r, _ = self.run_suite()
+            self.assertEqual(r["failed_cases"], [["[redacted]", "says [redacted]"],
+                                                 ["n" * 75 + "[reda", "r" * 195 + "[reda"]])
+            self.assertEqual(r["failed_count"], 5)   # a check names at most 15: the count is not the list's length
+            self.suite("raise SystemExit('e' * 195 + 'test-token-123')\n")
+            r, _ = self.run_suite()
+            self.assertEqual(r["problems"], ["check: " + "e" * 195 + "[reda"])
+
+    def test_the_check_gets_only_the_named_variables(self):
+        self.suite("import os\n"
+                   "print('FAIL env: ' + ' '.join(sorted(os.environ)))\nprint('SCORE 0/1')\n")
+        listed = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "USER": "u", "LOGNAME": "u", "SHELL": "/bin/sh",
+                  "TMPDIR": str(self.tmp), "LANG": "C", "LC_ALL": "C", "TERM": "dumb"}   # the decided list, written out
+        with mock.patch.dict(os.environ, {**listed, "SOME_API_KEY": "made-up",
+                                          "CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}, clear=True):
+            r, _ = self.run_suite()
+        names = set(r["failed_cases"][0][1].split())
+        self.assertLessEqual({*listed, "PYTHONDONTWRITEBYTECODE"}, names)
+        self.assertFalse({"SOME_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & names, names)
+        self.assertEqual(ae.PLANNER_ENV_PASS, (*ae.CHECK_ENV_PASS, "CLAUDE_CODE_OAUTH_TOKEN"))
+
+    def test_keep_keeps_the_work_of_the_task(self):
+        def work_does(work):
+            (work / "made.py").write_text("y = 1\n")
+            (work / "__pycache__").mkdir()
+            (work / "__pycache__" / "x.pyc").write_bytes(b"c")
+            (work / "big.bin").write_bytes(b"0" * 2_000_000)
+
+        keep = self.tmp / "keep"
+        r, _ = self.run_suite("--keep", str(keep), work_does=work_does)
+        self.assertRegex(r["tree"], r"^a\.r0\.\d+$")
+        self.assertEqual(sorted(p.name for p in (keep / "trees" / r["tree"]).rglob("*")), ["a.txt", "made.py"])
+
+        blocked = self.tmp / "blocked"
+        blocked.mkdir()
+        (blocked / "trees").write_text("a file where the folder should be\n")
+        r, err = self.run_suite("--keep", str(blocked), work_does=work_does)
+        self.assertEqual(("tree" in r, r["failed_count"]), (False, 2))
+        self.assertIn("tree of a not kept: ", err)
+
+    def test_a_kept_tree_has_links_as_links_and_neither_caches_nor_the_token(self):
+        work, target = self.tmp / "work", self.tmp / "keep" / "trees" / "t"
+        for name in (".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pi-sessions", "sub"):
+            (work / name).mkdir(parents=True)
+            (work / name / "f").write_text("x")
+        (work / "old.pyc").write_bytes(b"c")
+        (work / "sub" / "leak.txt").write_text("before test-token-123 after")
+        (work / "link").symlink_to("/nowhere/at/all")
+        os.mkfifo(work / "pipe")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "test-token-123"}):
+            self.assertEqual(ae.keep_tree(work, target), "t")
+        self.assertEqual(sorted(str(p.relative_to(target)) for p in target.rglob("*")), ["link", "sub", "sub/f"])
+        self.assertEqual(os.readlink(target / "link"), "/nowhere/at/all")
+
+
+class WorkerTextTests(unittest.TestCase):
+    """dev89: a trial text for the worker of the drivers delegate and review."""
+    def setUp(self):
+        LostServerTests.setUp(self)
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        self.out = self.tmp / "out.json"
+        (self.tmp / "system.txt").write_text("from the system file")
+        (self.tmp / "prompt.txt").write_text("you have {minutes} minutes")
+        (self.tmp / "empty.txt").write_text("")
+
+    def run_eval(self, driver, *extra):
+        import redlite.worker
+        self.out.unlink(missing_ok=True)
+        report = {"ok": True, "final": "done", "reviews": []}
+        err = io.StringIO()
+        argv = ["--driver", driver, "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "t",
+                "--tasks", "a", "--json", str(self.out), *extra]
+        with mock.patch.object(redlite.worker, "delegate", return_value=dict(report)) as delegate, \
+                mock.patch.object(redlite.worker, "delegate_reviewed", return_value=dict(report)) as reviewed, \
+                mock.patch.object(ae, "server_ok", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                code = ae.main(argv)
+            except SystemExit as e:
+                code = e.code
+        calls = (reviewed if driver == "review" else delegate).call_args_list
+        record = json.loads(self.out.read_text())[0] if self.out.exists() else None
+        return code, [c.kwargs for c in calls], record, err.getvalue()
+
+    def test_both_texts_reach_the_worker_and_the_record_says_so(self):
+        system, prompt = str(self.tmp / "system.txt"), str(self.tmp / "prompt.txt")
+        for driver in ("delegate", "review"):
+            with self.subTest(driver=driver):
+                code, calls, record, _ = self.run_eval(driver, "--append-system", system, "--append-prompt", prompt)
+                self.assertEqual(code, 0)
+                self.assertEqual([(c["append_system"], c["note"]) for c in calls],
+                                 [("from the system file", "you have {minutes} minutes")])
+                joined = b"from the system file\0you have {minutes} minutes"
+                self.assertEqual(record["worker_text"], hashlib.sha256(joined).hexdigest()[:12])
+        long = "a literal text, not the name of a file " * 40
+        _, calls, record, _ = self.run_eval("delegate", "--append-system", long)
+        self.assertEqual((calls[0]["append_system"], calls[0]["note"]), (long, None))
+        self.assertEqual(record["worker_text"], hashlib.sha256(long.encode() + b"\0").hexdigest()[:12])
+        _, calls, record, _ = self.run_eval("delegate")
+        self.assertEqual((calls[0]["append_system"], calls[0]["note"], "worker_text" in record), (None, None, False))
+
+    def test_a_text_that_cannot_reach_the_worker_is_an_error(self):
+        prompt = str(self.tmp / "prompt.txt")
+        for driver, extra, said in (
+                ("claude", ("--append-prompt", prompt), "do not reach the worker of --driver claude"),
+                ("claude", ("--append-system", "x"), "do not reach the worker of --driver claude"),
+                ("alone", ("--append-prompt", prompt), "do not reach the worker of --driver alone"),
+                ("pi", ("--append-prompt", prompt), "--append-prompt does not reach --driver pi"),
+                ("delegate", ("--append-prompt", str(self.tmp / "nowhere")), "--append-prompt: no such file"),
+                ("delegate", ("--append-prompt", str(self.tmp / "empty.txt")),
+                 f"--append-prompt: the file is empty: {self.tmp / 'empty.txt'}"),
+                ("review", ("--append-system", str(self.tmp / "empty.txt")),
+                 f"--append-system: the file is empty: {self.tmp / 'empty.txt'}")):
+            # a broken guard fails here, before a driver starts anything (the pi driver runs the real `pi`)
+            with self.subTest(driver=driver, option=extra[0]), \
+                    mock.patch.object(ae, "run_task", side_effect=AssertionError("a task was started")):
+                code, calls, record, err = self.run_eval(driver, *extra)
+                self.assertEqual((code, calls, record), (2, [], None))
+                self.assertIn(said, err)
 
 
 class PlannerTests(unittest.TestCase):

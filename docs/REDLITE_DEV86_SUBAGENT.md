@@ -100,7 +100,7 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--cwd DIR` | `.` | the directory the model works in |
 | `--thinking` | `high` | reasoning effort: `off`, `low`, `high`, `xhigh` (`default` passes none) |
 | `--timeout S` | 3600 | the whole task, retries included; with `--review`, each conversation (task, review, fix) has this limit of its own |
-| `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 6) |
+| `--tool-timeout S` | a quarter of the time left, at most 600 | a tool call still running after this long has its commands killed; a command that asks for more time itself gets up to half of the time left, unless the option is given; 0 never (section 6) |
 | `--retries N` | 1 | starts the task again after a loop stop, a hung tool call or an answer cut at the output limit (section 6) |
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
@@ -135,13 +135,16 @@ call were stopped (dev88). Started with `nohup`, the run goes on after a hangup.
   `DELEGATE FAILED: ...`;
 - `## The local model's report`: the model's last text message, its own summary;
 - `## Files changed (N)`: the `git status --porcelain` lines that are new since the start, or, outside a git work
-  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed;
+  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed; after a stop
+  at the time limit, one more line (dev89): the file the worker's `write` or `edit` tool changed last and when, or
+  that those tools changed none (with `--review`, when the fix wrote nothing, the last write before that review);
 - `## Review i` for each self-review;
 - `## Run`: wall time, turns, tool calls and how many failed, tokens written, characters of reasoning, tool calls
   killed by the timeout, retries and why, and the session name to continue.
 
 `--json` prints the whole record, which also holds pi's input and cached token counts, the longest repetition seen
-in the reasoning (`max_repeat`) and the paths of the event logs (the reviews' too; the last is the run
+in the reasoning (`max_repeat`), `last_write` (dev89: `path`, `at_s`, `run_s` or null; `before_review` when it is
+from before the last review) and the paths of the event logs (the reviews' too; the last is the run
 that wrote the final text).
 
 **Sessions.** `--session NAME` stores pi's conversation in `~/.cache/redlite/delegate-sessions` (`REDLITE_STATE_DIR`
@@ -408,10 +411,14 @@ no reasoning text at all.
 **Tool-call timeout.** pi 1.3.0 has no default timeout for its bash tool (the model may pass one per call; no
 setting or environment variable sets a default). In the speculation sweep's no-MTP run one task sat at the 900 s
 limit after a single tool call whose command never returned. The worker follows pi's `tool_execution_start` and
-`tool_execution_end` events: a call still open after `--tool-timeout` seconds (default 600) has every process below
-pi killed with its process group (pi starts each command in a group of its own), so the call returns an error and
-the model goes on; the report counts it. If the call has not ended 30 s after the kill, the run stops with exit 126.
-Known limit: the kill takes every process below pi, not only the timed-out call's.
+`tool_execution_end` events: a call still open at its limit has every process below pi killed with its process group
+(pi starts each command in a group of its own), so the call returns an error and the model goes on; the report counts
+it. With `--tool-timeout S` the limit is S seconds for every call, and 0 is no limit. Without it (dev89) each attempt
+takes the limit from the time it has left: a quarter of it, at most 600 s; a call that carries a `timeout` of its own
+gets the longer of the two, at most half of the time left. If the call has not ended 30 s after the kill, the run
+stops with exit 126. Known limit: the kill takes every process below pi, not only the timed-out call's.
+When there is a limit, the worker is told (dev89): the user prompt of every attempt, the review's and the fix's too,
+says what it is and that a command killed by it shows exit code 137.
 
 **A stop that pi does not obey (dev88).** Every stop (time limit, hung tool call, loop guard, a signal to `delegate`)
 is a SIGTERM to pi; when pi is still there 5 s later, the processes below it and pi itself are killed. pi 1.3.0 cannot

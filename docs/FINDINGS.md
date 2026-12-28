@@ -519,7 +519,11 @@ a 131072 context and twice through llama.cpp, one after the other.
 - **Speed in those runs:** 77.8 and 79.7 tok/s of decode native (one draft per pass), 95.8 and 99.6 llama.cpp (two).
 - **Where the difference is:** with no draft and with one the engines are level (code: 74.6 against 76.2, 93 against
   95 tok/s). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5, so with two drafts code
-  runs at 98 against 111 tok/s and a file rewrite at 104 against 120.
+  runs at 98 against 111 tok/s and a file rewrite at 104 against 120. In dev88 llama.cpp's concurrent encoder and its
+  fused operations turned out to explain 0.3 of the 2.4 ms by which its third token is cheaper. Overlapping the
+  experts of the native pass's rows recovered about 1 ms with the same bits, but on requests it gave +2.58 % and
+  +1.58 % in two series against a bar of +2.0 %, and it was not merged
+  ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
 - **Two drafts are not always better:** on Italian prose llama.cpp falls from 78.6 tok/s with one draft to 72.8 with
   two, below its 76.7 without any. Its text also changes with the draft count; the native server's ids do not.
 - **Energy:** 0.41 to 0.44 J of GPU energy per token on both engines, and about 100 W for the whole Mac under either
@@ -621,24 +625,32 @@ Known limits:
 
 <p align="center"><img src="img/qwen4_context_memory.svg" alt="Highest memory of the native Qwen4 server at context 131072, with the whole context and with a growing state, for a short and a long prompt on the M4 Max"></p>
 
-**A long context costs memory even when you do not fill it.** At a 131,072-token context the native Qwen4 server takes
-17.8 GiB before the first request and peaked at 26.2 GiB on a 21,579-token prompt, with one draft. The mapped dense
-weights, about 3 GiB by estimate, come on top ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md); record
+**A long context used to cost memory even when you did not fill it.** At a 131,072-token context the native Qwen4
+server takes 17.8 GiB before the first request and peaked at 26.2 GiB on a 21,579-token prompt, with one draft. The
+mapped dense weights, about 3 GiB by estimate, come on top ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md); record
 `benchmarks/m4max-dev88-qwen4-memory.json`).
 - **Four fixes** bring that peak to 26.0 GiB, median of three runs. The gain, 0.19 GiB, shrinks as the conversation
   grows.
-- **A state that grows with the conversation** (`RL_QWEN4_GROW=16384` in the server's environment) brings it to
-  21.2 GiB, median of three, with the same texts.
-- **It is opt-in, for two reasons.** With the context nearly full (128,421 tokens) it saves nothing and peaks higher,
-  because old and new buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, one run
-  each. With one draft it reached 26.47 GiB, above the limit of 26.4 set before the work. And its cost in speed is not
-  settled.
+- **A state that grows with the conversation**, the default since 2026-12-26, brings it to 21.2 GiB, median of three,
+  with the same texts. `RL_QWEN4_GROW=0` in the server's environment gives the whole context at open.
+- **It saves nothing on a full context, and could cost more for a moment.** Old and new buffers exist together while
+  the state grows. The first version of the server grew it seven times while it read a prompt of 128,421 tokens, and
+  peaked at 25.64 GiB against 25.32 without drafts, one run each. With one draft three runs gave 26.395, 26.468 and
+  26.469 GiB against 26.208 with the whole context (two runs): 0.19 to 0.26 GiB more, over the limit of 26.4 set
+  before the work in two runs of three.
+- **One large prompt now makes its room in one step.** The same prompt with one draft peaked at 26.210 GiB, level with
+  the whole context (one run, 2026-12-26; not repeated without drafts). A conversation that fills the context turn by
+  turn still grows in steps and holds old and new buffers together for a moment; its exact peak was not measured.
+- **Speed:** in two series of three alternated pairs (2026-12-26, 21,579 tokens) the decode medians were 0.3 and 0.8 %
+  lower. The prefill medians were 4.5 and 2.9 % higher, which may only be the order of the runs (the growing one
+  always came second), so no gain is claimed.
 - The state never shrinks while the model is loaded.
 
 **An idle server can give the memory back.** `redlite serve --qwen4 NAME --native --idle-unload SECONDS` closes the
 model after that long without a request and loads it again for the next one. The process went from 24.61 GiB to
 0.22 GiB, the same after each of three unloads in two runs of the check, and the answers after a reload were those of a
-server that never unloaded ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)).
+server that never unloaded ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)). Both runs had the whole context at
+open; at the default of today one run with one draft, not two, had 18.99 GiB loaded (2026-12-26).
 - **The next request waits a few seconds:** reloads took 2.6 to 2.8 s, on the held-back GPU and with the files still in
   the file cache. A reload from the SSD is not measured.
 - **Add `--state-dir DIR` to keep the conversation.** Without it the next turn reads its whole prompt again.
@@ -659,9 +671,8 @@ tasks (standard deviation over 28 runs), so a gap of two in one pair can be chan
 ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md); record `benchmarks/m4max-dev88-qwen4-xhard-0.11.0.json`).
 
 **What dev88 set out to measure and did not:**
-- **Because the GPU was held back:** the speed cost of the growing state (three pairs showed no difference, but on the
-  slowed Mac, so they do not count), five xhard runs per engine, and the work on the third token of a draft pass, where
-  llama.cpp is faster (section 11). Neither of the last two was started.
+- **Because the GPU was held back:** five xhard runs per engine, which were not started before the restart of
+  2026-12-26 that freed the GPU.
 - **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
   the local worker. The tools exist and were tested with a fake planner only.
 - **Because there is no machine:** anything on 24 GiB.
@@ -680,7 +691,6 @@ tasks (standard deviation over 28 runs), so a gap of two in one pair can be chan
 | 32-pair prefill expert tiles instead of 16 | 400 vs 872 tok/s | register pressure; per-thread work, not decode reuse, sets the speed |
 | chunk-parallel DeltaNet prefill (as in MLX) | not built: at most ~2 % | measured first: the recurrence is 6.7 % of an 8K-token ingestion |
 | IQ3_M (a larger quant) on 48 GiB | slower than IQ3_XXS, perplexity within the error bar | full residency ran out of GPU memory; the planner rule went from 75 % to 70 % of RAM |
-| a Qwen4 state that grows with the context, as the default (dev88) | 21.2 instead of 26.0 GiB on a 21.6K-token prompt, but 0.3 GiB more on a full context | old and new buffers exist together during a step; opt-in until its speed is measured (section 12) |
 | agent pass rates on the M4 Pro (dev63) | at most 2 of 4 tasks per run | two tests read the machine's raised GPU limit; check the task checks on an untouched copy first |
 
 Traps that cost time and are now guarded:

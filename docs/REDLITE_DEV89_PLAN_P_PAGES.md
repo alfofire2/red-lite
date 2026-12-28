@@ -328,9 +328,9 @@ If pull request 110 was merged first, 3 is in `docs/INSTALL.md`, 4 in `docs/QWEN
 `docs/PERFORMANCE_RECORDS.md`, 5 in `docs/CORRECTNESS.md`; `release_marks.py` finds the marks there.
 
 **New numbers the notes may give,** all M4 Max 48 GiB, macOS 27.3.1: the peak at a 21.6K-token prompt (26.0 GiB with
-the whole context, 21.2 with the growing state; which one is the default depends on C3), idle unload from 24.6 to 0.2
-GiB, a 200,000-letter word tokenized in 0.22 s against 664 s. **The notes say that no speed changed:** every tok/s of
-the pages is still 0.11.0's. Not claimed: the login service on a real Mac (only dry runs), anything on 24 GiB.
+the whole context, 21.2 with the growing state, the default since track C's pull request), idle unload from 24.6 to
+0.2 GiB, a 200,000-letter word tokenized in 0.22 s against 664 s. **The notes say that no speed changed:** every tok/s
+of the pages is still 0.11.0's. Not claimed: the login service on a real Mac (only dry runs), anything on 24 GiB.
 
 **Steps.**
 - [ ] The owner says yes in so many words. Then step 1 of the list: `test_no_mark_of_an_unreleased_main` stops being

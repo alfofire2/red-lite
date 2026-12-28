@@ -815,12 +815,14 @@ def cmd_chat(args) -> int:
 
 
 # dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
-# MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server); the cache holds every expert of ISTA IQ3_S and the MTP
-# block's at 18432 MiB, the value measured on the M4 Max 48 GiB. dev87 (docs/REDLITE_DEV87_CONTEXT.md): 131072 from 40 GiB
-# of RAM, validated on that Mac; below, 65536 as before (never measured there).
+# MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server), allocated in steps of QWEN4_NATIVE_STATE_STEP positions as a
+# conversation grows (dev88, docs/REDLITE_DEV88_MEMORY.md; q4m_grow's default step); the cache holds every expert of ISTA
+# IQ3_S and the MTP block's at 18432 MiB, the value measured on the M4 Max 48 GiB. dev87 (docs/REDLITE_DEV87_CONTEXT.md):
+# 131072 from 40 GiB of RAM, validated on that Mac with the context full; below, 65536 as before (never measured there).
 QWEN4_NATIVE_CONTEXT = 131072
 QWEN4_NATIVE_CONTEXT_SMALL = 65536
 QWEN4_NATIVE_CACHE_MIB = 18432
+QWEN4_NATIVE_STATE_STEP = 16384
 
 
 def qwen4_native_context(ram_bytes: int) -> int:
@@ -829,8 +831,10 @@ def qwen4_native_context(ram_bytes: int) -> int:
 
 
 def qwen4_native_gib(context: int, cache_mib: int, kv: str = "f32") -> float:
-    """dev87: GiB the native Qwen4 server holds with its context full: the expert cache, 4.5 GiB for the dense weights and
-    the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072.
+    """dev87: GiB the native Qwen4 server holds with `context` positions of state allocated (the server's --context gives
+    the full one; dev88: it is allocated in steps, so a short conversation holds less): the expert cache, 4.5 GiB for the
+    dense weights and the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at
+    65536 and 131072.
     With --kv f16 the K and V of ten attention layers and of the MTP block are half: 1.375 GiB less per 65536
     (measured footprint at 131072 to 262144 on the same Mac stays about 3 GiB under this, as in float32)."""
     return cache_mib / 1024 + 4.5 + (3.34 - (1.375 if kv == "f16" else 0.0)) * context / 65536
@@ -917,7 +921,9 @@ def _qwen4_cmd(args) -> list[str]:
                     "on (two drafts, first-draft gate 0.7)" if mtp_on else "off")
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
               f"{mtp_text}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
-        need = qwen4_native_gib(context, cache, kv)
+        now, need = (qwen4_native_gib(n, cache, kv) for n in (min(context, QWEN4_NATIVE_STATE_STEP), context))
+        print(f"[redlite] memory: about {now:.0f} GiB after a short conversation, about {need:.0f} GiB with the whole "
+              f"context in use (the state grows in steps of {QWEN4_NATIVE_STATE_STEP} positions)")
         if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
             print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
                   f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
@@ -1456,9 +1462,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=3600,
                    help="seconds before the run is stopped, retries included; with --review each conversation (task, "
                         "review, fix) has this limit of its own (default 3600)")
-    s.add_argument("--tool-timeout", type=float, default=600, metavar="SECONDS",
+    s.add_argument("--tool-timeout", type=float, default=None, metavar="SECONDS",
                    help="kill a command the model started that is still running after this long, so the model can "
-                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
+                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default: a quarter of "
+                        "the time the run has left, at most 600; a command that asks for more time itself gets up to "
+                        "half of it)")
     s.add_argument("--retries", type=int, default=1, metavar="N",
                    help="start the task again up to N times when the run was stopped by the loop guard, a hung "
                         "tool call or an answer cut at the output limit, within the same --timeout (default 1; 0 "

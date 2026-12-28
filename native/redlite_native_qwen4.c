@@ -812,6 +812,15 @@ static int q4_bind_layer(rl_qwen4 *m, uint32_t l, char *error, size_t cap) {
     return 1;
 }
 
+const char *rl_qwen4_table_path(const rl_gguf_model *g, const char *path, const char *ple_path, char *buf, size_t cap) {
+    if (ple_path || rl_gguf_find(g, "per_layer_token_embd.weight")) return ple_path;
+    const char *tag = strstr(path, "-00001-of-");
+    if (!tag || strlen(path) >= cap) return NULL;
+    memcpy(buf, path, strlen(path) + 1u);
+    buf[(tag - path) + 5] = '2';
+    return buf;
+}
+
 int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int threads, rl_qwen4 **out, char *error, size_t cap) {
     if (!path || !out || !context) { snprintf(error, cap, "invalid Qwen4 open arguments"); return 0; }
     rl_qwen4 *m = (rl_qwen4 *)calloc(1, sizeof(*m));
@@ -929,13 +938,8 @@ int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int 
         const rl_gguf_model *pg = g;
         if (!rl_gguf_find(g, "per_layer_token_embd.weight")) {
             char derived[4096];
-            if (!ple_path) {
-                const char *tag = strstr(path, "-00001-of-");
-                if (!tag || strlen(path) >= sizeof(derived)) { snprintf(error, cap, "per_layer_token_embd.weight is not in %s: pass the file that holds it", path); goto fail; }
-                memcpy(derived, path, strlen(path) + 1u);
-                derived[(tag - path) + 5] = '2';
-                ple_path = derived;
-            }
+            ple_path = rl_qwen4_table_path(g, path, ple_path, derived, sizeof(derived));
+            if (!ple_path) { snprintf(error, cap, "per_layer_token_embd.weight is not in %s: pass the file that holds it", path); goto fail; }
             if (!rl_gguf_model_open(ple_path, &m->ple_gguf, error, cap)) goto fail;
             m->ple_separate = 1;
             if (!rl_gguf_model_map(&m->ple_gguf, error, cap)) goto fail;

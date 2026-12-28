@@ -82,11 +82,18 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 ## Next
 
 1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
-   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
+   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)). In dev88 the experts of a pass's
+   rows side by side took about 1 ms off a three-token pass with the same bits, but +2.58 % and +1.58 % on requests
+   did not clear the bar twice, so it was not merged ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
 2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check. A state that
-   grows with the used context is built and opt-in (`RL_QWEN4_GROW=16384`, dev88). Whether it becomes the default is
-   open: it waits for the speed pairs on a Mac at its normal speed, and means about 0.3 GiB more at the peak of a full
-   context for 4.77 GiB less at 21,579 tokens ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
+   grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less at 21,579 tokens. A full
+   context reached in steps peaked 0.2 to 0.3 GiB higher for a moment; one large prompt, which now grows the state
+   once, peaked level (one run; [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
+   The default context stays 131072: a larger one for the native Qwen4 server is the owner's question. One run of one
+   long prompt at 196608 (M4 Max 48 GiB, 2026-12-26, float32, `--mtp`, 193,864 tokens): 29.52 GiB of footprint,
+   33.8 GiB wired, no swap growth, 305 s to read the prompt, 79 tok/s in the second turn. One conversation that grew
+   to 196608 by steps (the night to 2026-12-27) fit the memory budget too: 30.9 GiB allocated of 33.6 ("The budget").
+   One run of each recommends nothing.
 3. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
 4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.

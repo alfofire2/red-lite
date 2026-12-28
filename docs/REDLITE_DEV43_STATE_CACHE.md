@@ -30,6 +30,15 @@ see `docs/RESEARCH_2026_10.md`). dev43 adapts that idea.
 - **What is ignored.** Files from another model, another build or another chunk size. Files that cannot be
   read are deleted. The directory is trimmed to `--state-max-mib` (default 8192), least recently used
   first.
+- **The limit and the leftovers (dev88).** A checkpoint larger than `--state-max-mib` is not written and removes no
+  other one; the reason goes to stderr once per process. Before, it was written, and the trim then deleted every other
+  checkpoint and at last the new one. A write that is killed leaves `NAME.rlst.PID.tmp`: the trim removes such a file
+  when no process has that pid, with or without a limit. The trim now also runs once when `redlite-server`,
+  `redlite-qwen4-server` or `redlite-generate` opens the directory. Test: `redlite-statecache-offline-test`
+  (`scripts/build_statecache_test.sh`); with a model, `scripts/dev/server_check.py --state-restart` plants such a file
+  for `redlite-server` and for `redlite-generate`.
+- **No checksum.** The data of a Qwen3 checkpoint has no checksum, so a file damaged in place with the right length is
+  loaded (a Qwen4 checkpoint has one over its state).
 - **Where it is used:**
   - `redlite-generate --state-dir DIR` (one-shot mode);
   - `redlite-server --state-dir DIR`, used when the in-memory reuse of dev29 does not apply (first

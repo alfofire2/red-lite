@@ -27,6 +27,7 @@ native:
 	bash ./scripts/build_attention.sh
 	bash ./scripts/build_attention_block.sh
 	bash ./scripts/build_decoder_stack.sh
+	bash ./scripts/build_statecache_test.sh
 	bash ./scripts/build_engine.sh
 	bash ./scripts/build_server.sh
 	bash ./scripts/build_qwen4.sh
