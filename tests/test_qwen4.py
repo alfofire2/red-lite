@@ -328,6 +328,7 @@ class Qwen4Tests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d, \
                     mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": d}), \
                     mock.patch.object(cli, "detect", return_value=mock.Mock(ram_bytes=ram_gib * GIB)), \
+                    mock.patch.object(runner, "_found", return_value=True), \
                     mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 self.assertEqual(cli.main(["setup-pi", "--qwen4", *extra]), 0)
                 provider = json.loads((Path(d) / "models.json").read_text())["providers"]["redlite-qwen4"]
