@@ -630,6 +630,7 @@ static int st_batch_limit(char *error, size_t cap) {
 }
 
 int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_t cap) {
+    setenv("RL_METAL_MEMO", "1", 0);   /* dev89: the pools of the expert cases keep what they compile (redmetal_memo.h) */
     @autoreleasepool {
         rl_metal_engine *m = (rl_metal_engine *)calloc(1, sizeof(*m));
         if (!m) { snprintf(error, cap, "self-test allocation failed"); return 0; }

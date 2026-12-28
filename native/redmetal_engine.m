@@ -976,12 +976,11 @@ id<MTLLibrary> rl_metal_engine_library_extra(id<MTLDevice> dev, const char *extr
 
 id<MTLComputePipelineState> make_pipe(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *name, char *error, size_t cap) {
     const double t0 = rl_engine_now_ms();
-    id<MTLFunction> fn = [lib newFunctionWithName:name];
-    if (!fn) { snprintf(error, cap, "missing Metal function %s", name.UTF8String); return nil; }
     NSError *e = nil;
-    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:fn error:&e];
+    id<MTLComputePipelineState> p = redmetal_memo_pipeline(dev, lib, name, nil, nil, &e);
     redmetal_open_times_add(RL_OPEN_PIPELINES, rl_engine_now_ms() - t0);
-    if (!p) snprintf(error, cap, "pipeline %s failed: %s", name.UTF8String, e.localizedDescription.UTF8String ?: "unknown");
+    if (!p && !e) snprintf(error, cap, "missing Metal function %s", name.UTF8String);
+    else if (!p) snprintf(error, cap, "pipeline %s failed: %s", name.UTF8String, e.localizedDescription.UTF8String ?: "unknown");
     return p;
 }
 

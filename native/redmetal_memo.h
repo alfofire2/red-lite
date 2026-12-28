@@ -11,3 +11,9 @@
 
 /* newLibraryWithSource without options; the key is the device and the whole source text */
 id<MTLLibrary> redmetal_memo_library(id<MTLDevice> dev, NSString *source, NSError **err);
+
+/* newFunctionWithName and its compute pipeline; the key is the library object, the name and values_key, which says every
+ * constant of values as "index=value", in order (both nil without constants; with constants and no key nothing is kept).
+ * A function that is not in the library, without constants: nil and *err untouched. */
+id<MTLComputePipelineState> redmetal_memo_pipeline(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *name, MTLFunctionConstantValues *values,
+                                                   NSString *values_key, NSError **err);
