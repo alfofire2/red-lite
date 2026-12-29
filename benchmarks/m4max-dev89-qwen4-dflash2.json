@@ -1,0 +1,534 @@
+{
+ "date": "2026-12-29",
+ "machine": "Apple M4 Max, 48 GiB, macOS 27.3.1",
+ "engine": "llama-server at the Qwen4 pin 3a4d304, the launcher's settings, context 32768",
+ "model": "ISTA-DASLab Qwen4-35B-A3B IQ3_S",
+ "drafter": "RadixArk/Qwen4-35B-A3B-Dflash2 at 162f0a55, converted to F16 GGUF",
+ "method": "one run per setting, greedy, at most 400 tokens per request; mtpN / dfN: at most N drafts per pass; dfN:P: --spec-draft-p-min P; tokens per pass = n / (n - kept)",
+ "scan": {
+  "none": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 76.78,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 76.35,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 76.13,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 76.06,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 73.28,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 75.26,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 76.01,
+    "drafted": 0,
+    "kept": 0
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 76.23,
+    "drafted": 0,
+    "kept": 0
+   }
+  ],
+  "mtp2": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 107.12,
+    "drafted": 300,
+    "kept": 249
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 85.82,
+    "drafted": 374,
+    "kept": 211
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 91.3,
+    "drafted": 354,
+    "kept": 222
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 71.81,
+    "drafted": 448,
+    "kept": 174
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 108.39,
+    "drafted": 64,
+    "kept": 58
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 118.61,
+    "drafted": 267,
+    "kept": 265
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 121.79,
+    "drafted": 112,
+    "kept": 112
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 102.59,
+    "drafted": 312,
+    "kept": 242
+   }
+  ],
+  "df2": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 96.19,
+    "drafted": 335,
+    "kept": 230
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 74.56,
+    "drafted": 444,
+    "kept": 176
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 87.58,
+    "drafted": 378,
+    "kept": 210
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 62.84,
+    "drafted": 527,
+    "kept": 134
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 58.71,
+    "drafted": 120,
+    "kept": 30
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 97.81,
+    "drafted": 328,
+    "kept": 234
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 101.56,
+    "drafted": 136,
+    "kept": 100
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 94.0,
+    "drafted": 349,
+    "kept": 223
+   }
+  ],
+  "df3": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 106.35,
+    "drafted": 425,
+    "kept": 256
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 75.21,
+    "drafted": 611,
+    "kept": 194
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 90.35,
+    "drafted": 511,
+    "kept": 228
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 59.33,
+    "drafted": 775,
+    "kept": 139
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 56.2,
+    "drafted": 171,
+    "kept": 33
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 105.64,
+    "drafted": 416,
+    "kept": 260
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 108.67,
+    "drafted": 177,
+    "kept": 108
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 106.4,
+    "drafted": 432,
+    "kept": 254
+   }
+  ],
+  "df5": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 109.83,
+    "drafted": 621,
+    "kept": 273
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 70.52,
+    "drafted": 997,
+    "kept": 198
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 90.46,
+    "drafted": 775,
+    "kept": 244
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 54.77,
+    "drafted": 1284,
+    "kept": 140
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 53.16,
+    "drafted": 285,
+    "kept": 33
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 115.04,
+    "drafted": 592,
+    "kept": 280
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 112.78,
+    "drafted": 260,
+    "kept": 116
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 111.87,
+    "drafted": 618,
+    "kept": 274
+   }
+  ],
+  "df7": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 106.54,
+    "drafted": 811,
+    "kept": 281
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 64.11,
+    "drafted": 1385,
+    "kept": 199
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 82.06,
+    "drafted": 1069,
+    "kept": 246
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 49.23,
+    "drafted": 1793,
+    "kept": 140
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 47.95,
+    "drafted": 399,
+    "kept": 33
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 111.59,
+    "drafted": 757,
+    "kept": 290
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 104.29,
+    "drafted": 350,
+    "kept": 117
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 105.65,
+    "drafted": 828,
+    "kept": 279
+   }
+  ]
+ },
+ "p_min": {
+  "mtp2": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 109.42,
+    "drafted": 300,
+    "kept": 249
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 87.42,
+    "drafted": 374,
+    "kept": 211
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 91.7,
+    "drafted": 354,
+    "kept": 222
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 73.16,
+    "drafted": 448,
+    "kept": 174
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 110.54,
+    "drafted": 64,
+    "kept": 58
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 119.28,
+    "drafted": 267,
+    "kept": 265
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 121.35,
+    "drafted": 112,
+    "kept": 112
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 103.17,
+    "drafted": 312,
+    "kept": 242
+   }
+  ],
+  "df7:0.4": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 109.07,
+    "drafted": 619,
+    "kept": 278
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 65.81,
+    "drafted": 514,
+    "kept": 165
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 89.3,
+    "drafted": 565,
+    "kept": 238
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 57.58,
+    "drafted": 514,
+    "kept": 123
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 56.38,
+    "drafted": 154,
+    "kept": 32
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 111.25,
+    "drafted": 642,
+    "kept": 287
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 103.99,
+    "drafted": 278,
+    "kept": 115
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 105.76,
+    "drafted": 497,
+    "kept": 268
+   }
+  ],
+  "df7:0.7": [
+   {
+    "name": "code",
+    "n": 400,
+    "tps": 101.68,
+    "drafted": 342,
+    "kept": 247
+   },
+   {
+    "name": "prose",
+    "n": 400,
+    "tps": 65.6,
+    "drafted": 167,
+    "kept": 117
+   },
+   {
+    "name": "code, thinking",
+    "n": 400,
+    "tps": 82.62,
+    "drafted": 223,
+    "kept": 186
+   },
+   {
+    "name": "italian",
+    "n": 400,
+    "tps": 63.29,
+    "drafted": 151,
+    "kept": 101
+   },
+   {
+    "name": "agent turn, 2 files read, thinking",
+    "n": 91,
+    "tps": 63.73,
+    "drafted": 47,
+    "kept": 28
+   },
+   {
+    "name": "rewrite a file with type hints",
+    "n": 400,
+    "tps": 110.46,
+    "drafted": 359,
+    "kept": 267
+   },
+   {
+    "name": "json extraction",
+    "n": 168,
+    "tps": 103.09,
+    "drafted": 174,
+    "kept": 107
+   },
+   {
+    "name": "logic puzzle, thinking",
+    "n": 400,
+    "tps": 98.69,
+    "drafted": 280,
+    "kept": 237
+   }
+  ]
+ }
+}
