@@ -766,6 +766,12 @@ them.
   changed copies of the script (no turn check, order by pid, no refresh, no rewrite, the old counter, no five-minute
   rule, one slash) each fail the test meant for them. Known and left: the order and the five minutes follow the
   wall clock.
+- **A dead script kept its place in the GPU job queue, on Linux (dev89).** A `gpu_job.sh` that was killed while it
+  waited, and that its parent had not reaped yet, still has a name in Linux's `ps` (`[gpu_job.sh] <defunct>`; macOS
+  prints only `<defunct>`), so the scripts behind it waited, for up to 5 minutes. It fits the hosted run 52430085217
+  of 2026-12-29, where `test_storm` timed out after 120 s; on that run itself it was not observed. A zombie no
+  longer counts as a waiting script. The test gives the script a `ps` that answers as Linux's: it times out without
+  the fix.
 - **Seven traps met in the second and third review rounds and in their fixes (dev88).** (1) `python3 -m redlite.cli`
   puts the current folder first on `sys.path`: started inside a project that has its own `random.py` or `calendar.py`,
   the launcher imported it, and ran it or stopped on it. `python3 -I -c`, with the root as an argument, imports

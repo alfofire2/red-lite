@@ -395,6 +395,19 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(self.text(self.results).split(), ["last", "stopped"], self.text(self.log))
         self.assertEqual(list((self.dir / "gpu.lock.queue").iterdir()), [])
 
+    def test_a_killed_waiter_that_nobody_reaped_does_not_hold_the_queue(self):
+        self.holder()
+        gone = self.job('echo gone >> "$RESULTS"')
+        self.queued(gone)
+        os.kill(gone.pid, signal.SIGKILL)       # no wait(): it stays a zombie, which Linux's ps still calls by its name
+        last = self.job('echo last >> "$RESULTS"', ps='out=$(/bin/ps "$@"); rc=$?\n'
+                        'case "$* $out" in *command=*"<defunct>"*) out="[gpu_job.sh] <defunct>";; esac\n'
+                        '[ -z "$out" ] || echo "$out"; exit $rc')
+        self.queued(last)
+        self.marker.touch()
+        self.assertEqual(last.wait(30), 0)
+        self.assertEqual(self.text(self.results).split(), ["last"], self.text(self.log))
+
     def holder(self):
         self.job('until [ -e "$MARKER" ]; do sleep 0.02; done')
         self.until(lambda: self.log_lines("take "), "the holder")
