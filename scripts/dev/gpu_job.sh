@@ -54,6 +54,8 @@ put() { ( echo "$2" > "$1" ) 2>/dev/null; }
 log() { ( echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log" ) 2>/dev/null; }
 alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
 zombie() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 0;; esac; return 1; }     # dead, not yet reaped
+# a live gpu_job.sh; Linux's ps still shows a zombie's name, as "[gpu_job.sh] <defunct>"
+script() { ps -o command= -p "$1" 2>/dev/null | grep -q gpu_job && ! zombie "$1"; }
 boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 
 Q="$L.queue"; me="$(date +%s).$$"
@@ -63,7 +65,7 @@ turn() {                                      # true when no script that came be
   for t in $(ls "$Q" 2>/dev/null | sort -t. -k1,1n -k2,2n); do
     [ "$t" = "$me" ] && return 0
     if [ "$(cat "$Q/$t" 2>/dev/null)" != "$boot" ] ||
-       ! ps -o command= -p "${t##*.}" 2>/dev/null | grep -q gpu_job; then
+       ! script "${t##*.}"; then
       rm -f "$Q/$t"                           # its script is gone, or it waited before a restart of the Mac
     elif [ -z "$(find "$Q/$t" -mmin +5 2>/dev/null)" ]; then
       return 1
@@ -95,7 +97,7 @@ while :; do
     # The script before dev88 made a lock with only the owner line, whose first word is its pid: while that script
     # lives the lock is its own, so the two versions can run side by side.
     old=$(cut -d' ' -f1 "$L/owner" 2>/dev/null)
-    if [[ "$old" =~ ^[0-9]+$ ]] && [ "$old" != "$$" ] && ps -o command= -p "$old" 2>/dev/null | grep -q gpu_job; then
+    if [[ "$old" =~ ^[0-9]+$ ]] && [ "$old" != "$$" ] && script "$old"; then
       empty=0
     elif [ ! -d "$L" ]; then
       empty=0                                 # a free lock that is an older script's turn: nothing here to clear
