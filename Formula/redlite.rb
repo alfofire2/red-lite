@@ -6,6 +6,11 @@ class Redlite < Formula
   sha256 "c2c35dbc3ec8ba45cb74d55ef999951f0b992a5a33835533e0330157d7cf3d2d"
   license "MIT"
 
+  bottle do
+    root_url "https://github.com/alfofire2/red-lite/releases/download/bottles-0.12.0"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "8c57df7cbd1046bad6798d09ffaa5757ffe9c05243301ffe61c0cc1b7f72bebd"
+  end
+
   depends_on arch: :arm64
   depends_on "hf"
   depends_on macos: :sonoma
