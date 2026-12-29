@@ -224,6 +224,20 @@ them.
   - Sixteen value loads in flight took 4.94 against 4.74 ms with eight.
   - Eight value loads in flight were kept (`REDLITE_DEV80_24GB_LONG_CONTEXT.md`, section 5).
 
+- **The DFlash2 drafter for Qwen4 instead of its MTP block (dev89): slower where it matters.** RadixArk's
+  `Qwen4-35B-A3B-Dflash2` (0.79 GB) proposes up to seven tokens at once; the llama.cpp of the Qwen4 pin runs it
+  (`--spec-type draft-dflash2`). M4 Max 48 GiB, macOS 27.3.1, 2026-12-29, ISTA IQ3_S, llama-server, eight kinds of
+  request, greedy, one run each. Over no speculation the geometric mean is +31.5 % with the MTP block at two drafts
+  and +9.0, +13.3, +13.4 and +5.2 % with DFlash2 at 2, 3, 5 and 7 drafts. At five it wins on code (109.8 against
+  107.1 tok/s) and on a logic puzzle (111.9 against 102.6); it loses on Italian (54.8 against 71.8) and on an agent
+  turn with two files read (53.2 against 108.4), where it keeps 1.57 tokens per pass and the MTP block 2.76. At the
+  same two drafts the MTP block keeps more on all eight. Stopping an unsure draft (`--spec-draft-p-min` 0.4 or 0.7,
+  seven drafts) stays 16 % below the MTP block. The low acceptance does not come from the 3-bit target: UD-Q4_K_XL
+  gives 1.47 to 1.97 on the agent turn, IQ3_S 1.56 to 1.81. Three math problems with thinking gave 3.9 to 4.3 tokens
+  per pass; the drafter's card says 5.8 on GSM8K, with other prompts, on SGLang, and an error in our conversion to
+  GGUF (all 81 tensors read back equal) or in llama.cpp's graph is not excluded. No native implementation
+  (`benchmarks/m4max-dev89-qwen4-dflash2.json`).
+
 ## Correctness traps (found, fixed or guarded)
 
 - **macOS tools print numbers in the user's locale (dev89, trap).** `sysctl vm.swapusage` writes `2116,50M` under a

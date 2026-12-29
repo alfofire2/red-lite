@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**The DFlash2 drafter for Qwen4 was measured and not adopted (dev89).** On the M4 Max 48 GiB, through llama.cpp, the
+MTP block Red Lite already uses is faster on average over eight kinds of request, and twice as fast on an agent turn
+(`docs/WHAT_DID_NOT_WORK.md`).
+
 ## 0.12.0 — 2026-12-29
 
 **Qwen4 in daily use: less memory, fewer lost tool calls, a server that can stay on.** DwarfStar Red Lite is now
