@@ -12,9 +12,9 @@ and how to reproduce it. No response time is promised.
 - `redlite serve`, `redlite-server` and `redlite-qwen4-server` listen on 127.0.0.1 unless `--host` says otherwise. The
   native servers speak plain HTTP: do not expose a server to a network you do not trust.
 - On `redlite-server` and `redlite-qwen4-server`, `--api-key-file FILE` makes every request but the health check
-  (`GET /health`, `/v1/health`) need the key. llama-server, which `redlite serve MODEL` and `redlite serve --qwen4` run
-  without `--native`, takes the same file and also leaves its web UI pages open without the key. The launcher's ssd-cpu
-  engine takes no key. Without a key file, anyone who reaches the port can use the model.
+  (`GET /health`, `/v1/health`) need the key. llama-server, which `redlite serve MODEL` and `redlite serve --qwen4`
+  run without `--native`, takes the same file and also leaves its web UI pages open without the key. The launcher's
+  ssd-cpu engine takes no key. Without a key file, anyone who reaches the port can use the model.
 - Without a key file, the native servers (from release 0.12.0) refuse with a 403 a request that carries the `Origin`
   of a web page not served from this Mac. Other programs on the Mac still reach the port: use a key file on 127.0.0.1
   too if that matters to you. llama-server is not covered by this check.
