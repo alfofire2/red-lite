@@ -39,8 +39,9 @@ Objective-C and Metal, in the spirit of antirez's [DwarfStar](https://dwarfstar.
 - **On a 24 GB Mac: an 80B model.** Qwen3-Next-80B-A3B and Qwen3-Coder-Next have 80 billion parameters, but a token
   uses only 3 billion of them: each of the 48 layers picks 10 of 512 experts. Red Lite keeps the dense weights in
   memory and streams the experts from the SSD through a cache; with a raised GPU limit it holds them all.
-- **On a 48 GB Mac: a local coding agent.** Qwen4-35B-A3B thinks, calls tools and writes code. `redlite delegate`
-  hands it one task, and a Claude Code skill lets Claude plan and review while the local model writes.
+- **On a 48 GB Mac: a local coding agent.** Qwen4-35B-A3B thinks, calls tools and writes code. With
+  [pi](https://github.com/earendil-works/pi) installed, `redlite delegate` hands it one task;
+  `redlite setup-claude-code` adds a Claude Code skill, so that Claude plans and reviews while the local model writes.
 
 It began with the 80B model on an M4 Pro with 24 GB. Since December 2026 most of the work goes into Qwen4, on an
 M4 Max with 48 GB ([the story](#how-it-started-and-where-it-is-now)).
