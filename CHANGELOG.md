@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+**The README opens with both uses.** Qwen3-Next-80B on a 24 GB Mac and Qwen4 as a local coding agent on 48 GB, with a
+table of which Mac runs what and where it was tested.
+
 **Homebrew installs a bottle on macOS 15 or later.** The one of 0.12.0 was published on 2026-12-29; the README still
 said there was none. macOS 14 keeps the build from the formula, with the Command Line Tools.
+
+**Community files.** `SECURITY.md`, `CONTRIBUTING.md` and a hardware report form; `NOTICE.md` lists the IQ2_XXS grid
+copied from ggml. Security problems go through GitHub's private vulnerability reporting, turned on on 2026-12-30.
 
 **The DFlash2 drafter for Qwen4 was measured and not adopted (dev89).** On the M4 Max 48 GiB, through llama.cpp, the
 MTP block Red Lite already uses is faster on average over eight kinds of request, and twice as fast on an agent turn
