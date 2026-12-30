@@ -28,7 +28,7 @@
 ## Hardware reports
 
 Tell us what Red Lite did on your Mac, working or not, with the
-[hardware report form](https://github.com/alfofire2/dwarfstar-red-lite/issues/new?template=hardware-report.yml).
+[hardware report form](https://github.com/alfofire2/red-lite/issues/new?template=hardware-report.yml).
 It asks for six things:
 
 1. Mac model and chip

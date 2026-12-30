@@ -8,15 +8,15 @@ ROOT = Path(__file__).resolve().parents[1]
 class CommunityFilesTests(unittest.TestCase):
     def test_security_policy_uses_private_reporting_and_no_address(self):
         text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        self.assertIn("security/advisories/new", text)
+        self.assertIn("alfofire2/red-lite/security/advisories/new", text)
         self.assertIsNone(re.search(r"[\w.+-]+@[\w-]+\.\w+", text))
 
-    def test_security_policy_says_what_the_loopback_refusal_does_not_cover(self):
+    def test_security_policy_says_what_the_servers_refuse(self):
         text = re.sub(r"\s+", " ", (ROOT / "SECURITY.md").read_text(encoding="utf-8"))   # lines wrap
         self.assertNotIn("Only `redlite serve --qwen4 --native` refuses", text)   # service install refuses too
         for part in ("Do not open a public issue", "`redlite serve --qwen4 --native` refuses a non-loopback `--host`",
-                     "`redlite service install`", "`--host` passed after `--engine-args`", "`/v1/health`",
-                     "The other `redlite serve` modes do not refuse", "not a sandbox"):
+                     "`redlite service install`", "`--host` is passed after `--engine-args`", "`/v1/health`",
+                     "refuse with a 403", "The other `redlite serve` modes only print a warning", "not a sandbox"):
             self.assertIn(part, text)
 
     def test_hardware_report_form_requires_the_six_things(self):

@@ -60,15 +60,12 @@ A second reader read the branch against its sources. Line numbers are those of t
 
 ### Needs the owner
 
-- **Before this reaches `main`:** turn on private vulnerability reporting (repository Settings, Code security). It was
-  off when the reviewer asked GitHub (2026-12-25), so the link in `SECURITY.md` does not work and the file asks not to
-  open a public issue.
+- Done on 2026-12-30: private vulnerability reporting is on, and `SECURITY.md` was brought to release 0.12.0 before
+  the merge (the native servers refuse a web page's `Origin` without a key; `serve --qwen4 --native` also sees a
+  `--host` after `--engine-args`; the sentence on key files that hold no key is gone). The rows above that say
+  otherwise describe the page as it was on 2026-12-25.
 - The issue form can be tried only once it is on the default branch.
-- `SECURITY.md` names `redlite service install`, which is on `main` and not in release 0.11.0.
 - A fault in one of the Red Lite quantized files is not third-party: whether `SECURITY.md` should ask for such reports.
-- `redlite serve --qwen4 --native --engine-args --host 0.0.0.0` still passes without a key: code, not changed here.
-  The same for an `Origin` or `Host` check in the native servers.
-- The README's "Problems?" does not link the hardware report form.
 
 ## G1
 

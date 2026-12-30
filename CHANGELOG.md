@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Community files.** `SECURITY.md`, `CONTRIBUTING.md` and a hardware report form; `NOTICE.md` lists the IQ2_XXS grid
+copied from ggml. Security problems go through GitHub's private vulnerability reporting, turned on on 2026-12-30.
+
 **The DFlash2 drafter for Qwen4 was measured and not adopted (dev89).** On the M4 Max 48 GiB, through llama.cpp, the
 MTP block Red Lite already uses is faster on average over eight kinds of request, and twice as fast on an agent turn
 (`docs/WHAT_DID_NOT_WORK.md`).
@@ -286,8 +289,6 @@ model; the server core's fixes also ran once against ISTA IQ3_S on the M4 Max 48
 
 - **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
   the checked files, the launcher quick start and others) now match the records in the repository.
-- **Community files:** `SECURITY.md`, `CONTRIBUTING.md` and a hardware report form; `NOTICE.md` lists the IQ2_XXS grid
-  copied from ggml.
 - **Like for like:** headline speeds name their file, machine, release or date and llama.cpp commit; M4 Pro speeds are
   marked as dated observations of a machine that is no longer available.
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
