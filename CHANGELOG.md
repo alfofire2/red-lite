@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**The README opens with both uses.** Qwen3-Next-80B on a 24 GB Mac and Qwen4 as a local coding agent on 48 GB, with a
+table of which Mac runs what and where it was tested.
+
 **Homebrew installs a bottle on macOS 15 or later.** The one of 0.12.0 was published on 2026-12-29; the README still
 said there was none. macOS 14 keeps the build from the formula, with the Command Line Tools.
 

@@ -8,7 +8,7 @@
 <h1 align="center">Red Lite</h1>
 
 <p align="center">
-  <b>Qwen3-Next-80B on a 24 GiB Mac.</b><br>
+  <b>Qwen3-Next-80B on a 24 GB Mac. Qwen4 as a local coding agent on 48 GB.</b><br>
   A native Metal runtime written for the Qwen models it runs.<br>
   By <a href="https://alfonsodaniello.it/">Alfonso D’Aniello</a>.
 </p>
@@ -33,13 +33,27 @@
 
 ---
 
-Red Lite runs **Qwen3-Next-80B-A3B** and **Qwen3-Coder-Next** locally on Apple Silicon Macs, down to a 24 GB
-MacBook Pro.
-- **The model:** it has 80 billion parameters, but a token uses only 3 billion of them, because each of its 48
-  layers picks 10 of 512 experts.
-- **The runtime:** a local LLM engine in C, Objective-C and Metal, built around that one fact in the spirit of
-  antirez's [DwarfStar](https://dwarfstar.sh/). It keeps the dense weights resident and treats the experts as a
-  cache, streamed from the SSD. With a raised GPU limit it keeps all of them on the GPU.
+Red Lite runs large Qwen mixture-of-experts models locally on Apple Silicon Macs. It is a small engine in C,
+Objective-C and Metal, in the spirit of antirez's [DwarfStar](https://dwarfstar.sh/), and it does two things:
+
+- **On a 24 GB Mac: an 80B model.** Qwen3-Next-80B-A3B and Qwen3-Coder-Next have 80 billion parameters, but a token
+  uses only 3 billion of them: each of the 48 layers picks 10 of 512 experts. Red Lite keeps the dense weights in
+  memory and streams the experts from the SSD through a cache; with a raised GPU limit it holds them all.
+- **On a 48 GB Mac: a local coding agent.** Qwen4-35B-A3B thinks, calls tools and writes code. `redlite delegate`
+  hands it one task, and a Claude Code skill lets Claude plan and review while the local model writes.
+
+It began with the 80B model on an M4 Pro with 24 GB. Since December 2026 most of the work goes into Qwen4, on an
+M4 Max with 48 GB ([the story](#how-it-started-and-where-it-is-now)).
+
+| Your Mac | Qwen3-Next and Qwen3-Coder-Next | Qwen4 | Tested on |
+|---|---|---|---|
+| 16 GB | experts from the SSD, not validated | not tried | one user's report (M5, issue #80) |
+| 24 GB | yes | not measured | M4 Pro†, only Qwen3 |
+| 32 or 36 GB | should work | not measured | no machine |
+| 48 GB | yes, every expert in memory | yes | M4 Max |
+| 64 GB or more | should work | should work | no machine |
+
+## What it does today
 
 - **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with
   that day's default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
@@ -47,6 +61,11 @@ MacBook Pro.
   was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026, very likely with the limit raised to 20 GiB,
   as derived from that day's record), Red Lite 0.5.0 gave 32.5 at the default limit and 46.0 with it raised
   (3 October 2026).
+- **Qwen4 as a coding agent on a 48 GiB Mac** (ISTA-DASLab's IQ3_S, M4 Max): ten coding tasks graded by hidden tests,
+  five runs per engine on 27 and 28 December 2026, gave a mean of 8.4 of 10 both on Red Lite's own Metal server and on
+  llama.cpp 3a4d304. In one 600-token code answer per engine, with two MTP drafts (23 December 2026), the native
+  server wrote 98 tok/s and llama.cpp 111. llama.cpp is the default engine of `redlite serve --qwen4`; `--native` picks Red
+  Lite's. How to set it up: *Qwen4-35B-A3B* under [Install](#install).
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
   6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.†
 - **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
@@ -56,9 +75,6 @@ MacBook Pro.
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): on an M4 Max, agent sessions decode 15–25 % faster with the same output (7–10 %
   on a 24 GiB Mac with the 4 GiB expert cache†). From 0.11.0 the native servers also answer the Anthropic Messages API (`POST /v1/messages`).
-- **Qwen4-35B-A3B as a local coding sub-agent** (from 0.10.0, measured on a 48 GiB Mac only): `redlite serve
-  --qwen4`, and `redlite delegate` with a Claude Code skill, so that a planner plans and reviews while the local model
-  writes. See *Qwen4-35B-A3B* under [Install](#install).
 - **The model's full 262K context:** a 256K-token prompt of real code is read and searched correctly on a 48 GiB
   Mac (24 minutes, 30 GiB); 128K works on a 24 GiB Mac too (M4 Pro, CF2: 127,390 tokens read in 22 minutes).†
 
@@ -67,6 +83,10 @@ observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 <p align="center">
   <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4, GPU limit very likely raised to 20 GiB">
+</p>
+
+<p align="center">
+  <img src="docs/img/qwen4_engines_decode.svg" alt="Qwen4 decode speed on the M4 Max 48 GiB by number of MTP drafts: Red Lite's native runtime and llama.cpp, code and Italian prose">
 </p>
 
 ## Install
@@ -79,6 +99,13 @@ brew trust --tap alfofire2/redlite     # Homebrew 7 loads formulae from third-pa
 brew install redlite
 redlite download 24gb && redlite download mtp     # into ~/.redlite/models (REDLITE_MODELS changes it)
 redlite doctor && redlite chat
+```
+
+For Qwen4 on a 48 GiB Mac, after the same three `brew` lines:
+
+```bash
+redlite download qwen4-ista-iq3s && redlite download qwen4-table     # 16.6 GB + 11.5 GB
+redlite serve --qwen4 ista-iq3s --native                             # an OpenAI-compatible server on port 8080
 ```
 
 On macOS 15 or later this installs a prebuilt bottle and needs no Command Line Tools: on 2026-12-29 the 0.12.0
