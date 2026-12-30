@@ -81,11 +81,11 @@ redlite download 24gb && redlite download mtp     # into ~/.redlite/models (REDL
 redlite doctor && redlite chat
 ```
 
-The formula installs prebuilt binaries but has no Homebrew bottle, so Homebrew treats it as a source build and asks
-for Command Line Tools that support your macOS. On 2026-12-21, on an M4 Max with macOS 27.0.1 whose Command Line
-Tools were older than the system, `brew install redlite` fetched the 0.10.0 tarball, verified its checksum, then
-stopped with "Your Command Line Tools (CLT) does not support macOS 27". The fix is Homebrew's: update the Command Line
-Tools from Software Update, or reinstall them with `xcode-select --install`.
+On macOS 15 or later this installs a prebuilt bottle and needs no Command Line Tools: on 2026-12-29 the 0.12.0
+bottle installed on GitHub's macOS 15, 26 and 27 images with the developer tools removed. On macOS 14, and for a
+release whose bottle is not published yet, Homebrew asks for Command Line Tools that support your macOS. If it says
+yours are too old, update them from Software Update, reinstall them with `xcode-select --install`, or use the
+tarball below.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
 Download `redlite-0.12.0-macos-arm64.tar.gz` and its `.sha256` from the
