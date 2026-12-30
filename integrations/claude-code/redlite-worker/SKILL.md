@@ -31,12 +31,16 @@ TASK
   worth it: on ten hard tasks (one run per setting) it passed no more than `high` and took about twice the time; if
   you pick it, pass a longer `--timeout`.
 - The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, the model's reasoning was looping, or its
-  answer was cut at the output limit: its partial work stays in the directory), or `DELEGATE FAILED`. A command the worker starts that never returns (a
-  server in the foreground, a prompt waiting on input) is killed after `--tool-timeout` seconds (default 600) so the
-  worker can go on, and if its tool call still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a
-  loop, a hung tool call or a cut answer the command starts the task again once by itself (`--retries`, within the same
-  `--timeout`); a `DELEGATE STOPPED` you see is what was left after that. Then the worker's own summary, the files
-  changed, and the run's numbers.
+  answer was cut at the output limit: its partial work stays in the directory), or `DELEGATE FAILED`. A command the
+  worker starts that never returns (a server in the foreground, a prompt waiting on input) is killed after
+  `--tool-timeout` seconds (default: a quarter of the time the run has left, at most 600, so 135 s with `--timeout
+  540`; a command that asks for more time itself gets up to half of it) so the worker can go on, and if its tool call
+  still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a loop, a hung tool call or a cut answer
+  the command starts the task again once by itself (`--retries`, within the same `--timeout`); a `DELEGATE STOPPED`
+  you see is what was left after that. Then the worker's own summary, the files changed, and the run's numbers. A run
+  stopped by the time limit also says, under the files changed, when the worker's write or edit tool last changed a
+  file, or that those tools changed none (what its shell commands changed is not seen; with `--review`, when the fix
+  that hit the limit wrote nothing, the line names the last write from before that review).
 - If no server answers on the port, the command starts one (`redlite serve --qwen4`, detached; it keeps running
   after the task). It prints one line on stderr, `no server on port P: starting one, waiting up to 600 s`, with the
   server's log path, then nothing until the model is loaded: 3 to 17 s in 39 starts on the M4 Max 48 GiB during
@@ -49,11 +53,18 @@ TASK
   and the next request loads it again) change that; `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD` set
   them once. They do nothing when a server is already running.
 - The server it starts is the llama.cpp one unless `--native` (or `REDLITE_DELEGATE_NATIVE=1`) is given: Red Lite's
-  own server, context 131072 (65536 on a Mac under 40 GiB of RAM), no `--idle-unload`. If the log says llama.cpp for Qwen4 was not found (an installed copy
+  own server, context 131072 (65536 on a Mac under 40 GiB of RAM); `--idle-unload` works there too. If the log says llama.cpp for Qwen4 was not found (an installed copy
   has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
   started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
+- The worker has a shell and file tools. When a task needs more, name it: `--skill DIR` (a skill folder; repeatable)
+  and `--mcp-config FILE` (MCP servers, one JSON file with `mcpServers`, as Claude Code writes it). Say in the brief which skill or
+  tool to use for what. The worker calls MCP tools without asking: give it only servers the task needs, and one that
+  can send, publish, pay or delete only when the user asked for that. Never print the file,
+  nor the log a server that did not connect is reported with: they can hold tokens.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
-  call, 123 answer cut at the output limit, 1 nothing could start.
+  call, 123 answer cut at the output limit, 1 nothing could start (the report says why), 2 a wrong option, a missing
+  key file, a skill or MCP file that cannot be used, or an unknown build to start (nothing ran and there is no report: read stderr and correct the command;
+  with a `DELEGATE FAILED` report the 2 is pi's own).
 
 ## The brief
 
@@ -79,6 +90,10 @@ The worker's summary is a claim. Before accepting:
 
 The report lists the worker's last commands with their exit status: a claim that something passes with no such command
 there is unverified. `(no closing report: ...)` means the run ended without a final message.
+
+With `--review N` a second conversation of the same model reviews the work first. Look in each `## Review` section for
+`(the review did not finish: REASON; ...)`: that review was stopped or failed, the work is not reviewed, and the exit
+code is 0 all the same.
 
 Send corrections with the same `--session`: name the file, quote the wrong lines, state what is expected, one point
 per line. Up to three rounds per piece of work. If a point survives two corrections, fix that point yourself and say

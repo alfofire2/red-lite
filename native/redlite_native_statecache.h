@@ -53,8 +53,14 @@ uint32_t rl_statecache_find(const rl_statecache *c, const rl_statekey *k, const 
 /* the file positioned after its ids, after checking the header against the key and the file length (header + ids + `between`
  * bytes of the caller's + the payload); NULL otherwise */
 FILE *rl_statecache_open(const char *path, const rl_statekey *k, uint32_t n_ids, uint64_t between);
-/* a temporary file with header and ids written; the caller writes bytes(n) of payload, then commits (ok = 0 drops it) */
-FILE *rl_statecache_create(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, char *tmp, size_t tmp_cap,
+/* dev88: 1 when the checkpoint of these ids is stored already: the file under its name fits the key, has the right length and
+ * holds these ids. The payload is not read. Anything else under that name is for rl_statecache_create and _commit to replace */
+int rl_statecache_has(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, uint64_t between);
+/* a temporary file with header and ids written; the caller writes `between` and bytes(n) of payload, then commits (ok = 0 drops
+ * it). NULL with errno EFBIG: the file would be above max_bytes (the reason goes to stderr, once per process) */
+FILE *rl_statecache_create(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, uint64_t between, char *tmp, size_t tmp_cap,
                            char *path, size_t path_cap);
 int rl_statecache_commit(const rl_statecache *c, FILE *f, const char *tmp, const char *path, int ok);
+/* delete the temporary files of writers that are gone (dev88), then the least recently used files above max_bytes; also run once
+ * when a program opens its directory */
 void rl_statecache_trim(const rl_statecache *c);

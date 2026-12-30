@@ -48,6 +48,8 @@ build redlite-engine-offline-test \
   "$N/redlite_native_engine_offline_test.c" "$N/redlite_native_gguf_dir.c" \
   "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c" "$N/redlite_native_shared_exec.c" \
   "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c" "$N/redlite_native_sampler.c"
+build redlite-statecache-offline-test \
+  "$N/redlite_native_statecache_offline_test.c" "$N/redlite_native_statecache.c"   # dev88
 build redlite-server-fake \
   "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" -pthread
 build redlite-sampler-dist \
@@ -66,6 +68,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 build redlite-gguf-fuzz \
   "$N/redlite_native_gguf_fuzz.c" "$N/redlite_native_gguf.c" "$N/redlite_native_gguf_dir.c"
+build redlite-server-fuzz \
+  "$N/redlite_native_server_fuzz.c" "$N/redlite_native_server.c" -pthread   # dev88
 if [[ "$(uname -s)" == "Darwin" ]]; then
   # redlite-engine for its model-free Metal kernel self-test (dev22-dev23 kernels vs the CPU reference)
   "${CC_CMD[@]}" "${FLAGS[@]}" -Wno-gnu-conditional-omitted-operand -Wno-nullability-extension -fobjc-arc \
@@ -89,14 +93,16 @@ if [[ "$(uname -s)" == "Darwin" ]]; then ASAN_OPTIONS="${ASAN_OPTIONS/detect_lea
 "$OUT/redlite-router-offline-test"
 "$OUT/redlite-shared-exec-offline-test"
 "$OUT/redlite-engine-offline-test"
+"$OUT/redlite-statecache-offline-test"
 "$OUT/redlite-qwen4" selftest
 "$OUT/redlite-qwen4-offline-test"
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-qwen4-metal-test"; fi
 "$OUT/redlite-gguf-fuzz" --iterations "${REDLITE_FUZZ_ITERATIONS:-2000}"
+"$OUT/redlite-server-fuzz" --iterations "${REDLITE_FUZZ_ITERATIONS:-2000}"
 "$OUT/redlite-server-fake" --selftest
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-engine" kernel-selftest; fi
 # OpenAI protocol tests against the sanitized HTTP server core (any report aborts the server and fails a test).
 (cd "$ROOT" && REDLITE_SERVER_FAKE_BIN="$OUT/redlite-server-fake" PYTHONPATH="$ROOT" \
-  python3 -m unittest discover -s tests -p 'test_native_server*.py')
+  python3 scripts/dev/run_tests.py 'test_native_server*.py')
 
 echo "Sanitized offline tests: OK ($OUT)"

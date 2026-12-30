@@ -3,9 +3,12 @@
 #include "redlite_native_iq3.h"
 
 #include "redmetal_topk.h"
+#include "redmetal_memo.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #ifndef F_NOCACHE
 #define F_NOCACHE 48   /* <sys/fcntl.h> hides it under _POSIX_C_SOURCE */
 #endif
@@ -66,6 +69,94 @@ static double topk_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
+static double g_open_ms[RL_OPEN_PARTS];
+
+static int open_times_on(void) {
+    const char *v = getenv("RL_METAL_OPEN_TIMES");
+    return v && strcmp(v, "1") == 0;
+}
+
+void redmetal_open_times_add(int part, double ms) {
+    if (!open_times_on() || part < 0 || part >= RL_OPEN_PARTS) return;
+    g_open_ms[part] += ms;
+}
+
+void redmetal_open_times_clear(void) {
+    if (!open_times_on()) return;
+    memset(g_open_ms, 0, sizeof(g_open_ms));
+}
+
+void redmetal_open_times_print(double total_ms) {
+    if (!open_times_on()) return;
+    double rest = total_ms;
+    for (int i = 0; i < RL_OPEN_PARTS; ++i) rest -= g_open_ms[i];
+    fprintf(stderr, "[redlite open] total %.0f ms: engine %.0f, prefill %.0f, qwen4 %.0f, verify %.0f, pool %.0f, pipelines %.0f, "
+                    "pool pipelines %.0f, specialized %.0f, verify pipelines %.0f, rest %.0f\n",
+            total_ms, g_open_ms[RL_OPEN_ENGINE], g_open_ms[RL_OPEN_PREFILL], g_open_ms[RL_OPEN_QWEN4], g_open_ms[RL_OPEN_VERIFY],
+            g_open_ms[RL_OPEN_POOL], g_open_ms[RL_OPEN_PIPELINES], g_open_ms[RL_OPEN_POOL_PIPELINES], g_open_ms[RL_OPEN_SPECIALIZED],
+            g_open_ms[RL_OPEN_VERIFY_PIPELINES], rest);
+    redmetal_open_times_clear();
+}
+
+/* dev89: redmetal_memo.h */
+static _Atomic uint64_t g_memo_compiles;
+static pthread_mutex_t g_memo_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSString *, id<MTLLibrary>> *g_memo_libraries;
+static NSMapTable *g_memo_pipelines;   /* library -> "name|constants" -> pipeline */
+
+static int memo_on(void) {
+    const char *v = getenv("RL_METAL_MEMO");
+    return v && strcmp(v, "1") == 0;
+}
+
+uint64_t redmetal_memo_compiles(void) { return atomic_load(&g_memo_compiles); }
+
+id<MTLLibrary> redmetal_memo_library(id<MTLDevice> dev, NSString *source, NSError **err) {
+    if (!memo_on()) {
+        atomic_fetch_add(&g_memo_compiles, 1u);
+        return [dev newLibraryWithSource:source options:nil error:err];
+    }
+    NSString *key = [NSString stringWithFormat:@"%llu\n%@", (unsigned long long)dev.registryID, source];
+    pthread_mutex_lock(&g_memo_lock);
+    if (!g_memo_libraries) g_memo_libraries = [NSMutableDictionary dictionary];
+    id<MTLLibrary> lib = g_memo_libraries[key];
+    if (!lib) {
+        atomic_fetch_add(&g_memo_compiles, 1u);
+        lib = [dev newLibraryWithSource:source options:nil error:err];
+        if (lib) g_memo_libraries[key] = lib;
+    }
+    pthread_mutex_unlock(&g_memo_lock);
+    return lib;
+}
+
+static id<MTLComputePipelineState> memo_compile_pipeline(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *name,
+                                                         MTLFunctionConstantValues *values, NSError **err) {
+    id<MTLFunction> fn = values ? [lib newFunctionWithName:name constantValues:values error:err] : [lib newFunctionWithName:name];
+    if (!fn) return nil;
+    atomic_fetch_add(&g_memo_compiles, 1u);
+    return [dev newComputePipelineStateWithFunction:fn error:err];
+}
+
+id<MTLComputePipelineState> redmetal_memo_pipeline(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *name, MTLFunctionConstantValues *values,
+                                                   NSString *values_key, NSError **err) {
+    if (!memo_on() || !lib || (values && !values_key)) return memo_compile_pipeline(dev, lib, name, values, err);
+    NSString *key = [NSString stringWithFormat:@"%@|%@", name, values ? values_key : @""];
+    pthread_mutex_lock(&g_memo_lock);
+    /* the library by identity, and held, so that its address is never another library's */
+    if (!g_memo_pipelines)
+        g_memo_pipelines = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality
+                                                 valueOptions:NSPointerFunctionsStrongMemory];
+    NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *of_lib = [g_memo_pipelines objectForKey:lib];
+    if (!of_lib) [g_memo_pipelines setObject:(of_lib = [NSMutableDictionary dictionary]) forKey:lib];
+    id<MTLComputePipelineState> p = of_lib[key];
+    if (!p) {
+        p = memo_compile_pipeline(dev, lib, name, values, err);
+        if (p) of_lib[key] = p;
+    }
+    pthread_mutex_unlock(&g_memo_lock);
+    return p;
 }
 
 static uint64_t round_up_u64(uint64_t value, uint64_t alignment) {
@@ -824,7 +915,10 @@ static NSString * const kTopKSource = @
     if (!iq3) { topk_set_error("IQ3 Metal source allocation failed"); return nil; }
     NSString *source = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s\n%@", iq3, kTopKSource];
     free(iq3);
-    id<MTLLibrary> library = [_device newLibraryWithSource:source options:nil error:&libraryError];
+    const double lib_t0 = topk_now_ms();
+    id<MTLLibrary> library = redmetal_memo_library(_device, source, &libraryError);
+    const double pipes_t0 = topk_now_ms();
+    redmetal_open_times_add(RL_OPEN_POOL, pipes_t0 - lib_t0);
     if (!library) {
         topk_set_error("failed to compile top-k kernels: %s",
             libraryError.localizedDescription.UTF8String ?: "unknown Metal error");
@@ -834,59 +928,38 @@ static NSString * const kTopKSource = @
     bool guard_off = false, guard_on = true;
     [plain setConstantValue:&guard_off type:MTLDataTypeBool atIndex:0];
     [guarded setConstantValue:&guard_on type:MTLDataTypeBool atIndex:0];
-    NSError *fnError = nil;
-    id<MTLFunction> gateup = [library newFunctionWithName:@"redmetal_topk_gateup_lanes" constantValues:plain error:&fnError];
-    id<MTLFunction> down = [library newFunctionWithName:@"redmetal_topk_down_lanes" constantValues:plain error:&fnError];
-    id<MTLFunction> sum = [library newFunctionWithName:@"redmetal_topk_weighted_sum" constantValues:plain error:&fnError];
-    id<MTLFunction> gateupG = [library newFunctionWithName:@"redmetal_topk_gateup_lanes" constantValues:guarded error:&fnError];
-    id<MTLFunction> downG = [library newFunctionWithName:@"redmetal_topk_down_lanes" constantValues:guarded error:&fnError];
-    id<MTLFunction> sumG = [library newFunctionWithName:@"redmetal_topk_weighted_sum" constantValues:guarded error:&fnError];
-    id<MTLFunction> gateupB = [library newFunctionWithName:@"redmetal_topk_gateup_b"];
-    id<MTLFunction> downB = [library newFunctionWithName:@"redmetal_topk_down_b"];
-    id<MTLFunction> sumB = [library newFunctionWithName:@"redmetal_topk_sum_b"];
-    id<MTLFunction> gateupMM = [library newFunctionWithName:@"redmetal_topk_gateup_mm" constantValues:plain error:&fnError];
-    id<MTLFunction> downMM = [library newFunctionWithName:@"redmetal_topk_down_mm" constantValues:plain error:&fnError];
-    if (!gateup || !down || !sum || !gateupB || !downB || !sumB || !gateupG || !downG || !sumG || !gateupMM || !downMM) {
-        topk_set_error("one or more top-k Metal functions were not found");
-        return nil;
-    }
     NSError *pipelineError = nil;
-    _gateupPipeline = [_device newComputePipelineStateWithFunction:gateup error:&pipelineError];
+#define PIPE(name, values, key) redmetal_memo_pipeline(_device, library, @name, values, key, &pipelineError)
+    _gateupPipeline = PIPE("redmetal_topk_gateup_lanes", plain, @"0=0");
     if (!_gateupPipeline) {
         topk_set_error("failed to create top-k gate/up pipeline: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error");
         return nil;
     }
     pipelineError = nil;
-    _downPipeline = [_device newComputePipelineStateWithFunction:down error:&pipelineError];
+    _downPipeline = PIPE("redmetal_topk_down_lanes", plain, @"0=0");
     if (!_downPipeline) {
         topk_set_error("failed to create top-k down pipeline: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error");
         return nil;
     }
     pipelineError = nil;
-    _sumPipeline = [_device newComputePipelineStateWithFunction:sum error:&pipelineError];
+    _sumPipeline = PIPE("redmetal_topk_weighted_sum", plain, @"0=0");
     if (!_sumPipeline) {
         topk_set_error("failed to create top-k weighted sum pipeline: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error");
         return nil;
     }
-    _gateupGPipeline = [_device newComputePipelineStateWithFunction:gateupG error:&pipelineError];
+    _gateupGPipeline = PIPE("redmetal_topk_gateup_lanes", guarded, @"0=1");
     {
         MTLFunctionConstantValues *two = [MTLFunctionConstantValues new];
         bool on = true;
         [two setConstantValue:&on type:MTLDataTypeBool atIndex:0];
         [two setConstantValue:&on type:MTLDataTypeBool atIndex:1];
-        NSError *e2 = nil;
-        id<MTLFunction> g2 = [library newFunctionWithName:@"redmetal_topk_gateup_lanes" constantValues:two error:&e2];
-        _gateupG2Pipeline = g2 ? [_device newComputePipelineStateWithFunction:g2 error:&e2] : nil;
+        _gateupG2Pipeline = PIPE("redmetal_topk_gateup_lanes", two, @"0=1,1=1");
     }
-    _downGPipeline = [_device newComputePipelineStateWithFunction:downG error:&pipelineError];
-    _sumGPipeline = [_device newComputePipelineStateWithFunction:sumG error:&pipelineError];
-    {   /* dev75: optional; the engine falls back to down + rl_moe_tail without it */
-        id<MTLFunction> dtf = [library newFunctionWithName:@"redmetal_topk_down_tail"];
-        NSError *e3 = nil;
-        _downTailPipeline = dtf ? [_device newComputePipelineStateWithFunction:dtf error:&e3] : nil;
-        id<MTLFunction> dhf = [library newFunctionWithName:@"redmetal_topk_down_hc" constantValues:plain error:&e3];
-        _downHcPipeline = dhf ? [_device newComputePipelineStateWithFunction:dhf error:&e3] : nil;
-    }
+    _downGPipeline = PIPE("redmetal_topk_down_lanes", guarded, @"0=1");
+    _sumGPipeline = PIPE("redmetal_topk_weighted_sum", guarded, @"0=1");
+    /* dev75: optional; the engine falls back to down + rl_moe_tail without it */
+    _downTailPipeline = PIPE("redmetal_topk_down_tail", nil, nil);
+    _downHcPipeline = PIPE("redmetal_topk_down_hc", plain, @"0=0");
     _library = library;
     _spec = [NSMutableDictionary dictionary];
     if (!_gateupGPipeline || !_downGPipeline || !_sumGPipeline) {
@@ -894,29 +967,29 @@ static NSString * const kTopKSource = @
         return nil;
     }
     pipelineError = nil;
-    _gateupBPipeline = [_device newComputePipelineStateWithFunction:gateupB error:&pipelineError];
+    _gateupBPipeline = PIPE("redmetal_topk_gateup_b", nil, nil);
     if (!_gateupBPipeline) { topk_set_error("failed to create batched top-k gate/up pipeline: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error"); return nil; }
     pipelineError = nil;
-    _downBPipeline = [_device newComputePipelineStateWithFunction:downB error:&pipelineError];
+    _downBPipeline = PIPE("redmetal_topk_down_b", nil, nil);
     if (!_downBPipeline) { topk_set_error("failed to create batched top-k down pipeline: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error"); return nil; }
     pipelineError = nil;
-    _sumBPipeline = [_device newComputePipelineStateWithFunction:sumB error:&pipelineError];
+    _sumBPipeline = PIPE("redmetal_topk_sum_b", nil, nil);
     if (!_sumBPipeline) { topk_set_error("failed to create batched top-k sum pipeline: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error"); return nil; }
-    _gateupMMPipeline = [_device newComputePipelineStateWithFunction:gateupMM error:&pipelineError];
-    _downMMPipeline = [_device newComputePipelineStateWithFunction:downMM error:&pipelineError];
+    _gateupMMPipeline = PIPE("redmetal_topk_gateup_mm", plain, @"0=0");
+    _downMMPipeline = PIPE("redmetal_topk_down_mm", plain, @"0=0");
     {
         MTLFunctionConstantValues *pv = [MTLFunctionConstantValues new]; bool on = true;
         [pv setConstantValue:&on type:MTLDataTypeBool atIndex:2];
-        id<MTLFunction> gp = [library newFunctionWithName:@"redmetal_topk_gateup_mm" constantValues:pv error:&fnError];
-        id<MTLFunction> dp = [library newFunctionWithName:@"redmetal_topk_down_mm" constantValues:pv error:&fnError];
-        _gateupMMPairPipeline = gp ? [_device newComputePipelineStateWithFunction:gp error:&pipelineError] : nil;
-        _downMMPairPipeline = dp ? [_device newComputePipelineStateWithFunction:dp error:&pipelineError] : nil;
+        _gateupMMPairPipeline = PIPE("redmetal_topk_gateup_mm", pv, @"2=1");
+        _downMMPairPipeline = PIPE("redmetal_topk_down_mm", pv, @"2=1");
     }
+#undef PIPE
     if (getenv("RL_PIPELINE_STATS") && _gateupMMPipeline && _downMMPipeline)
         fprintf(stderr, "pipeline gateup_mm / down_mm  max threads/threadgroup %lu / %lu  static threadgroup memory %lu / %lu bytes\n",
                 (unsigned long)_gateupMMPipeline.maxTotalThreadsPerThreadgroup, (unsigned long)_downMMPipeline.maxTotalThreadsPerThreadgroup,
                 (unsigned long)_gateupMMPipeline.staticThreadgroupMemoryLength, (unsigned long)_downMMPipeline.staticThreadgroupMemoryLength);
     if (!_gateupMMPipeline || !_downMMPipeline || !_gateupMMPairPipeline || !_downMMPairPipeline) { topk_set_error("failed to create batched top-k matrix pipelines: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error"); return nil; }
+    redmetal_open_times_add(RL_OPEN_POOL_PIPELINES, topk_now_ms() - pipes_t0);
     { const char *mm = getenv("RL_PREFILL_EXPERT_MM"); _useMM = !mm || atoi(mm) != 0; }
     _iq2Grid = [_device newBufferWithBytes:iq2Grid length:iq2GridCount options:MTLResourceStorageModeShared];
     _iq1Grid = [_device newBufferWithBytes:iq1Grid length:iq1GridCount options:MTLResourceStorageModeShared];
@@ -1920,6 +1993,7 @@ int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_typ
         if (!p || !tw_ok(ggml_type) || ggml_type > 0xffffu || !hidden_size || !ffn_size || hidden_size % QK_IQ || ffn_size % QK_IQ) return 0;
         NSNumber *key = rm_spec_key(ggml_type, hidden_size, ffn_size);
         if (p->_spec[key]) return 1;
+        const double t0 = topk_now_ms();
         id<MTLComputePipelineState> made[2];
         for (int k = 0; k < 2; ++k) {
             const uint32_t cols = k ? ffn_size : hidden_size, lanes = k ? 8u : gate_lanes_for(hidden_size / QK_IQ);
@@ -1930,11 +2004,12 @@ int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_typ
             [cv setConstantValue:&cols type:MTLDataTypeUInt atIndex:4];
             [cv setConstantValue:&lanes type:MTLDataTypeUInt atIndex:5];
             NSError *e = nil;
-            id<MTLFunction> f = [p->_library newFunctionWithName:k ? @"redmetal_topk_down_hc" : @"redmetal_topk_gateup_lanes" constantValues:cv error:&e];
-            made[k] = f ? [p->_device newComputePipelineStateWithFunction:f error:&e] : nil;
+            made[k] = redmetal_memo_pipeline(p->_device, p->_library, k ? @"redmetal_topk_down_hc" : @"redmetal_topk_gateup_lanes", cv,
+                                             [NSString stringWithFormat:@"0=1,3=%u,4=%u,5=%u", ggml_type, cols, lanes], &e);
             if (!made[k]) { topk_set_error("specialized expert kernel: %s", e.localizedDescription.UTF8String ?: "unknown Metal error"); return 0; }
         }
         p->_spec[key] = @[made[0], made[1]];
+        redmetal_open_times_add(RL_OPEN_SPECIALIZED, topk_now_ms() - t0);
         return 1;
     }
 }

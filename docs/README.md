@@ -11,6 +11,16 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 |---|---|
 | [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
+| [REDLITE_DEV89_FIRST_FIXES.md](REDLITE_DEV89_FIRST_FIXES.md) | The first fixes from a study of the whole project (dev89): swap under a decimal-comma locale and the corrected M4 Pro sweep, typed tool arguments, `redlite download` and the checks of a model file; questions for the owner |
+| [REDLITE_DEV89_WORKER.md](REDLITE_DEV89_WORKER.md) | The worker behind `redlite delegate` and its evaluation (dev89): a tool limit that follows the time left, what a stopped run and the model are told, failed hidden cases and kept trees, a trial text; tested with fakes only |
+| [REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md) | What agent clients get from the native servers (dev89): tool calls kept when text follows them and none sent when the framing after them is broken, closing tags inside a value, a marker in prose, request ids and retry advice, messages without content, times in the log; tested without a model |
+| [REDLITE_DEV89_CI.md](REDLITE_DEV89_CI.md) | The time the hosted CI takes (dev89): the log says where it goes, three macOS jobs in place of one |
+| [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md) | The memory of the Qwen4 context (dev88): what a shared Metal buffer costs, four fixes, a state that grows with the context in use (the default) and what it costs on a full context |
+| [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md) | An always-on local endpoint (dev88): the login service, the idle unload of the native Qwen4 server and what it measured on the M4 Max, one server per port in `serve` and `delegate`, key file checks, the hand tests still to run |
+| [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md) | The native servers and agent clients (dev88): pings during tool calls, placeholders for images, the overflow error, usage, model information, token counting, disconnects, the official SDKs against the server core, the Claude Code recipe |
+| [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md) | A fuzz of the server core (dev88): what it feeds the parsers, the prompt renderers and the whole server, what it checks, the long runs under the sanitizers, the two defects fixed with it |
+| [REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md) | A review of everything merged since 0.11.0 (dev88): the fifteen defects two readers each confirmed, what the servers, `redlite delegate` and the release tools do now, what was found sound and what was left |
+| [REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md) | The third token of a Qwen4 MTP pass (dev88): how little of llama.cpp's cheaper one its concurrent encoder and its fusion explain, tokens per pass of both engines, the experts of a pass's rows side by side (the same bits, about 1 ms per pass, +2.58 % and +1.58 % on requests) and why that was not merged |
 | [REDLITE_DEV87_PROMPT.md](REDLITE_DEV87_PROMPT.md) | Qwen4 prompt reading (0.11.0): four DeltaNet state rows per SIMD group (+5 %, not bit-identical to the one-row kernel) and the server's chunks of 2048 with a crossing chunk split (+27 % on a long prompt), on the M4 Max |
 | [REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md) | The native Qwen4 server's session state on disk (0.11.0): what a checkpoint holds, the file, when it is written, bytes per token, the checks on the M4 Max |
 | [REDLITE_DEV87_MTP.md](REDLITE_DEV87_MTP.md) | Qwen4 MTP after a read of DwarfStar (0.11.0): the draft scores a prefix of the output head, the same ids, +2.7 % |
@@ -26,8 +36,8 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 | [REDLITE_DEV87_PARITY.md](REDLITE_DEV87_PARITY.md) | Qwen4 parity on a second long text (0.11.0): a full 4096-token chunk equals chunks of 2048, the strict expert-set check fails by 1.1e-04 against 1e-04, the cause is the model's hyper-connection read at one token (shown with the reference alone); the tolerance raised to 2e-04 and tried on 10,000 ids |
 | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) | Qwen4-35B-A3B as a local coding sub-agent (0.10.0): a quick start, then `redlite serve --qwen4`, `redlite delegate`, the Claude Code skill and every measurement |
 | [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) | Every reverted attempt, correctness trap and unreached target, with the measurement that decided it |
-| [ROADMAP.md](ROADMAP.md) | What is released (through 0.11.0, Qwen4 included), what comes next, what cannot be done without a 24 GiB Mac, what is out of scope (2026-12-24) |
-| [../CHANGELOG.md](../CHANGELOG.md) | Every release from 0.11.0 back to 0.2.0 with its dev milestones |
+| [ROADMAP.md](ROADMAP.md) | What is released (through 0.12.0, Qwen4 included), what comes next, what cannot be done without a 24 GiB Mac, what is out of scope (2026-12-29) |
+| [../CHANGELOG.md](../CHANGELOG.md) | Every release from 0.12.0 back to 0.2.0 with its dev milestones |
 
 The project site, [redlite.alfonsodaniello.it](https://redlite.alfonsodaniello.it/), renders these pages with a
 search (`scripts/dev/build_site.py`).

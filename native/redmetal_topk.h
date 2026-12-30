@@ -11,6 +11,18 @@ typedef void * redmetal_topk_pool_t;
 uint32_t redmetal_topk_abi_version(void);
 const char * redmetal_topk_last_error(void);
 
+/* dev89: what an open of the Metal backend costs (RL_METAL_OPEN_TIMES=1; without it the three return at once).
+ * add collects milliseconds for a part, print writes one "[redlite open]" line on stderr and clears; "rest" is the
+ * total less all parts. One set per process. */
+enum { RL_OPEN_ENGINE, RL_OPEN_PREFILL, RL_OPEN_QWEN4, RL_OPEN_VERIFY, RL_OPEN_POOL, RL_OPEN_PIPELINES,
+       RL_OPEN_POOL_PIPELINES, RL_OPEN_SPECIALIZED, RL_OPEN_VERIFY_PIPELINES, RL_OPEN_PARTS };
+void redmetal_open_times_add(int part, double ms);
+void redmetal_open_times_print(double total_ms);
+void redmetal_open_times_clear(void);
+
+/* dev89: how many libraries and pipelines were really compiled through redmetal_memo.h, kept or not. */
+uint64_t redmetal_memo_compiles(void);
+
 redmetal_topk_pool_t redmetal_topk_pool_create(
     const char *model_path,
     uint64_t budget_bytes,

@@ -129,13 +129,37 @@ def _skip_scalar(f: BinaryIO, typ: int) -> Any:
     return None
 
 
-def _metadata(f: BinaryIO, count: int) -> dict[str, Any]:
+def _metadata(f: BinaryIO, count: int, until: str | None = None) -> dict[str, Any]:
+    """The header's values; with `until` they stop at that key, wherever it stands."""
     result = {}
     for _ in range(count):
         key = _string(f)
         typ = _u32(f)
         result[key] = _skip_scalar(f, typ)
+        if key == until:
+            break
     return result
+
+
+def _counts(f: BinaryIO, p: Path) -> tuple[int, int, int]:
+    """The start of a GGUF file: its version, tensor count and metadata count."""
+    if _read_exact(f, 4) != GGUF_MAGIC:
+        raise ValueError(f"{p} is not a GGUF file")
+    version = _u32(f)
+    if version not in {2, 3}:
+        raise ValueError(f"unsupported GGUF version {version}")
+    return version, _u64(f), _u64(f)
+
+
+def read_architecture(path: str | Path) -> str | None:
+    """dev89: general.architecture of a GGUF file, None when its header cannot be read or has none."""
+    p = Path(path)
+    try:
+        with p.open("rb") as f:
+            _, _, kv_count = _counts(f, p)
+            return _metadata(f, kv_count, until="general.architecture").get("general.architecture")
+    except (OSError, ValueError, RecursionError):   # the last: arrays nested by a damaged header
+        return None
 
 
 def _tensor_directory(f: BinaryIO, count: int):
@@ -156,13 +180,7 @@ def read_tensor_directory(path: str | Path) -> tuple[int, int, list[TensorInfo]]
     p = Path(path).expanduser().resolve()
     size = p.stat().st_size
     with p.open("rb") as f:
-        if _read_exact(f, 4) != GGUF_MAGIC:
-            raise ValueError(f"{p} is not a GGUF file")
-        version = _u32(f)
-        if version not in {2, 3}:
-            raise ValueError(f"unsupported GGUF version {version}")
-        tensor_count = _u64(f)
-        kv_count = _u64(f)
+        version, tensor_count, kv_count = _counts(f, p)
         meta = _metadata(f, kv_count)
         raw = _tensor_directory(f, tensor_count)
         alignment = int(meta.get("general.alignment") or DEFAULT_ALIGNMENT)

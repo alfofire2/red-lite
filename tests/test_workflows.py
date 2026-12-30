@@ -1,4 +1,8 @@
 """dev88: the properties of the workflow files that other tools and the release rules rely on (read as text)."""
+import os
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -27,10 +31,55 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("    name: Linux / ", self.text)
         self.assertIn("    name: macOS / ", self.text)
 
+    def test_a_release_wants_every_macos_job(self):
+        release = (ROOT / "scripts" / "release.sh").read_text()
+        jobs = release.split('\nMACOS_JOBS="')[1].split('"')[0].split()
+        self.assertIn(f"        step: [{', '.join(jobs)}]\n", self.text)
+        self.assertIn("    name: macOS / ${{ matrix.step }}\n", self.text)
+        self.assertIn("      fail-fast: false\n", self.text)
+
+    def test_each_macos_job_runs_its_step(self):
+        self.assertIn("bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} ||",
+                      self.text)
+        self.assertIn("built tools\n        if: matrix.step == 'native'\n", self.text)
+
+    def test_the_option_tests_may_not_skip(self):
+        # the guard greps for this reason: a reworded one would stop it without a word
+        self.assertIn(" is not built", (ROOT / "tests" / "test_native_cli_options.py").read_text())
+        self.assertIn("grep -n 'is not built' options.log", self.text)
+
     def test_runner_input_and_packaging(self):
         self.assertIn("runs-on: ${{ inputs.macos_runner || 'macos-latest' }}", self.text)
-        self.assertIn("if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'", self.text)
+        self.assertIn("if: matrix.step == 'test' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')",
+                      self.text)
         self.assertIn("scripts/package_release.sh", self.text)
+
+    def test_the_silences_step_reads_every_long_log(self):
+        script = (ROOT / "scripts" / "dev" / "local_ci.sh").read_text()
+        steps = [line.split()[1] for line in script.splitlines() if line.startswith("step ")]
+        words = self.text.split("for step in ")[1].split(";")[0].split()
+        self.assertEqual(words, [s for s in steps if s not in ("ruff", "compileall")])
+
+    def test_the_log_step_prints_the_time_of_each_test_file(self):
+        # run_tests.py prints a file's output at once, so the stamps say no longer which test is slow
+        block = self.text.split("- name: Silences in the logs")[1].split("run: |\n")[1].split("\n      # ")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "redlite-local-ci"
+            logs.mkdir()
+            for step in ("native", "sanitize", "test"):
+                (logs / f"{step}.log").write_text(f"10:00:00 start\n10:00:40 next\n"
+                                                  f"10:00:40 == test_{step}.py (40 s)\n10:00:40 test_a (m.T.test_a) ... ok\n")
+            out = subprocess.run(["bash", "-e", "-c", textwrap.dedent(block)], env={**os.environ, "TMPDIR": tmp},
+                                 capture_output=True, text=True, check=True).stdout
+        for step in ("sanitize", "test"):
+            self.assertIn(f"10:00:40 == test_{step}.py (40 s)\n", out)
+        self.assertNotIn("test_native.py", out)
+        self.assertIn("== native: seconds of silence before a line\n   40  10:00:40 next\n", out)
+
+    def test_make_test_and_make_sanitize_use_the_runner(self):
+        self.assertIn("\ntest:\n\tPYTHONPATH=. python3 scripts/dev/run_tests.py\n", (ROOT / "Makefile").read_text())
+        self.assertIn("python3 scripts/dev/run_tests.py 'test_native_server*.py')",
+                      (ROOT / "scripts" / "sanitize_offline.sh").read_text())
 
 
 class BottleWorkflowTests(unittest.TestCase):

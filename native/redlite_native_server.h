@@ -8,14 +8,15 @@
  * redlite-server-fake binds a deterministic echo backend so the protocol can be
  * tested anywhere without a model.
  *
- * Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions (stream true/false), dev87: POST /v1/messages
- * (Anthropic Messages, stream true/false). With an API key (rl_server_config.api_key, --api-key-file) every request but
- * GET /health needs "Authorization: Bearer KEY" or "x-api-key: KEY".
+ * Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,
+ * GET /v1/models[/ID], GET /health.
+ * With an API key (rl_server_config.api_key, --api-key-file) every request but GET /health needs
+ * "Authorization: Bearer KEY" or "x-api-key: KEY". Without one a request with a web page's Origin gets 403 (dev88).
  * dev59: OpenAI tool calling. `tools`, assistant `tool_calls` and `tool` messages are rendered exactly as the
  * model's own chat template does (RL_TOOLS_JSON: Qwen3-Next Instruct, RL_TOOLS_XML: Qwen3-Coder), and the calls the
  * model writes come back as `tool_calls` with finish_reason "tool_calls".
- * The engine is single-sequence: chat requests are parsed by the accepting thread and run
- * one at a time, in arrival order, by one worker thread (dev29 FIFO queue; /health and
+ * The engine is single-sequence: chat requests are read and parsed by reader threads and run
+ * one at a time, in the order they were read, by one worker thread (dev29 FIFO queue; /health and
  * /v1/models are answered while a generation runs). Every response closes the connection.
  * A backend may keep its state between requests when the new prompt extends the previous
  * one exactly (dev29, see rl_prefix_reuse); otherwise it resets.
@@ -74,9 +75,11 @@ typedef struct {
     uint32_t stop_count;
     struct rl_json *tools;   /* dev59: the "tools" array, NULL when absent or tool_choice is "none" */
     int tool_choice_none;
+    char *forced_tool;           /* dev89: the tool a "tool_choice" object names (NULL: none, "": no name); Qwen4 forces its call */
     char reasoning_effort[16];   /* dev86: "reasoning_effort" as sent ("" absent, "?" longer than 15 bytes) */
     int enable_thinking;         /* dev86: chat_template_kwargs.enable_thinking: -1 absent, 0, 1 */
     int anthropic;               /* dev87: the request came in as POST /v1/messages: the answer is Anthropic-shaped */
+    int include_usage;           /* dev88: stream_options.include_usage */
 } rl_chat_request;
 
 typedef struct {
@@ -84,6 +87,10 @@ typedef struct {
     uint32_t completion_tokens;
     int finish_length;     /* 1: stopped by max_tokens, 0: end-of-generation token or stop sequence */
     uint32_t cached_tokens; /* prompt tokens reused from the previous request's state (usage.prompt_tokens_details) */
+    /* dev89: for the request's line in the log, 0 where the backend does not know: the two times, and the drafts of
+     * speculative decoding: first and second drafts, and how many of each were kept */
+    double prefill_ms, decode_ms;
+    uint32_t drafts1, drafts2, kept1, kept2;
 } rl_server_result;
 
 /* Receives generated UTF-8 bytes (any split). Returns 0 when generation must stop
@@ -104,6 +111,18 @@ typedef struct {
     int (*generate)(void *ctx, const rl_chat_request *request, rl_server_emit_fn emit, void *sink,
                     rl_server_result *result, int *status_out, char *error, size_t error_cap);
     int tool_format;   /* dev59: RL_TOOLS_JSON or RL_TOOLS_XML (rl_server_tool_format of the GGUF chat template) */
+    uint32_t context;        /* dev88: the context length /v1/models and /health report */
+    const char *version;     /* dev88: the program's version for /health (the core is compiled without REDLITE_VERSION) */
+    /* dev88: the prompt tokens of a request, for POST /v1/messages/count_tokens. NULL: the route answers 404. Called on a
+     * reader thread, beside generate on a worker and beside the counts of the other readers: only the renderer and the
+     * tokenizer, no model state.
+     * Returns 1 with *tokens set; 0 with error set (status_out 400 for a request error, default 500). */
+    int (*count_tokens)(void *ctx, const rl_chat_request *request, uint32_t *tokens, int *status_out, char *error, size_t error_cap);
+    /* dev88: rl_server_config.idle_unload_s. Both are called on the worker thread, never beside generate. NULL: the
+     * backend cannot unload. load returns 1, or 0 with error set and nothing left open (it is called again for the next
+     * request). After unload, count_tokens must still work. */
+    int (*load)(void *ctx, char *error, size_t error_cap);
+    void (*unload)(void *ctx);
 } rl_server_backend;
 
 typedef struct {
@@ -123,14 +142,28 @@ typedef struct {
     float nothinking_top_p;
     int32_t nothinking_top_k;
     float nothinking_presence_penalty;
-    int read_timeout_s;         /* per-connection receive timeout (default 30) */
+    /* dev88: a request is read on a thread of its own, at most this many at once (default RL_SERVER_READERS; 0 means
+     * that too) */
+    uint32_t readers;
+    uint32_t reader_wait_ms;    /* with every reader busy a new connection waits in the listen backlog this long before it
+                                 * is turned away with a 503 (default 1000) */
+    /* dev88: the time a reader gives a client */
+    uint32_t header_ms;         /* the header block, from the accept (default 10000) */
+    uint32_t body_grace_ms;     /* a body must keep arriving at 16 KiB/s and may fall behind by this much (default 10000) */
+    uint32_t drain_nokey_ms;    /* the body of a refused request without a valid key, in all (default 1000) */
+    uint32_t drain_ms;          /* the body of any other refused request: the longest silence, and a sixth of the longest
+                                 * total (default 5000) */
+    int write_timeout_s;        /* dev88: per-send timeout, a client that stops reading is dropped (default 30) */
     uint32_t queue_max;         /* chat requests waiting behind the running ones before 503 (default 16) */
     uint32_t ping_ms;           /* dev87: see rl_server_emit_fn (default 0: never). pi gives up after 300 s without a byte */
     uint32_t workers;           /* dev56: generations run at the same time (default 1; the backend must be re-entrant) */
     const char *api_key;        /* NULL: no authentication. Otherwise every request but GET /health must carry
                                  * "Authorization: Bearer KEY" (compared in constant time) or gets 401 unread */
+    uint32_t idle_unload_s;     /* dev88: unload the model after this many seconds without a request (default 0: never) */
+    int listen_fd;              /* dev88: a socket of rl_server_bind, closed by rl_server_run; -1 (default): rl_server_run binds itself */
 } rl_server_config;
 
+#define RL_SERVER_READERS 8u
 #define RL_SERVER_MAX_API_KEY 512u
 
 void rl_server_config_default(rl_server_config *cfg);
@@ -139,6 +172,10 @@ void rl_server_config_default(rl_server_config *cfg);
  * ASCII bytes. Returns 1 with key NUL-terminated (key_cap > RL_SERVER_MAX_API_KEY); 0 with a message in error that never
  * holds the key when the file cannot be read or the line is empty, too long or holds another byte. */
 int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap);
+
+/* dev88: takes cfg->host:cfg->port without answering on it yet (bind, no listen), for a server that loads its model
+ * between this and rl_server_run. Returns the socket for cfg->listen_fd, or -1 with error set. An empty host is refused. */
+int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap);
 
 /* Serve until *stop becomes non-zero (e.g. set by a SIGINT handler). Returns 1 on clean shutdown. */
 int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
@@ -172,7 +209,8 @@ int rl_server_tool_format(const char *chat_template);
 
 /* dev86: the reasoning effort Qwen4's template renders for this request ("off", "low", "high" or "xhigh"), as llama.cpp
  * at the Qwen4 pin derives it from reasoning_effort ("none" and "off" are off) and chat_template_kwargs.enable_thinking
- * (false is off; absent both: high). NULL with a client-facing message in error when the request is refused (400). */
+ * (false is off; absent both: high). dev88, for other vendors' scales (llama.cpp's template code refuses them):
+ * "minimal" is low, "max" is xhigh, "medium" is as if none was sent. NULL with a client-facing message in error when the request is refused (400). */
 const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size_t error_cap);
 
 /* Length of the longest prefix of buf[0..len) that does not end inside an incomplete UTF-8
@@ -185,8 +223,9 @@ size_t rl_utf8_complete_prefix(const char *buf, size_t len);
 uint32_t rl_prefix_reuse(const uint32_t *history, uint32_t history_len, const uint32_t *ids, uint32_t count);
 
 /* Stop-sequence scan of not-yet-sent text. Returns 1 when a stop sequence occurs in buf:
- * *emit_len is the offset of the earliest occurrence (the text before it is sent, the rest
- * dropped). Returns 0 otherwise: *emit_len = len minus the longest suffix of buf that is a
+ * *emit_len is the offset of the occurrence that is complete first, of two that end together the
+ * longer one (dev88: so the pieces the text came in change nothing); the text before it is sent,
+ * the rest dropped. Returns 0 otherwise: *emit_len = len minus the longest suffix of buf that is a
  * proper prefix of some stop sequence (that suffix is held back until more text arrives). */
 int rl_stop_scan(const char *buf, size_t len, char *const *stops, uint32_t stop_count, size_t *emit_len);
 

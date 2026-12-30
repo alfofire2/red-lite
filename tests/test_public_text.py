@@ -48,7 +48,7 @@ DATED = re.compile(r"†|no longer available")
 HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
              ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
              ("site/index.html", "on Bartowski's IQ2_XXS: 86.2"), ("site/index.html", "Prefill at 1,100"),
-             ("site/index.html", "about 105 tok"), ("site/index.html", "llama.cpp's 76.2"),
+             ("site/index.html", "about 106 tok"), ("site/index.html", "llama.cpp's 76.2"),
              ("README.md", "Both engines on the same day"))
 # 24 GiB speeds that MEM24 and SPEED cannot see (the block does not name the machine, or gives a percentage or a time):
 # found by these words, in whichever public page holds them. A new sentence of this kind needs its words here.
@@ -167,7 +167,7 @@ class PublicTextTests(unittest.TestCase):
         self.assertIn("Qwen4: measured on the M4 Max 48 GiB only", table)
 
     def test_source_quick_starts_clone_first(self):
-        clone = "git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite"
+        clone = "git clone https://github.com/alfofire2/red-lite && cd red-lite"
         self.assertGreaterEqual(sum(read(p).count(clone) for p in public_pages()), 2)   # native and launcher
 
     def test_launcher_quick_start_uses_the_file_it_downloads(self):

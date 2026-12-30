@@ -8,7 +8,8 @@
  *                  [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--queue N]
  *                  [--no-reuse] [--cpu] [--api-key-file FILE]
  *
- * POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health.
+ * POST /v1/chat/completions, POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,
+ * GET /v1/models, GET /health.
  * Requests run one at a time in arrival order (FIFO queue in the server core; dev56 --parallel 2: two at a time,
  * each with its own engine slot, their decode steps paired into one pass). The engine
  * remembers the token ids its state holds (prompt + every generated token that was fed
@@ -35,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #ifndef REDLITE_VERSION
@@ -180,6 +182,18 @@ static int ttft_emit(void *user, const char *bytes, size_t len) {
     return t->emit(t->sink, bytes, len);
 }
 
+/* dev88: rl_server_backend.count_tokens: the template and the tokenizer only (it runs beside a generation) */
+static int engine_count_tokens(void *user, const rl_chat_request *req, uint32_t *tokens, int *status, char *error, size_t cap) {
+    const engine_ctx *c = (const engine_ctx *)user;
+    (void)status;   /* no request error of its own: the template takes every effort */
+    char *prompt = rl_server_prompt(req, c->tool_format);
+    const int32_t count = prompt ? rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, NULL, 0, error, cap) : -1;
+    free(prompt);
+    if (count < 0) { if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
+    *tokens = (uint32_t)count;
+    return 1;
+}
+
 static int engine_generate(void *user, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
                            rl_server_result *result, int *status, char *error, size_t cap) {
     engine_ctx *c = (engine_ctx *)user;
@@ -189,13 +203,15 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
     const int32_t needed = rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, NULL, 0, error, cap);
     if (needed <= 0) { free(prompt); if (needed == 0) { *status = 400; snprintf(error, cap, "empty prompt"); } return 0; }
     result->prompt_tokens = (uint32_t)needed;
-    if ((uint64_t)needed + req->max_tokens > c->info->context) {
+    const uint32_t context = c->info->context;
+    if ((uint32_t)needed >= context) {
         free(prompt);
         *status = RL_SERVER_CONTEXT_EXCEEDED;
-        snprintf(error, cap, "prompt (%d tokens) + max_tokens (%u) exceed the server context (%u); start the server with a larger --context",
-            needed, req->max_tokens, c->info->context);
+        snprintf(error, cap, "prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);
         return 0;
     }
+    /* the answer stops at the context's end (finish_reason "length") */
+    const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;
     uint32_t *ids = (uint32_t *)malloc((size_t)needed * sizeof(uint32_t));
     if (!ids) { free(prompt); snprintf(error, cap, "out of memory"); return 0; }
     const int32_t encoded = rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, ids, (size_t)needed, error, cap);
@@ -296,7 +312,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
         generated++; \
         rl_sampler_accept(&sampler, (tok)); \
         if (!ttft_emit(&ts, piece_, (size_t)n_)) { fin = 1; break; } \
-        if (generated >= req->max_tokens) { result->finish_length = 1; fin = 1; break; } \
+        if (generated >= max_tokens) { result->finish_length = 1; fin = 1; break; } \
     } while (0)
     const int spec = (c->speculate || c->lookup) && c->backend == RL_BACKEND_GPU &&
                      (!c->mtp_max_context || start_position <= c->mtp_max_context) && !other_busy(c, k);
@@ -362,7 +378,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
             generated++;
             rl_sampler_accept(&sampler, next);
             if (!ttft_emit(&ts, piece, (size_t)n)) break;           /* client gone, Ctrl-C or stop sequence */
-            if (generated >= req->max_tokens) { result->finish_length = 1; break; }
+            if (generated >= max_tokens) { result->finish_length = 1; break; }
             if (!(r = eng_step(c, k, next, S->logits, generated, &st, error, cap))) { ok = 0; break; }
             S->history[S->history_len++] = next;                     /* fed back: part of the state */
             if (r == 2) paired++; else gpu_routed += st.speculative;
@@ -381,6 +397,8 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
     }
     rl_sampler_free(&sampler);
     result->completion_tokens = generated;
+    result->prefill_ms = prefill_ms; result->decode_ms = gen_ms;
+    result->drafts1 = spec_cycles; result->kept1 = spec_accepted;
     if (!ok) S->history_len = 0;   /* unknown state: the next request resets */
     pthread_mutex_lock(&c->mu);
     S->busy = 0;
@@ -406,7 +424,8 @@ static void usage(FILE *out) {
         "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         KV cache positions per request (default 4096)\n"
         "  --cache-mib N|full  routed-expert cache in MiB (default 4096); full = every expert of the file (preloaded)\n"
-        "  --batch N           prompt tokens per batched prefill chunk (default 2048)\n"
+        "  --batch N           prompt tokens per batched prefill chunk (default 2048, at most 32768 / top-k: 3276 for\n"
+        "                      Qwen3-Next)\n"
         "  --max-tokens N      default max_tokens when a request omits it (default 256)\n"
         "  --temperature T     default temperature (default 0.7)\n"
         "  --top-k K           default top-k (default 40)\n"
@@ -433,7 +452,8 @@ static void usage(FILE *out) {
         "  --parallel N        dev56: 1 or 2 requests at the same time (2 needs --cache-mib full; their decode steps run\n"
         "                      as one pass over the weights, MTP only while one request is decoding; default 1)\n"
         "  --cpu               use the CPU oracle backend (slow; the only backend off macOS)\n\n"
-        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,\n"
+        "GET /v1/models[/ID], GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -460,6 +480,7 @@ int main(int argc, char **argv) {
     const char *model = argv[1];
     rl_server_config scfg;
     rl_server_config_default(&scfg);
+    scfg.ping_ms = 10000u;   /* dev88: as the Qwen4 server */
     rl_engine_config cfg;
     rl_engine_config_default(&cfg);
     int reuse = 1;
@@ -479,33 +500,36 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--cpu") == 0) { use_cpu = 1; continue; }
         if (strcmp(argv[i], "--no-reuse") == 0) { reuse = 0; continue; }
         if (strcmp(argv[i], "--lookup") == 0) { lookup = 1; continue; }
-        if (i + 1 >= argc) { usage(stderr); return 2; }
-        const char *v = argv[++i];
+        if (strcmp(argv[i], "--idle-unload") == 0) { fprintf(stderr, "--idle-unload: redlite-server keeps its model loaded; redlite-qwen4-server has this option\n"); return 2; }
+        const char *o = argv[i], *v = i + 1 < argc ? argv[++i] : NULL;
         uint32_t u = 0;
-        if (strcmp(argv[i - 1], "--host") == 0) scfg.host = v;
-        else if (strcmp(argv[i - 1], "--port") == 0) { if (!parse_u32(v, &u) || u > 65535u) return 2; scfg.port = (uint16_t)u; }
-        else if (strcmp(argv[i - 1], "--context") == 0) { if (!parse_u32(v, &cfg.context)) return 2; }
-        else if (strcmp(argv[i - 1], "--cache-mib") == 0) { if (!rl_engine_parse_cache_mib(v, &cfg.cache_mib)) return 2; }
-        else if (strcmp(argv[i - 1], "--batch") == 0) { if (!parse_u32(v, &cfg.prefill_batch)) return 2; }
-        else if (strcmp(argv[i - 1], "--max-tokens") == 0) { if (!parse_u32(v, &scfg.default_max_tokens) || !scfg.default_max_tokens) return 2; }
-        else if (strcmp(argv[i - 1], "--temperature") == 0) { if (!parse_f32(v, &scfg.default_temperature) || scfg.default_temperature < 0.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--top-k") == 0) { if (!parse_u32(v, &scfg.default_top_k)) return 2; }
-        else if (strcmp(argv[i - 1], "--top-p") == 0) { if (!parse_f32(v, &scfg.default_top_p) || scfg.default_top_p <= 0.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--queue") == 0) { if (!parse_u32(v, &scfg.queue_max)) return 2; }
-        else if (strcmp(argv[i - 1], "--api-key-file") == 0) key_file = v;
-        else if (strcmp(argv[i - 1], "--state-dir") == 0) state_dir = v;
-        else if (strcmp(argv[i - 1], "--mtp") == 0) cfg.mtp_path = v;
-        else if (strcmp(argv[i - 1], "--mtp-max-context") == 0) { if (!parse_u32(v, &mtp_max_context)) return 2; }
-        else if (strcmp(argv[i - 1], "--parallel") == 0) { if (!parse_u32(v, &parallel) || parallel < 1u || parallel > 2u) return 2; }
-        else if (strcmp(argv[i - 1], "--steer") == 0) steer_path = v;
-        else if (strcmp(argv[i - 1], "--steer-strength") == 0) { if (!parse_f32(v, &steer_base)) return 2; }
-        else if (strcmp(argv[i - 1], "--steer-tokens") == 0) { if (!parse_u32(v, &steer_tokens)) return 2; }
-        else if (strcmp(argv[i - 1], "--steer-layers") == 0) { if (sscanf(v, "%u-%u", &steer_first, &steer_last) != 2) return 2; }
-        else if (strcmp(argv[i - 1], "--state-max-mib") == 0) { if (!parse_u32(v, &state_max_mib)) return 2; }
-        else if (strcmp(argv[i - 1], "--presence-penalty") == 0) { if (!parse_f32(v, &scfg.default_presence_penalty) || fabsf(scfg.default_presence_penalty) > 2.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--frequency-penalty") == 0) { if (!parse_f32(v, &scfg.default_frequency_penalty) || fabsf(scfg.default_frequency_penalty) > 2.0f) return 2; }
-        else if (strcmp(argv[i - 1], "--min-p") == 0) { if (!parse_f32(v, &scfg.default_min_p) || scfg.default_min_p < 0.0f || scfg.default_min_p > 1.0f) return 2; }
-        else { fprintf(stderr, "unknown option %s\n", argv[i - 1]); usage(stderr); return 2; }
+        int good = v != NULL;
+        if (!good) v = "(missing)";
+        if (strcmp(o, "--host") == 0) scfg.host = v;
+        else if (strcmp(o, "--port") == 0) { if (!parse_u32(v, &u) || u > 65535u) good = 0; scfg.port = (uint16_t)u; }
+        else if (strcmp(o, "--context") == 0) { if (!parse_u32(v, &cfg.context)) good = 0; }
+        else if (strcmp(o, "--cache-mib") == 0) { if (!rl_engine_parse_cache_mib(v, &cfg.cache_mib)) good = 0; }
+        else if (strcmp(o, "--batch") == 0) { if (!parse_u32(v, &cfg.prefill_batch)) good = 0; }
+        else if (strcmp(o, "--max-tokens") == 0) { if (!parse_u32(v, &scfg.default_max_tokens) || !scfg.default_max_tokens) good = 0; }
+        else if (strcmp(o, "--temperature") == 0) { if (!parse_f32(v, &scfg.default_temperature) || scfg.default_temperature < 0.0f) good = 0; }
+        else if (strcmp(o, "--top-k") == 0) { if (!parse_u32(v, &scfg.default_top_k)) good = 0; }
+        else if (strcmp(o, "--top-p") == 0) { if (!parse_f32(v, &scfg.default_top_p) || scfg.default_top_p <= 0.0f) good = 0; }
+        else if (strcmp(o, "--queue") == 0) { if (!parse_u32(v, &scfg.queue_max)) good = 0; }
+        else if (strcmp(o, "--api-key-file") == 0) key_file = v;
+        else if (strcmp(o, "--state-dir") == 0) state_dir = v;
+        else if (strcmp(o, "--mtp") == 0) cfg.mtp_path = v;
+        else if (strcmp(o, "--mtp-max-context") == 0) { if (!parse_u32(v, &mtp_max_context)) good = 0; }
+        else if (strcmp(o, "--parallel") == 0) { if (!parse_u32(v, &parallel) || parallel < 1u || parallel > 2u) good = 0; }
+        else if (strcmp(o, "--steer") == 0) steer_path = v;
+        else if (strcmp(o, "--steer-strength") == 0) { if (!parse_f32(v, &steer_base)) good = 0; }
+        else if (strcmp(o, "--steer-tokens") == 0) { if (!parse_u32(v, &steer_tokens)) good = 0; }
+        else if (strcmp(o, "--steer-layers") == 0) { if (sscanf(v, "%u-%u", &steer_first, &steer_last) != 2) good = 0; }
+        else if (strcmp(o, "--state-max-mib") == 0) { if (!parse_u32(v, &state_max_mib)) good = 0; }
+        else if (strcmp(o, "--presence-penalty") == 0) { if (!parse_f32(v, &scfg.default_presence_penalty) || fabsf(scfg.default_presence_penalty) > 2.0f) good = 0; }
+        else if (strcmp(o, "--frequency-penalty") == 0) { if (!parse_f32(v, &scfg.default_frequency_penalty) || fabsf(scfg.default_frequency_penalty) > 2.0f) good = 0; }
+        else if (strcmp(o, "--min-p") == 0) { if (!parse_f32(v, &scfg.default_min_p) || scfg.default_min_p < 0.0f || scfg.default_min_p > 1.0f) good = 0; }
+        else { fprintf(stderr, "unknown option %s\n", o); usage(stderr); return 2; }
+        if (!good) { fprintf(stderr, "invalid value for %s: %s\n", o, v); return 2; }
     }
 #ifndef __APPLE__
     if (!use_cpu) { fprintf(stderr, "the Metal backend requires macOS; use --cpu\n"); return 2; }
@@ -522,6 +546,18 @@ int main(int argc, char **argv) {
         if (!rl_server_read_api_key(key_file, api_key, sizeof(api_key), error, sizeof(error))) { fprintf(stderr, "%s\n", error); return 2; }
         scfg.api_key = api_key;
     }
+    /* dev88: as redlite-qwen4-server, what can be refused without the model is refused before it loads */
+    if (state_dir && !*state_dir) state_dir = NULL;
+    if (state_dir) {
+        struct stat sb;
+        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); return 1; }
+        if (!rl_statecache_dir_ok(state_dir)) {
+            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
+            return 1;
+        }
+    }
+    scfg.listen_fd = rl_server_bind(&scfg, error, sizeof(error));
+    if (scfg.listen_fd < 0) { fprintf(stderr, "server failed: %s\n", error); return 1; }
     const double t_open = now_ms();
     cfg.enable_cpu = use_cpu;
     cfg.enable_gpu = !use_cpu;
@@ -557,7 +593,6 @@ int main(int argc, char **argv) {
     pthread_mutex_init(&ctx.mu, NULL);
     pthread_cond_init(&ctx.cv, NULL);
     ctx.states.dir = state_dir;
-    if (state_dir && !rl_statecache_dir_ok(state_dir)) fprintf(stderr, "warning: --state-dir %s is not a directory of yours that group and others cannot write: nothing is stored or restored\n", state_dir);
     {
         double pre_ms = 0.0;
         ctx.speculate = !use_cpu && rl_engine_mtp_enabled(e) && rl_engine_experts_preloaded(e, &pre_ms);
@@ -582,6 +617,7 @@ int main(int argc, char **argv) {
         if (ctx.nslots == 2) fprintf(stderr, "[redlite-server] 2 parallel requests (their decode steps run as pairs)\n");
     }
     ctx.states.max_bytes = (uint64_t)state_max_mib * 1024u * 1024u;
+    if (state_dir) rl_statecache_trim(&ctx.states);
     ctx.mtp_max_context = mtp_max_context;
     if (steer_path) {
         if (!rl_engine_load_steering(e, steer_path, steer_first, steer_last, 0.0f, error, sizeof(error))) {
@@ -593,7 +629,7 @@ int main(int argc, char **argv) {
     }
     int rc = 1;
     {
-        rl_server_backend backend = {&ctx, "qwen3-next-80b-a3b-redlite", engine_generate, ctx.tool_format};
+        rl_server_backend backend = {.ctx = &ctx, .model_id = "qwen3-next-80b-a3b-redlite", .generate = engine_generate, .count_tokens = engine_count_tokens, .tool_format = ctx.tool_format, .context = ctx.info->context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

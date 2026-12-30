@@ -13,7 +13,7 @@ brew_formula = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(brew_formula)
 
 BLOCK = ('  bottle do\n'
-         '    root_url "https://github.com/alfofire2/dwarfstar-red-lite/releases/download/bottles-1.2.3"\n'
+         '    root_url "https://github.com/alfofire2/red-lite/releases/download/bottles-1.2.3"\n'
          '    sha256 cellar: :any_skip_relocation, arm64_sequoia: "' + "a" * 64 + '"\n'
          '  end\n')
 
@@ -40,6 +40,23 @@ class BrewFormulaTests(unittest.TestCase):
             tarball.write_bytes(b"two")
             self.assertIn("bottle block not kept", write())
             self.assertNotIn("bottle do", out.read_text())
+
+    def test_the_wrapper_imports_nothing_from_the_current_folder(self):
+        """The template only: Formula/redlite.rb describes the last release until the next one is written."""
+        from shadow_cwd import run_in_shadow
+        self.assertNotIn("-m redlite", brew_formula.TEMPLATE)
+        formula = brew_formula.TEMPLATE.format(repo="r", url="u", version="1", sha="s", bottle="")
+        wrapper = formula.split("<<~EOS\n", 1)[1].split("    EOS\n", 1)[0]
+        wrapper = wrapper.replace('#{Formula["python@3.13"].opt_bin}/python3.13', sys.executable).replace("#{libexec}", str(ROOT))
+        self.assertNotIn("#{", wrapper)
+        r, imported = run_in_shadow(["sh", "-c", wrapper, "redlite", "delegate", "--help"])
+        self.assertEqual((imported, r.returncode), ([], 0), r.stderr)
+        self.assertIn("usage: redlite delegate", r.stdout)
+
+    def test_the_caveats_say_what_to_undo_before_uninstall(self):
+        caveats = brew_formula.TEMPLATE.split("def caveats", 1)[1].split("test do", 1)[0]
+        for command in ("redlite service uninstall", "redlite gpu-limit --off", "brew uninstall"):
+            self.assertIn(command, caveats)
 
     def test_formula_and_template_need_macos_14(self):
         for text in ((ROOT / "Formula" / "redlite.rb").read_text(), brew_formula.TEMPLATE):

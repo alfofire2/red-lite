@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from pathlib import Path
+import re
+import shlex
 from typing import Any
 
 from .hardware import HardwareInfo, GIB
@@ -46,9 +48,13 @@ def _is_field_validated_m4pro_24gb(chip: str, ram_gib: float, model_gib: float) 
 
 def _default_context(ram_gib: float, model_gib: float, chip: str = "") -> int:
     # A controlled Red Lite sweep on Apple M4 Pro / 24 GiB with the 17.97 GiB
-    # Qwen3-Next IQ2_XXS model completed 2K, 4K and 8K with zero observed swap
-    # delta. Use 4K as the field-validated default for that exact target class;
-    # keep 8K opt-in because the planner's estimated margin is still very small.
+    # Qwen3-Next IQ2_XXS model completed 2K, 4K and 8K. About 16.6 GiB of swap was
+    # already in use, and it grew by about 0.17, 0.02 and 0.01 GiB; the GPU limit was
+    # very likely raised to 20 GiB. Both are inferred from the record (the launcher of
+    # that day read "16961,xxM" as 16961 bytes; read again as MiB on 2026-12-27) and
+    # cannot be measured again: docs/FIELD_VALIDATION_M4PRO_24GB.md.
+    # Use 4K as the field-validated default for that exact target class; keep 8K
+    # opt-in because the planner's estimated margin is still very small.
     if ram_gib <= 16:
         return 2048
     if ram_gib <= 24:
@@ -72,12 +78,35 @@ def _resident_status(headroom_gib: float) -> str:
     return "SAFE"
 
 
+def _model_parts(p: Path) -> list[Path]:
+    """dev89: every file of a split GGUF (NAME-00001-of-00003.gguf), from the name of any of them; else the file itself."""
+    m = re.fullmatch(r"(.*)-(\d{5})-of-(\d{5})\.gguf", p.name)
+    if not m or not 1 <= int(m[2]) <= int(m[3]):
+        return [p]
+    return [p.with_name(f"{m[1]}-{i:05d}-of-{m[3]}.gguf") for i in range(1, int(m[3]) + 1)]
+
+
+def refuse_qwen4(model: Path) -> None:
+    """dev89: ValueError for a file whose header says Qwen4, which the Qwen3 commands cannot run. A header that cannot be
+    read is not an answer; of a split build only the first part names the architecture."""
+    from .expert_map import read_architecture
+    first = _model_parts(model)[0]
+    if read_architecture(first) == "qwen4exp":
+        raise ValueError(f"this is a Qwen4 file: redlite serve --qwen4 {shlex.quote(str(first))} [--native]")
+
+
 def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = None, force_mode: str = "auto") -> Plan:
     p = Path(model_path).expanduser()
     if not p.exists():
-        raise FileNotFoundError(p)
-    size = p.stat().st_size
-    model_gib = size / GIB
+        raise FileNotFoundError(f"Model not found: {p.absolute()}")
+    if p.is_dir():
+        raise ValueError(f"{p} is a folder, not a GGUF file")
+    refuse_qwen4(p)
+    parts = _model_parts(p)
+    missing = next((part for part in parts if not part.is_file()), None)
+    if missing:
+        raise ValueError(f"{p.name} is one part of a split model and {missing} is missing")
+    model_gib = sum(part.stat().st_size for part in parts) / GIB
     ram_gib = hw.ram_gib
     ctx = context or _default_context(ram_gib, model_gib, hw.chip)
     if ctx <= 0:
@@ -109,8 +138,10 @@ def plan_for(hw: HardwareInfo, model_path: str | Path, context: int | None = Non
         elif status == "CRITICAL" and field_validated:
             reason = (
                 f"Model fits by only {headroom:.2f} GiB. This M4 Pro 24 GiB class has "
-                "completed a 2K/4K/8K Metal sweep with zero observed swap delta; policy "
-                "remains CRITICAL because estimated margin is still small."
+                "completed a 2K/4K/8K Metal sweep, with about 16.6 GiB of swap already in "
+                "use, at most about 0.17 GiB of swap growth per context and very likely a "
+                "GPU limit raised to 20 GiB (both inferred from that day's records); policy remains "
+                "CRITICAL because estimated margin is still small."
             )
         elif status == "CRITICAL":
             reason = (
@@ -192,11 +223,13 @@ NATIVE_GPU_BASE_MIB = 580                       # pool, scratch and buffers abov
 NATIVE_KV_MIB_PER_POS = 48.0 / 1024.0           # 12 attention layers x K,V x 512 floats per position
 
 
-def native_kv_mib_per_pos() -> float:
+def native_kv_mib_per_pos(half: bool | None = None) -> float:
     """dev75: KV cache MiB per position: 48 KiB, or 24 KiB with the half cache (RL_KV_F16=1, set by --kv f16; the
-    native binaries read the same variable)"""
+    native binaries read the same variable). dev89: `half` decides instead of the variable."""
     import os
-    return NATIVE_KV_MIB_PER_POS / 2 if os.environ.get("RL_KV_F16") == "1" else NATIVE_KV_MIB_PER_POS
+    if half is None:
+        half = os.environ.get("RL_KV_F16") == "1"
+    return NATIVE_KV_MIB_PER_POS / 2 if half else NATIVE_KV_MIB_PER_POS
 NATIVE_BATCH_MIB_PER_TOKEN = 572.0 / 1536.0     # prefill scratch per token of chunk above 512 (2048: +572 MiB)
 NATIVE_MTP_MIB = 1787                           # the resident MTP block (Q8_0 head file)
 # dev31: native models in preference order (better quality first); `redlite chat` without a model path takes the
@@ -245,9 +278,11 @@ def native_residency(model_path: str | Path) -> NativeResidency | None:
     return NativeResidency(-(-total // (1024 * 1024)), max(0, size - emap.total_routed_payload_bytes))
 
 
-def native_full_residency_mib(residency: NativeResidency, context: int = 4096, batch: int = 2048, mtp: bool = False) -> int:
+def native_full_residency_mib(residency: NativeResidency, context: int = 4096, batch: int = 2048, mtp: bool = False,
+                              kv_half: bool | None = None) -> int:
     """GPU memory full residency needs (dev55 model): the value to give iogpu.wired_limit_mb."""
-    need = (residency.cache_mib + residency.dense_bytes / (1024 * 1024) + NATIVE_GPU_BASE_MIB + context * native_kv_mib_per_pos()
+    need = (residency.cache_mib + residency.dense_bytes / (1024 * 1024) + NATIVE_GPU_BASE_MIB
+            + context * native_kv_mib_per_pos(kv_half)
             + max(0, batch - 512) * NATIVE_BATCH_MIB_PER_TOKEN + (NATIVE_MTP_MIB if mtp else 0))
     return int(-(-need // 1))
 
@@ -273,11 +308,13 @@ def native_plan_context(context: int, parallel: int = 1) -> int:
     return context * parallel + round(NATIVE_SLOT_STATE_MIB / native_kv_mib_per_pos()) * (parallel - 1)
 
 
-def native_gpu_plan(residency: NativeResidency, wired_mib: int, context: int, mtp_available: bool) -> tuple[int, bool] | None:
-    """dev55: under a raised GPU limit, the (prefill chunk, MTP) that fits, preferring MTP, then 2048-token chunks."""
-    for batch, mtp in ((2048, True), (512, True), (2048, False), (512, False)):
-        if (mtp_available or not mtp) and native_full_residency_mib(residency, context, batch, mtp) <= wired_mib:
-            return batch, mtp
+def native_gpu_plan(residency: NativeResidency, wired_mib: int, context: int, mtp_available: bool,
+                    batch: int | None = None) -> tuple[int, bool] | None:
+    """dev55: under a raised GPU limit, the (prefill chunk, MTP) that fits, preferring MTP, then 2048-token chunks.
+    dev89: with a `batch`, only that chunk is tried."""
+    for chunk, mtp in ((2048, True), (512, True), (2048, False), (512, False)) if batch is None else ((batch, True), (batch, False)):
+        if (mtp_available or not mtp) and native_full_residency_mib(residency, context, chunk, mtp) <= wired_mib:
+            return chunk, mtp
     return None
 
 
@@ -372,6 +409,21 @@ def select_qwen4_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
     return next((f for f in (qwen4_file(models_dir, q) for q in order) if f.is_file()), None)
 
 
+def select_qwen4_native_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
+    """dev88: the Qwen4 file `redlite serve --qwen4 --native` uses without a name, whatever the RAM: an ISTA-DASLab
+    build first (the native defaults were measured on its IQ3_S and hold every expert of it), then llama.cpp's
+    default, then Swift's Q4, then whatever is in the folder."""
+    from .model_catalog import VARIANTS
+
+    def first(*keys: str) -> Path | None:
+        files = (Path(models_dir) / VARIANTS[k].subdir / VARIANTS[k].filename for k in keys)
+        return next((f for f in files if f.is_file()), None)
+
+    return (first("qwen4_ista_iq3s", "qwen4_ista_iq3xxs", "qwen4_swift_ista_iq3s")
+            or select_qwen4_model(models_dir, ram_bytes) or first("qwen4_swift_q4")
+            or next(iter(qwen4_models(models_dir)), None))
+
+
 def qwen4_table(model: str | Path, models_dir: str | Path) -> Path | None:
     """dev86: the file to pass as --ple, or None when llama.cpp finds the n-gram table by itself.
 
@@ -414,8 +466,14 @@ def resolve_qwen4_model(models_dir: str | Path, name: str) -> Path:
                      f"Present:\n  {listing}")
 
 
-def qwen4_context(model: str | Path) -> int:
-    return next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), 32768)
+QWEN4_SMALL_CONTEXT = 32768   # dev89: the most llama.cpp is started with below 40 GiB of RAM; untested there too
+
+
+def qwen4_context(model: str | Path, ram_bytes: int | None = None) -> int:
+    context = next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), QWEN4_SMALL_CONTEXT)
+    if ram_bytes is not None and ram_bytes / GIB < NATIVE_FULL_RESIDENCY_MIN_RAM_GIB:
+        return min(context, QWEN4_SMALL_CONTEXT)
+    return context
 
 
 NATIVE_MTP_FILE = "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf"

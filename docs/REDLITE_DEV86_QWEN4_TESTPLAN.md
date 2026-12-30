@@ -242,7 +242,7 @@ the cases colibri documents for a model with recurrent layers.
 |---|---|---|
 | F1 | MTP draft depth 1, 2, 3 | accepted tokens per forward and tok/s on code, prose and a list (2 drafts measured: 767 of 864 accepted, 106 tok/s) |
 | F2 | Prompt lookup with and without MTP | the same, on an agent session that edits files it has read |
-| F3 | The DFlash2 drafter (`RadixArk/Qwen4-35B-A3B-Dflash2`, 0.79 GB of safetensors, Apache 2.0) | first whether llama.cpp can use it at all; colibri reports 3.54 accepted tokens per forward on code against the head's 2.06 for Qwen4, and no gain on Qwen3.8 |
+| F3 | The DFlash2 drafter (`RadixArk/Qwen4-35B-A3B-Dflash2`, 0.79 GB of safetensors, Apache 2.0) | first whether llama.cpp can use it at all; colibri reports 3.54 accepted tokens per forward on code against the head's 2.06 for Qwen4, and no gain on Qwen3.8. Done 2026-12-29: llama.cpp runs it, the MTP block is faster (`WHAT_DID_NOT_WORK.md`) |
 | F4 | MTP at a long context | acceptance and speed at 131K and 251K (88 tok/s measured at 251K with two drafts) |
 
 ## 8. 24 GiB (not runnable for now)

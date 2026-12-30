@@ -1,8 +1,11 @@
 <p align="center">
-  <img src="docs/img/logo.svg" width="168" alt="DwarfStar Red Lite logo: a red dwarf star ringed by 48 rays, one per model layer; the 12 long red rays are the full-attention layers">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/img/logo.svg">
+    <img src="docs/img/logo-on-dark.svg" width="168" alt="Red Lite logo: the letter R, its bowl a red dwarf star">
+  </picture>
 </p>
 
-<h1 align="center">DwarfStar Red Lite</h1>
+<h1 align="center">Red Lite</h1>
 
 <p align="center">
   <b>Qwen3-Next-80B on a 24 GiB Mac.</b><br>
@@ -11,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alfofire2/dwarfstar-red-lite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alfofire2/dwarfstar-red-lite?color=9E1F1A&label=release"></a>
+  <a href="https://github.com/alfofire2/red-lite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alfofire2/red-lite?color=9E1F1A&label=release"></a>
   <img alt="macOS on Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-8C88A3">
   <img alt="Tested on M4 Pro and M4 Max" src="https://img.shields.io/badge/tested%20on-M4%20Pro%20%2F%20M4%20Max-8C88A3">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8C88A3"></a>
@@ -38,15 +41,17 @@ MacBook Pro.
   antirez's [DwarfStar](https://dwarfstar.sh/). It keeps the dense weights resident and treats the experts as a
   cache, streamed from the SSD. With a raised GPU limit it keeps all of them on the GPU.
 
-- **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with the
-  default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
+- **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with
+  that day's default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
   macOS's GPU memory limit with `sudo` (`redlite gpu-limit`). On Bartowski's IQ2_XXS, the file the llama.cpp launcher
-  was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026), Red Lite 0.5.0 gave 32.5 at the default
-  limit and 46.0 with it raised (3 October 2026).
+  was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026, very likely with the limit raised to 20 GiB,
+  as derived from that day's record), Red Lite 0.5.0 gave 32.5 at the default limit and 46.0 with it raised
+  (3 October 2026).
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
   6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.†
 - **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
-  and long contexts, with llama.cpp used as an oracle only, never linked.
+  and long contexts. The native engines never link llama.cpp. The older launcher (`redlite serve MODEL` without
+  `--native`) runs it, and for Qwen4 it is the default engine.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): on an M4 Max, agent sessions decode 15–25 % faster with the same output (7–10 %
@@ -61,7 +66,7 @@ MacBook Pro.
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 <p align="center">
-  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4">
+  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4, GPU limit very likely raised to 20 GiB">
 </p>
 
 ## Install
@@ -69,7 +74,7 @@ observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 **With Homebrew** (from release 0.5.5; no compiler, no source checkout):
 
 ```bash
-brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite
+brew tap alfofire2/redlite https://github.com/alfofire2/red-lite
 brew trust --tap alfofire2/redlite     # Homebrew 7 loads formulae from third-party taps only once trusted
 brew install redlite
 redlite download 24gb && redlite download mtp     # into ~/.redlite/models (REDLITE_MODELS changes it)
@@ -83,25 +88,32 @@ stopped with "Your Command Line Tools (CLT) does not support macOS 27". The fix 
 Tools from Software Update, or reinstall them with `xcode-select --install`.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
-Download `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the
-[release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then:
+Download `redlite-0.12.0-macos-arm64.tar.gz` and its `.sha256` from the
+[release page](https://github.com/alfofire2/red-lite/releases/latest), then run the lines below. Tarballs up to
+0.11.0 have no `redlite` command in `bin/`, only the native binaries.
 
 ```bash
-shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
-tar -xzf redlite-0.11.0-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
-export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
+shasum -a 256 -c redlite-0.12.0-macos-arm64.tar.gz.sha256
+tar -xzf redlite-0.12.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine redlite-0.12.0-macos-arm64   # only if macOS refuses to run a binary
+export PATH="$PWD/redlite-0.12.0-macos-arm64/bin:$PATH"     # redlite and the native binaries
 redlite doctor
 ```
 
-To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
-go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+To keep it, put the `export` line in your shell's profile (`~/.zshrc`) with the folder's full path in place of
+`$PWD`, for example `export PATH="$HOME/.../redlite-0.12.0-macos-arm64/bin:$PATH"`. A symbolic link to `bin/redlite`
+works, a copy does not, because the script looks for the files next to it. Models go to `~/.redlite/models`
+(`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
+`redlite download` needs the Hugging Face CLI (`hf`: `brew install hf`, or `python3 -m pip install -U
+huggingface_hub`); from release 0.12.0 `redlite download NAME --dry-run` prints the URLs and the folder for a
+download by hand. From the same release `redlite chat`, `serve --native` and `serve --qwen4` refuse a model file of the
+catalog that is smaller than the catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may
+pass, and `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
 
 **From source:**
 
 ```bash
-git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
+git clone https://github.com/alfofire2/red-lite && cd red-lite
 make native                     # builds .deps/redmetal/ and runs the model-free self-tests
 python3 -m pip install -U huggingface_hub && ./bin/redlite download 24gb --dir models   # the Red Lite F2 mix (dev58)
 
@@ -120,7 +132,8 @@ answer is **exactly** the one plain decoding gives, with any sampler. Typical ga
 +30 % (code, arithmetic). `--no-mtp` turns it off.
 
 **24 GiB Macs: raise the GPU limit for +42–66 %.†** macOS lets the GPU use 17.76 GiB on a 24 GiB Mac, just under
-what every expert needs. `./bin/redlite gpu-limit` (dev79) raises it to the value the model in `models/` needs, with
+what every expert needs. `./bin/redlite gpu-limit` (dev79) raises it to the value the 24 GiB files in `models/` need
+for a 64K window with `--kv f16` and, with an MTP head, for MTP at a 16K context (computed, not measured), with
 `sudo`; `--boot` keeps it at every restart (a LaunchDaemon) and `--off` restores the macOS default. The limit is a
 ceiling, not a reservation. `redlite chat` and `redlite serve --native` then keep every expert resident and use MTP
 when its head is in `models/`; with the bounded cache they suggest the command:
@@ -129,8 +142,8 @@ when its head is in `models/`; with the bounded cache they suggest the command:
 - footprint about 18–20 GiB, so close other heavy apps;
 - **long contexts** (dev55): the prefill chunk and MTP are sized to the limit, so a 32K context runs (without MTP).
   Below 40 GiB, MTP is skipped for answers starting past 8,192 positions, where it stops paying;
-- by hand: `sudo sysctl iogpu.wired_limit_mb=21741` (until the next reboot); `redlite doctor` shows the limit in
-  use and the one each model needs.
+- by hand: `sudo sysctl iogpu.wired_limit_mb=21741` (until the next reboot), the value for Bartowski's IQ2_XXS
+  with the MTP head; F2 with it takes 21756, CF2 20741. `redlite doctor` shows the limit in use and the one needed.
 
 **Long contexts in less memory: `--kv f16`** (dev75). `redlite chat` and `redlite serve --native` take `--kv f16`
 to keep the attention cache in half precision: 24 KiB per position instead of 48 (1.5 GiB instead of 3 at 64K),
@@ -175,7 +188,8 @@ redlite download coder                                # Red Lite CF2, Qwen3-Code
 #   on a 48 GiB Mac: redlite download coder-48gb      # Red Lite CG2 (33.5 GB)
 redlite setup-pi --port 8080                          # adds a "redlite" provider (temperature 0.3) to ~/.pi/agent/models.json
 redlite serve --native --coder --context 65536 --port 8080   # the best Coder file in ~/.redlite/models for this Mac
-#   on a 24 GiB Mac: redlite gpu-limit --boot once (the server then keeps every expert resident)
+#   on a 24 GiB Mac: redlite gpu-limit --boot once (the server then keeps every expert resident);
+#   0.11.0 does not know the Coder files there: redlite gpu-limit --mib 21741 --boot
 pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
@@ -193,14 +207,16 @@ measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be
   (`redlite-qwen4-server`): no third-party engine, a 131,072-token context on a Mac of 40 GiB or more (65,536
   below; from 0.11.0, 65,536 everywhere before), the same reasoning and tool calls (its chat template renders
   llama.cpp's text and control tokens on 10 conversations). From 0.11.0 this native server also answers the
-  Anthropic Messages API (`POST /v1/messages`): no images, no token counting; tried with one Claude Code task, not
-  with an Anthropic SDK client.
+  Anthropic Messages API (`POST /v1/messages`). From 0.12.0 it also counts tokens and
+  replaces an image, which it cannot read, with a line of text; pi and Claude Code each finished small tasks on it, the
+  two official Python SDKs were run on its server code with a fake model only.
 - **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
   36.2 GB) and `redlite download qwen4-mtp` (the MTP head, 2.0 GB). For `--native`: `redlite download qwen4-ista-iq3s`
   (ISTA-DASLab's IQ3_S, 16.6 GB, the file the native runtime is measured on). That build comes without its n-gram
   table and borrows the one of any other build in `models/qwen4/` (the `qwen4` download has one), or take
-  `redlite download qwen4-table` (11.5 GB). Without a name `serve --qwen4` picks UD-Q4_K_XL; any other build is
-  served by name. The other builds and how they compare: `docs/REDLITE_DEV86_SUBAGENT.md`, section 3.
+  `redlite download qwen4-table` (11.5 GB). Without a name `serve --qwen4` picks UD-Q4_K_XL (with `--native`,
+  from 0.12.0, ISTA IQ3_S when it is there); any other build is served by name. The other builds and how they
+  compare: `docs/REDLITE_DEV86_SUBAGENT.md`, section 3.
 - **Installed copy or checkout.** Homebrew and the release tarball carry the launcher, `redlite-qwen4`,
   `redlite-qwen4-server` and the `redlite-worker` skill, but not Qwen4's llama.cpp. An installed copy serves with
   `--native`, or sets `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit `scripts/bootstrap_qwen4.sh`
@@ -226,7 +242,7 @@ redlite setup-claude-code                  # Claude Code plans and reviews, Qwen
 
 **`redlite delegate`** hands one task to the model through pi and prints a short report: `DELEGATE DONE`, the
 model's own summary, the files it changed and the run's numbers.
-- **The server.** It uses whatever answers `/health` on its port (8080). When nothing does, it starts
+- **The server.** It uses the server on its port (8080) when that one serves Qwen4, and refuses any other. When nothing answers, it starts
   `redlite serve --qwen4` in the background (llama.cpp, the default build or `--build NAME`, context 131072) and logs
   to `~/.cache/redlite/qwen4-server-8080.log`. With the model files in the file cache that server answered after 3 to
   17 s; a first start that reads them from the SSD is not measured. On 2026-12-21,
@@ -235,7 +251,13 @@ model's own summary, the files it changed and the run's numbers.
 - **It stays loaded.** A server `delegate` started keeps running after the task, with the model in memory (24.6 GiB
   resident for ISTA IQ3_S, 28.5 for UD-Q4_K_XL at a 65536 context), until you stop it or, with `--idle-unload
   SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
-  files in the file cache).
+  files in the file cache, llama.cpp). From 0.12.0 the native server has the option too (`--native`; with `--state-dir`
+  it keeps the conversation): 24.6 GiB loaded, 0.2 unloaded (ISTA IQ3_S, M4 Max 48 GiB, 2026-12-25, with memory for
+  the whole context from the start). With the state that grows, now the default, one run with one draft showed 19.0
+  GiB loaded after a short turn (2026-12-26).
+- **One server per port, or a login service** (from 0.12.0). `serve --qwen4` refuses a busy port before it loads the
+  model. `redlite service install -- --qwen4 NAME [--native] --api-key-file FILE` starts the server at login; it is
+  tested with fakes and a dry run and was never installed on a Mac (`docs/REDLITE_DEV88_SERVICE.md`).
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
   `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`. With the login service installed, `redlite service uninstall` stops it;
   a `kill` lasts until the next login or `redlite delegate`.
@@ -246,10 +268,13 @@ model's own summary, the files it changed and the run's numbers.
   is told, and `--state-dir DIR` for its checkpoints.
 - **API key.** Up to 0.10.1 `delegate` sends none, so it cannot use a server started with `--api-key-file`.
   From 0.11.0: `redlite delegate --api-key-file FILE` gives the path to a server it starts and to pi, which reads the
-  key at request time; `delegate` never opens the file (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
+  key at request time; `delegate` keeps and sends no key itself (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 123 an answer cut at the output
   limit, 1 nothing could start (pi missing,
-  no server); `redlite delegate --help` lists every option.
+  no server) or another server holds the port, 2 a wrong option, a missing key file or an unknown build to start
+  (nothing started, no report),
+  129, 130 or 143 interrupted (from 0.12.0 pi and its commands are stopped too);
+  `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**
 - **llama.cpp at 3a4d304, Unsloth's UD-Q4_K_XL with the MTP head:** 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a
@@ -276,15 +301,18 @@ model's own summary, the files it changed and the run's numbers.
   the table back (`docs/REDLITE_DEV87_TABLE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
-  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). After a 109K-token prompt the answer
-  is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores moved to a matrix kernel; no
-  change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16` (K/V stored
-  as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the three codes
-  are found (`docs/REDLITE_DEV87_KV16.md`).
+  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). From 0.12.0 a 21.6K-token prompt peaks
+  at 21.2 GiB (median of three, 2026-12-25), because the state now grows with the context in use; it was 26.0 with the
+  whole context from the start, which `RL_QWEN4_GROW=0` still gives (`docs/REDLITE_DEV88_MEMORY.md`). After a
+  109K-token prompt the answer is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores
+  moved to a matrix kernel; no change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16`
+  (K/V stored as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the
+  three codes are found (`docs/REDLITE_DEV87_KV16.md`).
 - **Both engines on the same day (dev87, 2026-12-23, M4 Max, ISTA IQ3_S, macOS 27.3.1):** without drafts the native
   runtime decodes code at 74.6 tok/s and llama.cpp 3a4d304 at 76.2, with one draft 93 and 95, with two 98 and 111
   (rewriting a file: 104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one
-  step and a two-token pass cost the same on both. The xhard agent suite (ten tasks, 360 hidden tests) through the
+  step and a two-token pass cost the same on both (what dev88 found about the third token, and a change measured and
+  not merged: `docs/REDLITE_DEV88_VERIFY.md`). The xhard agent suite (ten tasks, 360 hidden tests) through the
   native server with one draft at a 131072 context: 8 of 10 tasks twice; llama.cpp with two drafts 7 and 8 of 10, at 96
   to 100 tok/s of decode against 78 to 80 (later native runs with two drafts passed 6 to 10). The GPU energy per token
   is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either. llama.cpp stays the default; `--native`
@@ -319,7 +347,8 @@ python3 scripts/dev/steer_extract.py $M --pos POS.txt --neg NEG.txt --layer 24 -
 
 **Long prompts that come back.** `--state-dir DIR` (generate and server) saves the engine state of a prompt's
 prefix to disk; the next run, or a restarted server, with the same prefix skips its ingestion. A restored
-session is bit-identical to a cold one.
+session is bit-identical to a cold one as long as the stored file is undamaged (a Qwen4 checkpoint has a checksum
+over its state, a Qwen3 one has none).
 
 On a Mac with 40 GiB or more, put Bartowski's `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ3_XXS.gguf`
 in `models/` too (`redlite download 48gb`): `redlite chat` then picks it (see *Chat defaults*).
@@ -343,8 +372,8 @@ the native binaries is built by `scripts/package_release.sh`.
   sized from the file's expert payload (17,316 MiB for IQ2_XXS, 28,800 MiB for IQ3_XXS since dev37;
   `--cache-mib full` in the binaries); tokens are then routed on the GPU in one command
   buffer. Otherwise 4096 MiB.
-- Prompts are ingested by a batched prefill in chunks of 2048 tokens (`--batch`); with a
-  bounded cache a larger chunk means fewer expert reloads (dev34).
+- Prompts are ingested by a batched prefill in chunks of 2048 tokens (`--batch`, at most
+  3276 = 32768 / top-k); with a bounded cache a larger chunk means fewer expert reloads (dev34).
 
 **Sampler.** It follows llama.cpp's chain (top-k → top-p → min-p → temperature) with the
 same arithmetic. min-p is off by default here and 0.05 in llama.cpp.
@@ -353,6 +382,30 @@ same arithmetic. min-p is off by default here and 0.05 in llama.cpp.
 answers meanwhile. A request that continues the previous conversation exactly reuses the
 engine state and only ingests the new tokens (second-turn first token 3.8 s → 0.17 s on
 an 1185-token conversation); any other request resets. `stop` sequences are supported.
+
+## Update and remove
+
+**Update:** `brew upgrade redlite`, or unpack the new tarball and point its `export PATH` line at it. Then, only if
+you use them: `redlite setup-claude-code` (the Claude Code skill is a copy) and `redlite service restart`.
+
+**Remove,** in this order, because the first two steps need the `redlite` command:
+
+1. `redlite service uninstall`, the login service.
+2. `redlite gpu-limit --off`, only if you ran `redlite gpu-limit` (it asks for your password).
+3. The folder `~/.claude/skills/redlite-worker` (with `--project`: the one under that project's `.claude/`).
+4. The provider `redlite-qwen4` or `redlite` in pi's `models.json` (`~/.pi/agent/models.json`).
+5. The package: `brew uninstall redlite`, or the tarball's folder and its `export PATH` line.
+6. The models, tens of GB: `~/.redlite/models`, the folder in `REDLITE_MODELS`, or `models/` in a checkout.
+7. `~/.cache/redlite` and `~/Library/Logs/redlite`, and any `--state-dir` folder you made.
+
+**When the package is already gone,** what is left of the first two steps:
+
+```bash
+sudo launchctl bootout system/com.redlite.gpulimit
+sudo rm /Library/LaunchDaemons/com.redlite.gpulimit.plist      # the limit itself goes at the next restart
+launchctl bootout gui/$(id -u)/com.redlite.server
+rm ~/Library/LaunchAgents/com.redlite.server.plist
+```
 
 ## FAQ
 
@@ -378,7 +431,8 @@ a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 - **llama.cpp,** at pinned commits, on the same files (Bartowski's IQ2_XXS, llama.cpp 7798007a2 of 2 September 2026):
   - on an M4 Max 48 GiB, Red Lite 0.5.0 decoded 86.2 tok/s (3 October 2026) against 72.5 (30 September): 19 % faster;
   - on an M4 Pro 24 GiB (release 0.5.0, 3 October 2026), 46.0 with every expert resident and 32.5 at the default
-    limit, against the launcher's 36–38 of 2 September 2026.†
+    limit, against the launcher's 36–38 of 2 September 2026, very likely with the limit raised to 20 GiB (derived from
+    that day's record).†
   - llama.cpp has since gained its own MoE expert cache (`--moe-cache-mib`, off by default). None of the llama.cpp
     numbers here uses it.
 - **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 (2-bit, 19.3 GB) decoded 99.3 tok/s
@@ -396,9 +450,9 @@ a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 
 **Does it work with coding agents and the OpenAI API?**
 Yes. `redlite serve --native` speaks the OpenAI chat API with tool calling (and, from 0.11.0, the Anthropic Messages
-API on `POST /v1/messages`), and `redlite setup-pi` configures the pi coding agent. On harder tasks Qwen3-Coder-Next
-at 2 bits passed 70 % against 83 % for the full-precision model
-(dev62).
+API on `POST /v1/messages`), and `redlite setup-pi` configures the pi coding agent. On four harder
+tasks (M4 Max, October 2026, dev62) Bartowski's 2-bit Qwen3-Coder-Next passed 14 of 20 runs; the full-precision
+Qwen3-Next-80B Instruct, a different model, passed 10 of 12 on Qwen's own API.
 
 **Is the output the same as the original model?**
 - **What the files are:** 2-bit quantizations (19.3 GB instead of 160 GB), so answers differ from the
@@ -423,7 +477,7 @@ at 2 bits passed 70 % against 83 % for the full-precision model
 Qwen3-Next has 48 layers: 36 Gated DeltaNet blocks and 12 full-attention blocks, each
 followed by a 512-expert MoE that selects 10 experts per token. Only about 1 GiB of the
 weights is dense. The other ~17 GiB are routed experts, of which a token touches about
-3%. Red Lite keeps the dense part resident and treats the experts as a cache.
+2%. Red Lite keeps the dense part resident and treats the experts as a cache.
 
 
 ### Two runtimes
@@ -456,7 +510,7 @@ In short:
   - **Coding-agent sessions at 64K** (dev80, with `--kv f16`): 35–51 tok/s decode, against 17–25 with the 4 GiB cache.
 - **24 GiB, Bartowski's IQ2_XXS (Instruct, M4 Pro, 0.9.3):** 37.6 tok/s with the 4 GiB cache, 53.3 with every expert
   resident. MTP added about 15 % on top of that (dev55: 46 → 52.7, identical output). The llama.cpp launcher gives
-  36–38 (llama.cpp 7798007a2, 2 September 2026).†
+  36–38 (llama.cpp 7798007a2, 2 September 2026, GPU limit very likely raised to 20 GiB, derived from the record).†
 - **Long prompts** (M4 Max, Red Lite CF2): ingestion / decode 513 / 48 tok/s at 62K tokens, 318 / 33 at 127K,
   174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).†
 - **Qwen4-35B-A3B as a sub-agent** (dev86, M4 Max, llama.cpp behind `redlite serve --qwen4`, not Red Lite's Metal
@@ -468,8 +522,9 @@ In short:
   tasks per run, and the two runs used different loop guards. On one build, effort `xhigh` and one round of self
   review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks. Over
   seven runs on four builds `low` passed 59 of 70 tasks against `high`'s 67 of 80, with 0.83 times the tokens; two
-  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses
-  ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
+  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses, with either server
+  ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent); clients, memory and idle unload after
+  0.11.0: [section 12](docs/FINDINGS.md#12-the-local-server-in-daily-use)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.
 
@@ -524,7 +579,7 @@ tok/s decode and 307.3 / 212.6 tok/s prefill on the IQ2_XXS file under the same 
 | M4 Max 48 GiB | native 0.3.0 | 22 GiB (all resident) | 69.8–72.7 tok/s | 63.8–65.5 tok/s | 56.3–57.4 tok/s | 1100 tokens: 314.3 tok/s (4 GiB cache) |
 | M4 Max 48 GiB | native 0.3.0 | 4 GiB | 46.5–50.1 tok/s | 42.3–43.6 tok/s | 38.8–39.2 tok/s | 4096 tokens: ~266 tok/s, 8192 tokens: ~203 tok/s |
 | M4 Pro 24 GiB† | native dev18 (`280f788`) | 4 GiB | 27.8 tok/s | not measured | not measured | 16.3 tok/s (token by token; there was no batched prefill yet) |
-| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | not measured | not measured | 236.7–258.8 tok/s (256-token prompts) |
+| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident; GPU limit very likely raised to 20 GiB, derived from the record) | n/a | 36.4–38.0 tok/s | not measured | not measured | 236.7–258.8 tok/s (256-token prompts) |
 
 Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–dev26),
 `benchmarks/m4pro-24gb-native-dev18.json`, `benchmarks/m4pro-24gb-sweep-2026-09-02.json`
@@ -571,6 +626,8 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 - **One or two sequences.** By default the server runs one request at a time (others wait in a FIFO queue) and
   keeps the state of the last conversation only: a request that extends it exactly reuses it, any other request
   resets the engine. With every expert resident, `--parallel 2` serves two at once (dev56).
+- **Not for an untrusted network.** A few slow connections can keep the native servers from answering anyone else
+  (`docs/REDLITE_DEV88_CLIENTS.md`, "Known limits").
 - **Tested only on Apple M4 chips** (M4 Max 48 GiB, and M4 Pro 24 GiB† until 2026-12-20, when that test machine
   stopped being available; no new 24 GiB numbers since). The release binaries are built for M1 and
   later, and the Metal kernels compile on any Apple GPU, but M1, M2 and M3 have never run them.
@@ -594,7 +651,7 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 
 ## Problems?
 
-Open an [issue](https://github.com/alfofire2/dwarfstar-red-lite/issues) and include:
+Open an [issue](https://github.com/alfofire2/red-lite/issues) and include:
 
 - the output of `redlite doctor`: Mac model, chip, RAM, macOS version, GPU limit and which binaries were found;
 - the command you ran and its full output;
@@ -653,13 +710,22 @@ For the 17.97 GiB Bartowski IQ2_XXS model on Apple M4 Pro 24 GiB:
 - **4K:** default
 - **8K:** experimental
 
-A controlled sweep completed all three depths with zero observed swap growth†:
+A controlled sweep completed all three depths†. About 16.6 GiB of swap was already in use when it began, and swap grew
+by about 0.17, 0.02 and 0.01 GiB, under the sweep's own limit of 0.5 GiB:
 
 | Context | Prompt tok/s | Generation tok/s | Swap delta |
 |---:|---:|---:|---:|
-| 2048 | 258.8 | 38.0 | +0.00 GiB |
-| 4096 | 247.2 | 36.4 | +0.00 GiB |
-| 8192 | 236.7 | 36.9 | +0.00 GiB |
+| 2048 | 258.8 | 38.0 | +0.17 GiB |
+| 4096 | 247.2 | 36.4 | +0.02 GiB |
+| 8192 | 236.7 | 36.9 | +0.01 GiB |
+
+- **How the swap is known:** this page used to say "zero swap growth". The launcher of that day read `16961,xxM`, a
+  number with a decimal comma, as 16961 bytes. The recorded values were read again as MiB on 2026-12-27. This is an
+  inference from the record and cannot be measured again, because that Mac is gone. How much of the swap belonged to
+  the model run is not known.
+- **The GPU limit was very likely raised:** the working set printed that day (21474.84 MB, which is 20480 MiB) equals
+  a limit of 20 GiB, above the 17.76 GiB default measured on that Mac later (dev51). This too is derived from the
+  record.
 
 The planner still labels these fits `CRITICAL` because the estimated headroom remains below 1 GiB. See `docs/FIELD_VALIDATION_M4PRO_24GB.md`.
 
@@ -668,7 +734,7 @@ The planner still labels these fits `CRITICAL` because the estimated headroom re
 #### 1. Install the Red Lite CLI
 
 ```bash
-git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
+git clone https://github.com/alfofire2/red-lite && cd red-lite
 ./scripts/install.sh
 redlite doctor
 ```
@@ -775,7 +841,7 @@ redlite sweep MODEL.gguf --contexts 2048,4096,8192
 ```
 
 `redlite --help` lists the rest: `gpu-limit`, `setup-pi`, `serve --native` and `serve --qwen4`, `delegate`,
-`setup-claude-code`; every subcommand takes `--help`.
+`setup-claude-code`, `service`; every subcommand takes `--help`.
 
 ### Override the execution path
 
@@ -788,15 +854,25 @@ Red Lite will reject a forced resident plan if its conservative RAM budget says 
 model does not fit. `run`/`serve` expose `--force`, but it should be used only for
 experiments.
 
+## How it started, and where it is now
+
+Alfonso D’Aniello started Red Lite after seeing DwarfStar, which needed a much larger and more expensive Mac than the
+MacBook Pro he had, an M4 Pro with 24 GB. The first goal was Qwen3-Next-80B in that memory. In September 2026 the
+development moved to an M4 Max with 48 GB, and since December 2026 most of the work goes into Qwen4-35B-A3B as a local
+coding agent: on llama.cpp it did the same six agent tasks as Qwen3-Coder-Next on Red Lite in less than half the time
+(M4 Max; the details are under [Install](#install)). Qwen3-Next and Qwen3-Coder-Next still run and are still tested on the M4 Max. Nothing new
+can be measured on 24 GB until another such Mac is available.
+
 ## The name, and DwarfStar
 
 Red Lite is an independent project, named after and inspired by [DwarfStar](https://dwarfstar.sh/)
 ([antirez/ds4](https://github.com/antirez/ds4)) by Salvatore Sanfilippo (antirez). It takes from DwarfStar its
 narrow, hardware-aware philosophy and several ideas: MTP verify, steering, checking answers against the model maker's
-API. It shares no code with it and is not affiliated with it.
+API. It shares no code with it and is not affiliated with it. Until December 2026 the project was called DwarfStar Red
+Lite and its repository `dwarfstar-red-lite`; the old GitHub links lead here.
 
 **Why "Red Lite".** Red dwarfs are the smallest and coolest true stars, still burning hydrogen, and the most common
-ones. DwarfStar Red Lite is the small red dwarf of the family: the same idea, made to fit the smallest Apple Silicon
+ones. Red Lite is the small red dwarf of the family: the same idea, made to fit the smallest Apple Silicon
 Mac that can hold an 80B model, 24 GiB. The logo is that star, with one ray per model layer: the 12 long red rays are
 the full-attention layers, the 36 short ones the Gated DeltaNet layers.
 
@@ -829,7 +905,11 @@ This section covers the launcher. For the native runtime, see *Measured performa
 
 Red Lite has completed real field validation on an **Apple M4 Pro with 24 GiB unified memory** using the 17.97 GiB Bartowski IQ2_XXS build of Qwen3-Next-80B-A3B-Instruct.
 
-Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**†. A later controlled sweep completed **2K, 4K and 8K with zero observed swap growth**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s** respectively.
+Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**†. A
+later controlled sweep completed **2K, 4K and 8K**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s**
+respectively. About 16.6 GiB of swap was already in use when the sweep began; it grew by about 0.17, 0.02 and 0.01
+GiB. The GPU limit was very likely raised to 20 GiB. Both are derived from the record, as explained under
+*Field-validated M4 Pro / 24 GiB presets* above.
 
 The Python control plane and memory-policy tests are also validated. The oversized Q4 path is based on a separately validated 48.41 GB Qwen3-Next run on a 16 GB M1. Field numbers are observations, not guarantees: macOS memory pressure depends on other processes, context size, build revision and GGUF layout.
 
@@ -848,7 +928,7 @@ make test
 
 `scripts/dev/local_ci.sh` runs the model-free checks (ruff, `make native`, `make sanitize`,
 `make test`) on macOS or Linux; the hosted CI (`.github/workflows/ci.yml`) runs the same on every pull request and push
-to `main`. Everything that needs
+to `main`, on macOS as three jobs of one long step each. Everything that needs
 Metal or the model runs locally with `scripts/regress_m4.sh MODEL`.
 
 Build a binary release tarball (Apple Silicon only; `-mcpu=apple-m1`, macOS ≥ 14):
@@ -860,18 +940,19 @@ python3 scripts/dev/brew_formula.py <version>   # Formula/redlite.rb for that ta
 
 What a release carries, from 0.10.0:
 
-- The tarball has `bin/redlite-qwen4` and `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with
-  `-mcpu=apple-m1`; the script runs their model-free selftests) and `python/integrations/claude-code/redlite-worker`
+- The tarball has `bin/redlite`, the launcher's command (from 0.12.0), and `bin/redlite-qwen4` and
+  `bin/redlite-qwen4-server` next to the Qwen3 tools (all built with `-mcpu=apple-m1`; the script runs their
+  model-free selftests) and `python/integrations/claude-code/redlite-worker`
   for `redlite setup-claude-code`.
 - `brew_formula.py` writes a formula that also installs `python/integrations`, tests `redlite-qwen4-server --help`
   and the skill, and says in its caveats that Qwen4's llama.cpp is not installed (`REDLITE_QWEN4_LLAMA_SERVER`, or
   `--native`).
-- Steps: bump `VERSION`, `pyproject.toml`, `redlite/__init__.py` and add the `## X.Y.Z` heading, merge, wait for the
-  CI of `main`, then, each as its own command: `git pull`, `scripts/release.sh check X.Y.Z`,
-  `scripts/release.sh build X.Y.Z`, one real-model answer with the tarball's binaries,
-  `scripts/release.sh publish X.Y.Z --notes FILE` (read it, then add `--yes`), then the formula, then the bottle (the
-  owner's step: `gh workflow run bottle.yml -f version=X.Y.Z -f dry_run=false` and the merge of its pull request). A
-  release without that last step has no bottle.
+- Steps: bump `VERSION`, `pyproject.toml`, `redlite/__init__.py` and the tarball's name in the install commands of
+  `README.md`, add the `## X.Y.Z` heading, merge, wait for the CI of `main`, then, each as its own command:
+  `git pull`, `scripts/release.sh check X.Y.Z`, `scripts/release.sh build X.Y.Z`, one real-model answer with the
+  tarball's binaries, `scripts/release.sh publish X.Y.Z --notes FILE` (read it, then add `--yes`), then the formula,
+  then the bottle (the owner's step: `gh workflow run bottle.yml -f version=X.Y.Z -f dry_run=false` and the merge of
+  its pull request). A release without that last step has no bottle.
 
 Inspect the launch command without executing it:
 

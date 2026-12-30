@@ -41,8 +41,10 @@ mapped dense weights (about 3 GiB by the file sizes, estimated), so the total co
 
 - The duplicate is confirmed: idle and peak both fall by 3.18 GiB at 65536, the computed size of one copy. Same needle
   prompt (63,586 tokens), same text before and after.
-- Metal's own state appears at the first prompt, and all of it: at 131072 a 21,579-token prompt peaks at the same 26.15
-  GiB as a 128,421-token one. A larger context costs its memory (3.34 GiB per 65536) whatever the prompt's length.
+- Metal's own state appears at the first prompt, and all of it: at 131072 a 21,579-token prompt peaks at the same
+  26.15 GiB as a 128,421-token one. A larger context costs its memory (3.34 GiB per 65536) whatever the prompt's
+  length. (Since dev88 the state grows with the context in use by default,
+  [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md); `RL_QWEN4_GROW=0` gives what is described here.)
 - System-wide wired memory peaked at 27.3 GiB (65536), 30.6 GiB (131072) and 32.2 GiB (196608 without `--mtp`), about 2.8
   GiB of it before the server. Swap stayed at 0.25 MiB in the first runs and 1.88 MiB from 02:46 on; it did not grow
   during any server run.
@@ -150,8 +152,9 @@ empty configuration directory:
 
 So the ping is needed above 300 s of silence, and Claude Code keeps a limit of about 600 s whatever the server sends. A
 streaming request that waits in the queue behind another one gets the headers and the same pings (tested with the echo
-backend only, not with pi or Claude Code). A client that disconnects during the prefill does not stop it: its retry finds
-the state.
+backend only, not with pi or Claude Code). A client that disconnected during the prefill did not stop it, and an identical
+retry started over; since dev88 the prefill stops at the next chunk and the retry goes on from there
+([REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)).
 
 ## After the merge
 

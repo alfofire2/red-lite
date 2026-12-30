@@ -13,11 +13,11 @@ nothing newer is measured on 24 GiB). No result is carried over from one to the 
 Every M4 Pro 24 GiB number on this page was measured before 2026-12-20. That machine is no longer available, so these are dated
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
-## 1. The idea: an 80B model that touches 3 % of itself per token
+## 1. The idea: an 80B model that touches 4 % of itself per token
 
 Qwen3-Next-80B-A3B has 48 layers. Each layer ends in a mixture of 512 experts, of which a token uses 10.
 Of the 18 GiB IQ2_XXS file, only about 1 GiB is dense weights that every token needs. The other ~17 GiB are
-experts, and one token reads about 3 % of them.
+experts, and one token reads about 2 % of them (10 of 512 a layer): 3 of the 80 billion parameters in all.
 
 So Red Lite keeps the dense part resident and treats the experts as a cache:
 
@@ -33,7 +33,7 @@ So Red Lite keeps the dense part resident and treats the experts as a cache:
 With every expert resident, a token takes 12.1 ms on the M4 Max. A third of that is the 10 routed experts.
 DeltaNet is the next largest block: its projections, state update and tail, 36 of the 48 layers. Attention is
 small at short context, because only 12 layers have it. This profile decided what to optimize next. It is also
-why speeding up encoders and barriers alone gained little (see section 7).
+why speeding up encoders and barriers alone gained little (see section 13).
 
 ## 3. Speed by release, against llama.cpp
 
@@ -127,15 +127,16 @@ Measured on the M4 Pro 24 GiB, 4 GiB expert cache, six prompts:
 |---|---:|---:|---|
 | prefetch off vs on | 45.5 vs 29.5 | 29.2 vs 32.7 tok/s | **prefetch is worth 12 %** |
 | uniform slots vs slot size classes (dev37) | 39.3 vs 29.5 | +1.6 % | layers with smaller experts fit more of them |
-| cache-aware routing, λ = 0.5 (default with a bounded cache since dev51c) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
+| cache-aware routing, λ = 0.5 (default with a bounded cache from release 0.5.2 until 0.9.1 replaced it) | 22.9 | +5 % | output changes; perplexity (17.586 → 17.583) and agreement with Qwen's API (8.1 vs 7.8 % median) did not |
 | uncached reads (`F_NOCACHE`) | 29.5 | no change | — |
 
 - **Prefetch:** applying the next layer's router to the current layer's input predicts most of the experts
   that layer will choose. The CPU loads them while the GPU is still computing.
 - **Slot size classes:** with per-layer slot sizes the cache misses 25 % less often.
 - **Cache-aware routing:** prefers experts that are already loaded when the router's scores are close. It
-  changes the output but no quality measure moved, so `redlite chat` uses it with a bounded cache
-  (`--exact-routing` turns it off).
+  changes the output but no quality measure moved, so `redlite chat` used it with a bounded cache.
+  Since release 0.9.1 prompt lookup, which needs exact routing, has taken its place: 7 to 10 % faster than cache-aware
+  routing in coding-agent sessions (CF2, M4 Pro, October 2026), not measured on F2.
 
 **Smarter replacement than LRU does not pay.** On recorded routing traces, decayed-frequency and segmented LRU
 save at most 5 % of misses. Even a clairvoyant policy, which knows the future, would only halve them (34.7 vs
@@ -152,7 +153,7 @@ until reboot), the whole token runs on the GPU in one command buffer:
 | M4 Pro 24 GiB, IQ2_XXS | decode | memory in use |
 |---|---:|---:|
 | 4 GiB expert cache | 32.5 tok/s | ~5 GiB |
-| llama.cpp launcher (whole model resident) | 36–38 tok/s | ~18 GiB |
+| llama.cpp launcher (whole model resident; GPU limit very likely raised to 20 GiB, derived from the record) | 36–38 tok/s | ~18 GiB |
 | every expert resident | **46.0 tok/s** | ~18 GiB |
 | every expert resident + MTP | **52.7 tok/s** | ~20 GiB |
 
@@ -245,6 +246,8 @@ the M4 Max, and at 62K and 127K on the 24 GiB M4 Pro with experts streamed from 
     the M4 Max).
   - Float cache: up to −6 %.
 
+This section is about Qwen3-Next. What a long context costs in memory on the native Qwen4 server is in section 12.
+
 ## 7. How we know it is correct
 
 - **Model-free tests.** Every native stage has a CPU reference in double precision, and Metal is compared with
@@ -323,7 +326,7 @@ ones were run on a copy of this repository:
 - a four-prompt session.
 
 They separate the models:
-- full precision 83 %;
+- full precision, Qwen3-Next-80B Instruct on Qwen's API, 83 %;
 - Qwen3-Coder-Next at 2 bits 70 %;
 - F2 50 %.
 
@@ -517,7 +520,11 @@ a 131072 context and twice through llama.cpp, one after the other.
 - **Speed in those runs:** 77.8 and 79.7 tok/s of decode native (one draft per pass), 95.8 and 99.6 llama.cpp (two).
 - **Where the difference is:** with no draft and with one the engines are level (code: 74.6 against 76.2, 93 against
   95 tok/s). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5, so with two drafts code
-  runs at 98 against 111 tok/s and a file rewrite at 104 against 120.
+  runs at 98 against 111 tok/s and a file rewrite at 104 against 120. In dev88 llama.cpp's concurrent encoder and its
+  fused operations turned out to explain 0.3 of the 2.4 ms by which its third token is cheaper. Overlapping the
+  experts of the native pass's rows recovered about 1 ms with the same bits, but on requests it gave +2.58 % and
+  +1.58 % in two series against a bar of +2.0 %, and it was not merged
+  ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
 - **Two drafts are not always better:** on Italian prose llama.cpp falls from 78.6 tok/s with one draft to 72.8 with
   two, below its 76.7 without any. Its text also changes with the draft count; the native server's ids do not.
 - **Energy:** 0.41 to 0.44 J of GPU energy per token on both engines, and about 100 W for the whole Mac under either
@@ -527,7 +534,9 @@ a 131072 context and twice through llama.cpp, one after the other.
   ([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md)), and a third the next morning 6 of 10 at 86.5 tok/s (one answer cut
   at the client's output limit, one task out of time with all its tests passing;
   [REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md)): one sampled run is worth about two tasks either way.
-  llama.cpp is still faster in agent work.
+  llama.cpp still decodes code faster with two drafts. Over five later runs on each engine (27 and 28 December 2026) a
+  whole run took about the same time: 54.6 minutes native, 53.9 llama.cpp
+  ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md)).
 - **A text the machine has not read was slower than the published prompt speeds.** Every token needs sixteen rows
   of a 10.7 GiB table on disk, and opening the model pushed that table out of the page cache. With that fixed, a
   server just started reads a new 25,000-token text at about 990 tok/s where it read 820, and decodes it 5.6 % faster.
@@ -553,6 +562,7 @@ make `xhigh` or `--review` the default ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV8
 `benchmarks/m4max-dev86-qwen4-xhard-settings.json`). `redlite serve --qwen4 --idle-unload SECONDS` now unloads the
 model when idle. Measured with the same llama-server option on the M4 Max, the server's resident set went from 21.0
 and 23.8 GiB to 0.4 GiB and the next request took 1.5 and 1.9 s with the files still cached; the GPU drew nothing loaded or asleep, so this frees memory, not GPU energy.
+The native server has the option too since dev88 (section 12).
 
 **`low` passed as many tasks as `high` on four builds.** Six more xhard runs at `low` the following night, on
 UD-Q4_K_XL, ISTA-DASLab's IQ3_S and Swift's IQ3_S and Q4_K_XL (two runs per build, one on Swift Q4_K_XL, counting
@@ -569,7 +579,108 @@ the same builds, and wrote 0.83 times the tokens.
   when energy or time matters ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 10; record
   `benchmarks/m4max-dev86-qwen4-xhard-settings.json`).
 
-## 12. What did not work
+## 12. The local server in daily use
+
+dev88 worked on what happens around the model: agent clients, memory, a server that stays on. This section says what
+you can rely on after it and what is still open. It describes the dev88 part of release 0.12.0; the dev89 part is in
+the [CHANGELOG](../CHANGELOG.md). Everything run on a model ran on the M4 Max 48 GiB with macOS 27.3.1, on 2026-12-24
+to 28, and for Qwen4 with ISTA-DASLab's IQ3_S and the n-gram table of UD-Q4_K_XL. Nothing was measured on 24 GiB.
+
+**No new speed is given here.** From about midday on 2026-12-25 macOS held this Mac's GPU in its lowest performance
+states: plain decode read 20 to 45 tok/s instead of about 74. It was the thermal manager, with both fans at 0 rpm
+([what did not work](WHAT_DID_NOT_WORK.md), "Speed measured on a GPU that macOS's thermal manager held back");
+`scripts/dev/gpu_clamp.sh` now tells such a GPU in ten seconds. Memory figures and same-text checks do not depend on
+that. Times do, so the few below only describe what happens and say how they were taken.
+
+**Two agent clients finished small tasks on the native Qwen4 server.** One run each, so this shows that the routes
+work and nothing about quality:
+- **pi 1.3.0**, through `redlite delegate`, fixed a one-line bug so that a unit test passes.
+- **Claude Code 2.1.330**, on `POST /v1/messages`, did the same task. At a 32,768-token context, with a variable that
+  makes it compact only when the server refuses a prompt, it also read five notes that together exceed the context: five
+  prompts were refused as too long, it compacted each time, and all five answers were right. Without that variable it
+  was not tried.
+- **The official OpenAI and Anthropic Python SDKs** (3.76.1 and 2.25.0) pass 15 tests against the server's shared
+  code with a fake model behind it. They were not run against a real model.
+
+What was found and fixed, on both native servers unless a line says otherwise
+([REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)):
+- **Silence while a tool call is written.** A client with an idle timeout could close the request. It now gets a ping
+  after 10 s of silence.
+- **An image in the history failed every later request.** The model now reads a line saying that the image was left out.
+  Images are still not read.
+- **A prompt that is too long** gets the error wording Claude Code compacts on, and `/v1/messages/count_tokens` counts a
+  prompt before it is sent.
+- **A client that left kept the server busy.** The answer stops within 250 ms of generation. The Qwen4 server also stops
+  reading a prompt at the next chunk, and the same request sent again goes on from there. A client that closes only its
+  sending side and waits now gets no answer.
+- **One slow connection could hold the whole server.** Requests are now read by up to eight threads, with deadlines.
+- **One very long word held it for minutes.** The tokenizer rescanned the word after every merge. A single word of
+  200,000 random letters took about eleven minutes and now takes less than a second, with the same ids (one run each,
+  on the CPU with other jobs running, 2026-12-25; [REDLITE_DEV88_TOKENIZER.md](REDLITE_DEV88_TOKENIZER.md)).
+
+Known limits:
+- The server is not fit for an untrusted network: eight slow connections still occupy every reader until their
+  deadlines.
+- Claude Code stops waiting at about 600 s whatever the server sends.
+- An answer without `max_tokens` is cut at 4096 tokens on the Qwen4 server, thinking included.
+- The Qwen3-Next server sends nothing while it reads a prompt.
+- `tool_choice` `required` (or `any`), `response_format` and the OpenAI Responses API are not there. A named tool is
+  forced on Qwen4 only.
+
+<p align="center"><img src="img/qwen4_context_memory.svg" alt="Highest memory of the native Qwen4 server at context 131072, with the whole context and with a growing state, for a short and a long prompt on the M4 Max"></p>
+
+**A long context used to cost memory even when you did not fill it.** At a 131,072-token context the native Qwen4
+server takes 17.8 GiB before the first request and peaked at 26.2 GiB on a 21,579-token prompt, with one draft. The
+mapped dense weights, about 3 GiB by estimate, come on top ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md); record
+`benchmarks/m4max-dev88-qwen4-memory.json`).
+- **Four fixes** bring that peak to 26.0 GiB, median of three runs. The gain, 0.19 GiB, shrinks as the conversation
+  grows.
+- **A state that grows with the conversation**, the default since 2026-12-26, brings it to 21.2 GiB, median of three,
+  with the same texts. `RL_QWEN4_GROW=0` in the server's environment gives the whole context at open.
+- **It saves nothing on a full context, and could cost more for a moment.** Old and new buffers exist together while
+  the state grows. The first version of the server grew it seven times while it read a prompt of 128,421 tokens, and
+  peaked at 25.64 GiB against 25.32 without drafts, one run each. With one draft three runs gave 26.395, 26.468 and
+  26.469 GiB against 26.208 with the whole context (two runs): 0.19 to 0.26 GiB more, over the limit of 26.4 set
+  before the work in two runs of three.
+- **One large prompt now makes its room in one step.** The same prompt with one draft peaked at 26.210 GiB, level with
+  the whole context (one run, 2026-12-26; not repeated without drafts). A conversation that fills the context turn by
+  turn still grows in steps and holds old and new buffers together for a moment; its exact peak was not measured.
+- **Speed:** in two series of three alternated pairs (2026-12-26, 21,579 tokens) the decode medians were 0.3 and 0.8 %
+  lower. The prefill medians were 4.5 and 2.9 % higher, which may only be the order of the runs (the growing one
+  always came second), so no gain is claimed.
+- The state never shrinks while the model is loaded.
+
+**An idle server can give the memory back.** `redlite serve --qwen4 NAME --native --idle-unload SECONDS` closes the
+model after that long without a request and loads it again for the next one. The process went from 24.61 GiB to
+0.22 GiB, the same after each of three unloads in two runs of the check, and the answers after a reload were those of a
+server that never unloaded ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)). Both runs had the whole context at
+open; at the default of today one run with one draft, not two, had 18.99 GiB loaded (2026-12-26).
+- **The next request waits a few seconds:** reloads took 2.6 to 2.8 s, on the held-back GPU and with the files still in
+  the file cache. A reload from the SSD is not measured.
+- **Add `--state-dir DIR` to keep the conversation.** Without it the next turn reads its whole prompt again.
+- **Not known:** weeks of such cycles. A reload that fits only by swapping is not noticed.
+
+**One server per port.** `redlite serve --qwen4` refuses a busy port before it loads anything. Two `redlite delegate`
+calls share one server, and a port that serves another model is refused.
+
+**The login service is written, not proven.** `redlite service install -- --qwen4 NAME --native --api-key-file FILE`
+is meant to start the server at login and again after a crash. It was tested with a fake `launchctl` and a dry run whose file
+macOS's own checker accepts. It was never installed on a Mac: a restart, a locked screen, sleep and the access from
+another machine through Tailscale are untried.
+
+**One agent run per engine ranks nothing, and five each show no clear difference.** The ten xhard tasks ran once through each
+engine at release 0.11.0: native 10 of 10, llama.cpp 3a4d304 8 of 10. Five more runs each, on 2026-12-27 and 2026-12-28 at
+one commit, gave 8, 8, 10, 7 and 9 on the native server and 7, 7, 10, 8 and 10 on llama.cpp: a mean of 8.4 for both.
+The first pair's gap of two is within that spread. The same two tasks account for most failures on both engines
+([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md), section E5; records
+`benchmarks/m4max-dev88-qwen4-xhard-0.11.0.json` and `benchmarks/m4max-dev88-qwen4-xhard-engines.json`).
+
+**What dev88 set out to measure and did not:**
+- **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
+  the local worker. The tools exist and were tested with a fake planner only.
+- **Because there is no machine:** anything on 24 GiB.
+
+## 13. What did not work
 
 [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) lists every reverted attempt with its measurement. Highlights:
 
@@ -591,6 +702,15 @@ Traps that cost time and are now guarded:
   runs throttled to a third of the speed. Only cooled, alternated, same-session runs on AC power are compared.
 - **A stale binary:** a release table was once measured on an outdated build.
 - **Weak checks:** a parity check passed on an empty dump. The checks now refuse empty or stale inputs.
+- **A Mac that is slow without saying so** (dev88): plain decode at 20 to 45 tok/s instead of about 74, with no thermal
+  pressure reported and low power mode off ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Speed"). Check a plain decode before you
+  believe any speed.
+- **Closing a model did not free its memory** (dev88): 6.70, 19.56 and 26.05 GiB stayed after three unloads in the first
+  run of the idle unload; 0.22 GiB after each once fixed.
+- **A key file without a usable line** (dev88): llama-server then served without asking for a key. `redlite` now checks
+  the file before it starts a server.
+
+The last two are in [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md), "Correctness traps", with their causes.
 
 ## Updating these pages
 

@@ -27,8 +27,17 @@
 #endif
 
 #define RL_SERVER_MAX_HEADER (64u * 1024u)
-#define RL_SERVER_MAX_BODY (8u * 1024u * 1024u)
+#define RL_SERVER_MAX_BODY (32u * 1024u * 1024u)
 #define RL_JSON_MAX_DEPTH 64
+#define RL_JSON_MAX_VALUES 1000000u        /* dev88: per request body; a parsed value costs far more than its bytes */
+#define RL_JSON_TOO_MANY "too many JSON values (limit 1000000)"
+#define RL_SERVER_LOG_PATH 80u             /* dev88: bytes of the request path in a refusal line */
+#define RL_SERVER_LOG_LINES 20u            /* dev88: refusal lines per RL_SERVER_LOG_WINDOW_MS */
+#define RL_SERVER_LOG_WINDOW_MS 10000.0
+#define RL_SERVER_READER_STACK (8u << 20)  /* dev88: a reader parses bodies, as the main thread did */
+#define RL_SERVER_BODY_BYTES_PER_S 16384.0 /* dev88: the rate a body must keep arriving at */
+#define RL_SERVER_COUNT_BYTES_PER_TOKEN 8u /* dev88: rendered bytes per token of context above which a count is a 413 */
+#define RL_SERVER_COUNT_MIN_BYTES (1u << 20) /* dev88: and never below this */
 
 static void set_error(char *error, size_t cap, const char *fmt, ...) {
     if (!error || !cap) return;
@@ -168,6 +177,21 @@ static void json_str(sb *b, const char *s, size_t n) {
     sb_put(b, "\"", 1u);
 }
 
+/* dev88: client or model text for the log, appended to b: one line without control characters. DEL and the C1 controls
+ * (U+009B starts an escape sequence on some terminals) come through JSON escaping. Returns b's text. */
+static const char *log_text(sb *b, const char *text, size_t n) {
+    size_t i = b->len;
+    json_escape(b, text, n);
+    if (!sb_reserve(b, 0)) return "(out of memory)";
+    b->data[b->len] = '\0';
+    for (; i < b->len; ++i) {
+        const unsigned char ch = (unsigned char)b->data[i], next = (unsigned char)b->data[i + 1u];
+        if (ch == 0x7f) b->data[i] = '?';
+        else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b->data[i] = b->data[i + 1u] = '?';
+    }
+    return b->data;
+}
+
 /* ------------------------------------------------------------------ JSON request parser */
 
 typedef struct {
@@ -176,6 +200,7 @@ typedef struct {
     int depth;
     char *error;
     size_t cap;
+    int refuse_nul;   /* dev88: \\u0000 is an error, not U+FFFD: the model's own tool-call JSON */
 } jp;
 
 static void jws(jp *j) {
@@ -185,6 +210,27 @@ static void jws(jp *j) {
 static int jfail(jp *j, const char *msg) {
     if (j->error && j->cap && !j->error[0]) set_error(j->error, j->cap, "%s", msg);
     return 0;
+}
+
+/* dev88: the values of a JSON text (strings that are not member names, numbers, literals, arrays, objects), counted on the
+ * raw text before anything is allocated for it. */
+static size_t json_values(const char *p, size_t n) {
+    const char *end = p + n;
+    size_t count = 0;
+    while (p < end) {
+        const char c = *p++;
+        if (c == '{' || c == '[') count++;
+        else if (c == '"') {
+            while (p < end && *p != '"') p += *p == '\\' && p + 1 < end ? 2 : 1;
+            if (p < end) p++;
+            while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+            if (p >= end || *p != ':') count++;
+        } else if (!strchr(" \t\r\n,:]}", c)) {
+            count++;
+            while (p < end && !strchr(" \t\r\n,:[]{}\"", *p)) p++;
+        }
+    }
+    return count;
 }
 
 static int hexval(char c) {
@@ -265,7 +311,8 @@ static int jstring(jp *j, char **out) {
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
                     cp = 0xFFFD;
                 }
-                if (cp == 0) { sb_free(&b); return jfail(j, "NUL characters are not supported in strings"); }
+                if (cp == 0 && j->refuse_nul) { sb_free(&b); return jfail(j, "NUL in a tool call"); }   /* it goes out as text */
+                if (cp == 0) cp = 0xFFFD;   /* dev88: the prompt is a C string */
                 put_utf8(&b, cp);
                 break;
             }
@@ -429,16 +476,19 @@ static int jvalue(jp *j, struct rl_json *out) {
                 if (j->p >= j->end || *j->p != ':') { free(key); return jfail(j, "expected ':' in JSON object"); }
                 j->p++;
             }
-            struct rl_json *items = (struct rl_json *)realloc(out->items, (out->count + 1u) * sizeof(*items));
-            if (!items) { free(key); return jfail(j, "out of memory"); }
-            out->items = items;
-            if (out->type == 'o') {
-                char **keys = (char **)realloc(out->keys, (out->count + 1u) * sizeof(*keys));
-                if (!keys) { free(key); return jfail(j, "out of memory"); }
-                out->keys = keys;
-                keys[out->count] = key;
+            if (!(out->count & (out->count - 1u))) {   /* dev88: full at 0, 1, 2, 4, ...: double */
+                const size_t cap = out->count ? 2u * (size_t)out->count : 1u;
+                struct rl_json *items = (struct rl_json *)realloc(out->items, cap * sizeof(*items));
+                if (!items) { free(key); return jfail(j, "out of memory"); }
+                out->items = items;
+                if (out->type == 'o') {
+                    char **keys = (char **)realloc(out->keys, cap * sizeof(*keys));
+                    if (!keys) { free(key); return jfail(j, "out of memory"); }
+                    out->keys = keys;
+                }
             }
-            memset(&out->items[out->count], 0, sizeof(*items));
+            if (out->type == 'o') out->keys[out->count] = key;
+            memset(&out->items[out->count], 0, sizeof(*out->items));
             out->count++;
             if (!jvalue(j, &out->items[out->count - 1u])) return 0;
             jws(j);
@@ -465,7 +515,7 @@ static struct rl_json *jvalue_new(jp *j) {
 /* Parses text as one JSON value (NULL when it is not exactly one). */
 static struct rl_json *jparse_text(const char *text, size_t len) {
     char err[8] = {0};
-    jp j = {text, text + len, 0, err, sizeof(err)};
+    jp j = {text, text + len, 0, err, sizeof(err), 0};
     struct rl_json *v = jvalue_new(&j);
     if (v) { jws(&j); if (j.p != j.end) { rl_json_free(v); v = NULL; } }
     return v;
@@ -545,8 +595,7 @@ static void jdump2(sb *b, const struct rl_json *v, int nlohmann) {
 typedef struct {
     char *role;
     sb content;
-    int have_content;
-    int content_null;
+    int have_content;   /* a content that is not null */
     rl_tool_call calls[RL_SERVER_MAX_TOOL_CALLS];
     uint32_t call_count;
     char *reasoning, *tool_call_id;   /* dev86 */
@@ -565,6 +614,8 @@ static int tool_call_function_member(jp *j, const char *key, void *user) {
         c->arguments = jvalue_new(j);
         if (!c->arguments) return 0;
         if (c->arguments->type != 's' && c->arguments->type != 'o') return jfail(j, "tool call arguments must be a string or an object");
+        if (c->arguments->type == 's' && json_values(c->arguments->str, strlen(c->arguments->str)) > RL_JSON_MAX_VALUES)
+            return jfail(j, RL_JSON_TOO_MANY);   /* the renderer parses the string */
         return 1;
     }
     return jskip(j);
@@ -577,15 +628,28 @@ static int tool_call_member(jp *j, const char *key, void *user) {
     return jskip(j);   /* type ("function"), index */
 }
 
+/* text parts of one message or system prompt are joined by a newline unless the text so far ends in one */
+static void am_join(sb *b, const char *s) {
+    if (b->len && b->data[b->len - 1u] != '\n') sb_puts(b, "\n");
+    sb_puts(b, s);
+}
+
+/* dev88: a content part this server cannot read becomes a line of text: a 400 would come back on every later request of the
+ * conversation, because the client sends the part again each time */
+static void put_omitted(sb *b, const char *type) {
+    am_join(b, "[");
+    if (strcmp(type, "image") == 0 || strcmp(type, "image_url") == 0) sb_puts(b, "image omitted: this server cannot read images]");
+    else if (strcmp(type, "document") == 0) sb_puts(b, "document omitted: this server cannot read documents]");
+    else { sb_puts(b, type); sb_puts(b, " content omitted]"); }
+}
+
+/* slot[0]: the part's text; slot[1]: its type */
 static int content_part_member(jp *j, const char *key, void *user) {
     char **slot = (char **)user;
     if (strcmp(key, "type") == 0) {
-        char *type = NULL;
-        if (!jstring(j, &type)) return 0;
-        const int text = strcmp(type, "text") == 0;
-        free(type);
-        if (!text) return jfail(j, "only text content parts are supported");
-        return 1;
+        free(slot[1]);
+        slot[1] = NULL;
+        return jstring(j, &slot[1]);
     }
     if (strcmp(key, "text") == 0) {
         free(slot[0]);
@@ -599,9 +663,9 @@ static int message_member(jp *j, const char *key, void *user) {
     msg_state *m = (msg_state *)user;
     if (strcmp(key, "role") == 0) { free(m->role); m->role = NULL; return jstring(j, &m->role); }
     if (strcmp(key, "content") == 0) {
-        m->have_content = 1;
-        if (jis_null(j)) { m->content_null = 1; m->content.len = 0; return jliteral(j, "null"); }   /* checked below */
-        m->content.len = 0;
+        sb_free(&m->content);   /* a repeated key replaces the value */
+        m->have_content = !jis_null(j);
+        if (!m->have_content) return jliteral(j, "null");   /* checked below */
         if (j->p < j->end && *j->p == '"') {
             char *s = NULL;
             if (!jstring(j, &s)) return 0;
@@ -614,10 +678,16 @@ static int message_member(jp *j, const char *key, void *user) {
             j->p++;
             jws(j);
             if (j->p < j->end && *j->p == ']') { j->p++; j->depth--; return 1; }
+            int omitted = 0;   /* a placeholder stands on its own line */
             for (;;) {
-                char *text[1] = {NULL};
-                if (!jobject(j, content_part_member, text)) { free(text[0]); return 0; }
-                if (text[0]) { sb_puts(&m->content, text[0]); free(text[0]); }
+                char *part[2] = {NULL, NULL};
+                if (!jobject(j, content_part_member, part)) { free(part[0]); free(part[1]); return 0; }
+                if (part[1] && strcmp(part[1], "text") != 0) { put_omitted(&m->content, part[1]); omitted = 1; }
+                else if (part[0] && *part[0]) {
+                    if (omitted) am_join(&m->content, part[0]); else sb_puts(&m->content, part[0]);
+                    omitted = 0;
+                }
+                free(part[0]); free(part[1]);
                 jws(j);
                 if (j->p < j->end && *j->p == ',') { j->p++; jws(j); continue; }
                 if (j->p < j->end && *j->p == ']') { j->p++; j->depth--; break; }
@@ -687,9 +757,10 @@ static int parse_messages(jp *j, rl_chat_request *req) {
         }
         const int assistant = strcmp(m.role, "assistant") == 0;
         if (m.call_count && !assistant) { msg_state_free(&m); return jfail(j, "only assistant messages can have tool_calls"); }
-        if ((!m.have_content && !m.call_count) || (m.content_null && !assistant)) {
+        /* dev89: an assistant or tool message without content is empty text: the client sends it again with every request */
+        if (!m.have_content && !assistant && strcmp(m.role, "tool") != 0) {
             msg_state_free(&m);
-            return jfail(j, "every message needs \"content\" (null only for an assistant message)");
+            return jfail(j, "every message needs \"content\" (only an assistant or tool message may leave it out)");
         }
         if (!m.content.data) { m.content.data = (char *)calloc(1u, 1u); if (!m.content.data) { msg_state_free(&m); return jfail(j, "out of memory"); } }
         rl_chat_message *msg = &req->messages[req->message_count];
@@ -736,6 +807,40 @@ static int template_kwargs_member(jp *j, const char *key, void *user) {   /* dev
         return jliteral(j, req->enable_thinking ? "true" : "false");
     }
     return jskip(j);
+}
+
+static int stream_options_member(jp *j, const char *key, void *user) {   /* dev88 */
+    rl_chat_request *req = (rl_chat_request *)user;
+    if (strcmp(key, "include_usage") == 0 && j->p < j->end && (*j->p == 't' || *j->p == 'f')) {
+        req->include_usage = *j->p == 't';
+        return jliteral(j, req->include_usage ? "true" : "false");
+    }
+    return jskip(j);
+}
+
+static const char *jstr(const struct rl_json *v) { return v && v->type == 's' ? v->str : NULL; }
+
+/* dev89: a tool_choice object of type is, whose name holder carries, forces that tool; another type is auto */
+static int set_forced(rl_chat_request *r, const struct rl_json *choice, const char *is, const struct rl_json *holder) {
+    const char *type = jstr(jget(choice, "type")), *name = jstr(jget(holder, "name"));
+    free(r->forced_tool);
+    r->forced_tool = NULL;
+    if (!type || strcmp(type, is) != 0) return 1;
+    r->forced_tool = strdup(name ? name : "");
+    return r->forced_tool != NULL;
+}
+
+/* dev89: after the whole body, since tool_choice can come before tools */
+static int check_forced(const rl_chat_request *r, char *error, size_t cap) {
+    if (!r->forced_tool) return 1;
+    if (!r->forced_tool[0]) { set_error(error, cap, "tool_choice needs the name of a tool"); return 0; }
+    for (uint32_t i = 0; r->tools && i < r->tools->count; ++i) {
+        const struct rl_json *t = &r->tools->items[i], *f = jget(t, "function");
+        const char *name = jstr(jget(f ? f : t, "name"));
+        if (name && strcmp(name, r->forced_tool) == 0) return 1;
+    }
+    set_error(error, cap, "tool_choice names \"%.200s\", which is not in tools", r->forced_tool);
+    return 0;
 }
 
 static int request_member(jp *j, const char *key, void *user) {
@@ -835,7 +940,18 @@ static int request_member(jp *j, const char *key, void *user) {
         }
         return 1;
     }
-    if (strcmp(key, "tool_choice") == 0) {   /* "none" drops the tools; "auto", "required" and objects act as auto */
+    /* "none" drops the tools; "auto" and "required" act as auto; a named function is forced (Qwen4) */
+    if (strcmp(key, "tool_choice") == 0) {
+        free(req->forced_tool);
+        req->forced_tool = NULL;
+        req->tool_choice_none = 0;   /* of two members the last one counts */
+        if (j->p < j->end && *j->p == '{') {
+            struct rl_json *choice = jvalue_new(j);
+            const struct rl_json *f = jget(choice, "function");   /* a flat choice for flat tools */
+            const int ok = choice && set_forced(req, choice, "function", f ? f : choice);
+            rl_json_free(choice);
+            return ok;
+        }
         if (j->p < j->end && *j->p == '"') {
             char *choice = NULL;
             if (!jstring(j, &choice)) return 0;
@@ -857,7 +973,8 @@ static int request_member(jp *j, const char *key, void *user) {
         return 1;
     }
     if (strcmp(key, "chat_template_kwargs") == 0 && j->p < j->end && *j->p == '{') return jobject(j, template_kwargs_member, req);
-    return jskip(j); /* model, user, stream_options, ... are accepted and ignored */
+    if (strcmp(key, "stream_options") == 0 && j->p < j->end && *j->p == '{') return jobject(j, stream_options_member, req);
+    return jskip(j); /* model, user, ... are accepted and ignored */
 }
 
 void rl_chat_request_free(rl_chat_request *req) {
@@ -874,6 +991,8 @@ void rl_chat_request_free(rl_chat_request *req) {
     req->message_count = req->message_cap = 0;
     rl_json_free(req->tools);
     req->tools = NULL;
+    free(req->forced_tool);
+    req->forced_tool = NULL;
     for (uint32_t i = 0; i < req->stop_count; ++i) { free(req->stop[i]); req->stop[i] = NULL; }
     req->stop_count = 0;
 }
@@ -884,12 +1003,16 @@ uint32_t rl_prefix_reuse(const uint32_t *history, uint32_t history_len, const ui
 }
 
 int rl_stop_scan(const char *buf, size_t len, char *const *stops, uint32_t stop_count, size_t *emit_len) {
-    size_t first = SIZE_MAX, hold = 0;
+    size_t first = SIZE_MAX, end = SIZE_MAX, hold = 0;
     for (uint32_t i = 0; i < stop_count; ++i) {
         const size_t n = strlen(stops[i]);
         if (!n) continue;
-        for (size_t at = 0; at + n <= len && at < first; ++at)
-            if (memcmp(buf + at, stops[i], n) == 0) { first = at; break; }
+        /* dev88: the one complete first, as when buf had come a byte at a time */
+        for (size_t at = 0; at + n <= len && at + n <= end; ++at)
+            if (memcmp(buf + at, stops[i], n) == 0) {
+                if (at + n < end || at < first) { first = at; end = at + n; }
+                break;
+            }
         /* longest proper prefix of stops[i] that ends buf */
         for (size_t k = n - 1u < len ? n - 1u : len; k > hold; --k)
             if (memcmp(buf + len - k, stops[i], k) == 0) { hold = k; break; }
@@ -913,8 +1036,8 @@ static void chat_request_init(rl_chat_request *out) {
 int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t error_cap) {
     chat_request_init(out);
     if (error && error_cap) error[0] = '\0';
-    jp j = {body, body + len, 0, error, error_cap};
-    int ok = jobject(&j, request_member, out);
+    jp j = {body, body + len, 0, error, error_cap, 0};
+    int ok = json_values(body, len) <= RL_JSON_MAX_VALUES ? jobject(&j, request_member, out) : jfail(&j, RL_JSON_TOO_MANY);
     if (ok) {
         jws(&j);
         if (j.p != j.end) ok = jfail(&j, "trailing data after the JSON body");
@@ -922,6 +1045,7 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
     if (ok && out->message_count == 0) ok = jfail(&j, "\"messages\" must contain at least one message");
     if (ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
         ok = jfail(&j, "the last message must not be from the assistant (continuation is not supported)");
+    if (ok) ok = check_forced(out, error, error_cap);
     if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
     if (!ok) {
         if (error && error_cap && !error[0]) set_error(error, error_cap, "invalid request body");
@@ -933,21 +1057,13 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
 /* ------------------------------------------------------------------ dev87: Anthropic Messages requests
  * The body is parsed as one JSON tree and mapped onto the same rl_chat_request the OpenAI route fills: a system prompt,
  * tool_use blocks as tool calls, tool_result blocks as tool messages, input_schema tools as OpenAI function
- * tools (name, description, parameters). No image support, no count_tokens. */
+ * tools (name, description, parameters). Images and documents become a line of text. */
 
 static char *sb_take(sb *b) {
     char *d = b->oom ? NULL : b->data;
     if (!b->oom) b->data = NULL;
     sb_free(b);
     return d;
-}
-
-static const char *jstr(const struct rl_json *v) { return v && v->type == 's' ? v->str : NULL; }
-
-/* text parts of one message or system prompt are joined by a newline unless the text so far ends in one */
-static void am_join(sb *b, const char *s) {
-    if (b->len && b->data[b->len - 1u] != '\n') sb_puts(b, "\n");
-    sb_puts(b, s);
 }
 
 /* Appends a message that takes ownership of content (NULL: empty). NULL when out of room. */
@@ -968,13 +1084,13 @@ static rl_chat_message *am_add(rl_chat_request *r, const char *role, char *conte
     return m;
 }
 
-/* tool_result content: a string or text blocks */
+/* tool_result content: a string or content blocks */
 static int am_result_text(const struct rl_json *c, sb *out) {
     if (jstr(c)) { sb_puts(out, c->str); return 1; }
     for (uint32_t i = 0; c && c->type == 'a' && i < c->count; ++i) {
         const char *t = jstr(jget(&c->items[i], "type")), *tx = jstr(jget(&c->items[i], "text"));
-        if (!t || strcmp(t, "text") != 0 || !tx) return 0;
-        am_join(out, tx);
+        if (!t || (strcmp(t, "text") == 0 && !tx)) return 0;
+        if (strcmp(t, "text") == 0) am_join(out, tx); else put_omitted(out, t);
     }
     return !c || c->type == 'a' || c->type == 'z';
 }
@@ -1017,8 +1133,9 @@ static int am_message(rl_chat_request *r, const struct rl_json *m, char *e, size
             rl_chat_message *tm = am_add(r, "tool", sb_take(&tr));
             if (!tm || !(tm->tool_call_id = strdup(id))) { err = "too many messages"; break; }
             results++;
-        } else if (strcmp(t, "image") == 0 || strcmp(t, "document") == 0) err = "images are not supported";
-        else err = "unsupported content block type";
+        } else if (strcmp(t, "tool_use") == 0 || strcmp(t, "tool_result") == 0 || strcmp(t, "thinking") == 0)
+            err = "unsupported content block type";   /* a protocol block in the wrong role */
+        else put_omitted(&text, t);
     }
     if (!err && (text.oom || think.oom)) err = "out of memory";
     if (!err && (asst || text.len || !results)) {   /* a user turn that only carries tool results has no message of its own */
@@ -1048,12 +1165,13 @@ static int am_number(const struct rl_json *v, const char *name, double lo, doubl
     return 1;
 }
 
-int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t cap) {
+/* last_assistant_ok (dev88): count_tokens only renders the conversation; generate assumes it does not end on the assistant */
+static int messages_parse(const char *body, size_t len, rl_chat_request *out, int last_assistant_ok, char *error, size_t cap) {
     chat_request_init(out);
     out->anthropic = 1;
     if (error && cap) error[0] = '\0';
-    jp j = {body, body + len, 0, error, cap};
-    struct rl_json *root = jvalue_new(&j);
+    jp j = {body, body + len, 0, error, cap, 0};
+    struct rl_json *root = json_values(body, len) <= RL_JSON_MAX_VALUES ? jvalue_new(&j) : (jfail(&j, RL_JSON_TOO_MANY), NULL);
     int ok = root != NULL;
     if (ok) { jws(&j); if (j.p != j.end) ok = jfail(&j, "trailing data after the JSON body"); }
     if (ok && root->type != 'o') ok = jfail(&j, "the request body must be a JSON object");
@@ -1072,15 +1190,17 @@ int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out
     v = ok ? jget(root, "messages") : NULL;
     if (ok && (!v || v->type != 'a' || !v->count)) ok = jfail(&j, "\"messages\" must contain at least one message");
     for (uint32_t i = 0; ok && i < v->count; ++i) ok = am_message(out, &v->items[i], error, cap);
-    if (ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
+    if (ok && !last_assistant_ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
         ok = jfail(&j, "the last message must not be from the assistant (continuation is not supported)");
+    const char *named = jstr(jget(jget(root, "tool_choice"), "name"));
+    int skipped = 0;   /* tool_choice names a server-side tool (Claude Code's web search does): auto, it cannot be forced */
     if (ok && (v = jget(root, "tools"))) {   /* server-side tools (no input_schema) are skipped */
         sb tl = {0};
         for (uint32_t i = 0; ok && v->type == 'a' && i < v->count; ++i) {
             const struct rl_json *t = &v->items[i], *schema = jget(t, "input_schema");
             const char *name = jstr(jget(t, "name")), *desc = jstr(jget(t, "description"));
             if (!name || !*name) { ok = jfail(&j, "every tool needs a name"); break; }
-            if (!schema || schema->type != 'o') continue;
+            if (!schema || schema->type != 'o') { skipped |= named && strcmp(named, name) == 0; continue; }
             sb_puts(&tl, tl.len ? ",{\"type\":\"function\",\"function\":{\"name\":" : "[{\"type\":\"function\",\"function\":{\"name\":");
             json_str(&tl, name, strlen(name));
             if (desc) { sb_puts(&tl, ",\"description\":"); json_str(&tl, desc, strlen(desc)); }
@@ -1093,6 +1213,7 @@ int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out
         sb_free(&tl);
     }
     if (ok && (v = jget(root, "tool_choice")) && jstr(jget(v, "type")) && strcmp(jstr(jget(v, "type")), "none") == 0) out->tool_choice_none = 1;
+    if (ok && !skipped && (v = jget(root, "tool_choice"))) ok = set_forced(out, v, "tool", v) || jfail(&j, "out of memory");
     if (ok && (v = jget(root, "stream"))) out->stream = v->type == 't';
     if (ok && (v = jget(root, "stop_sequences")) && v->type == 'a') {
         for (uint32_t i = 0; ok && i < v->count; ++i) {
@@ -1110,18 +1231,23 @@ int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out
     if (ok && am_number(jget(root, "top_p"), "top_p", 1e-6, 1.0, 0, &d, error, cap)) { if (!isnan(d)) out->top_p = (float)d; } else if (ok) ok = 0;
     d = NAN;
     if (ok && am_number(jget(root, "top_k"), "top_k", 0.0, 1048576.0, 1, &d, error, cap)) { if (!isnan(d)) out->top_k = (int32_t)d; } else if (ok) ok = 0;
-    if (ok) {   /* thinking disabled = effort off; output_config.effort names the core's own levels, other values keep the default */
+    if (ok) {   /* thinking disabled = effort off; output_config.effort names the core's own levels, minimal or max, other values keep the default */
         const char *ty = jstr(jget(jget(root, "thinking"), "type")), *ef = jstr(jget(jget(root, "output_config"), "effort"));
         if (ty && strcmp(ty, "disabled") == 0) out->enable_thinking = 0;
-        else if (ef && (strcmp(ef, "low") == 0 || strcmp(ef, "high") == 0 || strcmp(ef, "xhigh") == 0)) snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", ef);
+        else if (ef && (strcmp(ef, "minimal") == 0 || strcmp(ef, "low") == 0 || strcmp(ef, "high") == 0 || strcmp(ef, "xhigh") == 0 || strcmp(ef, "max") == 0)) snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", ef);
     }
     rl_json_free(root);
+    if (ok) ok = check_forced(out, error, cap);
     if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
     if (!ok) {
         if (error && cap && !error[0]) set_error(error, cap, "invalid request body");
         rl_chat_request_free(out);
     }
     return ok;
+}
+
+int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t cap) {
+    return messages_parse(body, len, out, 0, error, cap);
 }
 
 /* ------------------------------------------------------------------ dev59: prompt rendering
@@ -1294,6 +1420,7 @@ static void render_xml(sb *b, const rl_chat_request *req) {
 const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size_t cap) {
     static const char *const known[] = {"off", "low", "high", "xhigh"};
     const char *e = req->reasoning_effort;
+    if (strcmp(e, "minimal") == 0) e = "low"; else if (strcmp(e, "max") == 0) e = "xhigh"; else if (strcmp(e, "medium") == 0) e = "";
     const char *effort = !e[0] ? NULL : strcmp(e, "none") == 0 ? "off" : NULL;
     for (size_t i = 0; e[0] && !effort && i < sizeof(known) / sizeof(known[0]); ++i) if (strcmp(e, known[i]) == 0) effort = known[i];
     if (e[0] && !effort) {
@@ -1302,7 +1429,7 @@ const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size
     }
     if (req->enable_thinking == 0) {
         if (effort && strcmp(effort, "off") != 0) {
-            set_error(error, cap, "Conflicting thinking settings: enable_thinking=false with reasoning_effort=%s.", effort);
+            set_error(error, cap, "Conflicting thinking settings: enable_thinking=false with reasoning_effort=%s.", req->reasoning_effort);
             return NULL;
         }
         return "off";
@@ -1413,7 +1540,12 @@ static void render_qwen4(sb *b, const rl_chat_request *req) {
     }
     free(order); free(pos);
     sb_puts(b, "<|im_start|>assistant\n<think>");
-    if (strcmp(effort, "off") == 0) sb_puts(b, "</think>");
+    if (req->forced_tool) {   /* dev89: as the template renders a later turn with no reasoning and one call */
+        sb_puts(b, "</think><tool_call>\n");
+        const size_t from = b->len;
+        sb_puts(b, "<function="); sb_puts(b, req->forced_tool); sb_puts(b, ">\n");
+        sb_data_end(b, from);
+    } else if (strcmp(effort, "off") == 0) sb_puts(b, "</think>");
 }
 
 char *rl_server_prompt_spans(const rl_chat_request *req, int tool_format, rl_text_span **spans, uint32_t *span_count) {
@@ -1467,6 +1599,12 @@ int rl_server_tool_format(const char *chat_template) {
 
 /* ------------------------------------------------------------------ HTTP transport */
 
+/* dev89: the number of the request this thread is writing for, sent as req_N on every answer (a thread serves one
+ * request at a time) and written on a refusal's log line */
+static _Thread_local unsigned long answering;
+#define ID_HEADERS "request-id: req_%lu\r\nx-request-id: req_%lu\r\n"   /* Anthropic's SDK reads the first, OpenAI's the second */
+#define NO_RETRY "x-should-retry: false\r\n"   /* dev89: both SDKs would try again, and it would fail the same way */
+
 static int send_all(int fd, const char *p, size_t n) {
     while (n) {
         const ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
@@ -1485,6 +1623,7 @@ static const char *status_text(int status) {
         case 200: return "OK";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
+        case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 408: return "Request Timeout";
@@ -1497,41 +1636,42 @@ static const char *status_text(int status) {
     }
 }
 
-static int send_response(int fd, int status, const char *content_type, const char *body, size_t len) {
+/* extra: a whole header line with its \r\n, or "" */
+static int send_response(int fd, int status, const char *content_type, const char *body, size_t len, const char *extra) {
     char head[512];
     const int n = snprintf(head, sizeof(head),
-        "HTTP/1.1 %d %s\r\n%sContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-        status, status_text(status), status == 401 ? "WWW-Authenticate: Bearer\r\n" : "", content_type, len);
+        "HTTP/1.1 %d %s\r\n%s" ID_HEADERS "%sContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+        status, status_text(status), status == 401 ? "WWW-Authenticate: Bearer\r\n" : "", answering, answering, extra, content_type, len);
     return n > 0 && (size_t)n < sizeof(head) && send_all(fd, head, (size_t)n) && send_all(fd, body, len);
 }
 
-static void send_json_error(int fd, int status, const char *message) {
+static void send_json_error(int fd, int status, const char *message, const char *extra) {
     sb b = {0};
-    const char *type = status >= 500 ? "server_error" : "invalid_request_error";
+    const char *type = status >= 500 && status != RL_SERVER_CONTEXT_EXCEEDED ? "server_error" : "invalid_request_error";
     const char *code = status == 401 ? "\"invalid_api_key\"" : status == RL_SERVER_CONTEXT_EXCEEDED ? "\"context_length_exceeded\"" : "null";
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
     sb_puts(&b, "{\"error\":{\"message\":");
     json_str(&b, message, strlen(message));
     sb_printf(&b, ",\"type\":\"%s\",\"param\":null,\"code\":%s}}", type, code);
-    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len);
+    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len, extra);
     sb_free(&b);
 }
 
 /* dev87: the same errors on the Anthropic route: {"type":"error","error":{"type":...,"message":...}} */
-static void send_anthropic_error(int fd, int status, const char *message) {
+static void send_anthropic_error(int fd, int status, const char *message, const char *extra) {
     sb b = {0};
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
-    const char *type = status == 401 ? "authentication_error" : status == 404 ? "not_found_error" : status == 503 ? "overloaded_error" :
-                       status >= 500 ? "api_error" : "invalid_request_error";
+    const char *type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
+                       status == 503 ? "overloaded_error" : status >= 500 ? "api_error" : "invalid_request_error";
     sb_printf(&b, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":", type);
     json_str(&b, message, strlen(message));
-    sb_puts(&b, "}}");
-    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len);
+    sb_printf(&b, "},\"request_id\":\"req_%lu\"}", answering);
+    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len, extra);
     sb_free(&b);
 }
 
-static void send_api_error(int fd, int status, const char *message, int anthropic) {
-    if (anthropic) send_anthropic_error(fd, status, message); else send_json_error(fd, status, message);
+static void send_api_error(int fd, int status, const char *message, int anthropic, const char *extra) {
+    if (anthropic) send_anthropic_error(fd, status, message, extra); else send_json_error(fd, status, message, extra);
 }
 
 typedef struct {
@@ -1539,6 +1679,7 @@ typedef struct {
     char path[256];
     char *body;
     size_t body_len;
+    int anthropic_version;   /* dev88: the anthropic-version header was present */
 } http_request;
 
 /* 1 when the Authorization value v[0..e) (leading blanks skipped, inside one header line) is "Bearer KEY" with this
@@ -1554,13 +1695,73 @@ static int bearer_matches(const char *v, const char *e, const char *key) {
     return diff == 0;
 }
 
+/* dev88: 1 when the Origin value v[0..e) is a web page's that this Mac did not serve: "null", or http(s) with a host that is
+ * not exactly localhost, 127.0.0.1 or [::1]. Other schemes (app://, vscode-webview://) are installed software. */
+static int foreign_origin(const char *v, const char *e) {
+    static const char *const hosts[] = {"localhost", "127.0.0.1", "[::1]"};
+    while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    if (e - v == 4 && strncasecmp(v, "null", 4) == 0) return 1;
+    if (e - v >= 7 && strncasecmp(v, "http://", 7) == 0) v += 7;
+    else if (e - v >= 8 && strncasecmp(v, "https://", 8) == 0) v += 8;
+    else return 0;
+    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); ++i) {
+        const size_t n = strlen(hosts[i]);
+        if ((size_t)(e - v) < n || strncasecmp(v, hosts[i], n) != 0) continue;
+        const char *p = v + n;
+        if (p < e && *p == ':') for (p++; p < e && *p >= '0' && *p <= '9'; ++p) {}
+        if (p == e) return 0;   /* nothing but a port may follow: not localhost.evil.example, not localhost:80@evil.example */
+    }
+    return 1;
+}
+
 static int is_health(const http_request *req) {
     return strcmp(req->method, "GET") == 0 && (strcmp(req->path, "/health") == 0 || strcmp(req->path, "/v1/health") == 0);
 }
 
+static double mono_ms(void);
+
+/* dev88: recv with a deadline on the monotonic clock, waited for in slices that also look at *stop. -1 with errno ETIMEDOUT
+ * past the deadline and ECANCELED on *stop. */
+static ssize_t recv_by(int fd, char *buf, size_t n, double deadline, volatile sig_atomic_t *stop) {
+    for (;;) {
+        if (stop && *stop) { errno = ECANCELED; return -1; }
+        const double left = deadline - mono_ms();
+        if (left <= 0.0) { errno = ETIMEDOUT; return -1; }
+        struct pollfd p = {fd, POLLIN, 0};
+        const int pr = poll(&p, 1, left < 250.0 ? (int)left + 1 : 250);
+        if (pr == 0 || (pr < 0 && errno == EINTR)) continue;
+        if (pr < 0) return -1;
+        const ssize_t r = recv(fd, buf, n, 0);
+        if (r < 0 && errno == EINTR) continue;
+        return r;
+    }
+}
+
+/* dev88: reads and drops the body of a refused request (have bytes of it came with the headers), so that the client reads the
+ * answer and not a reset, until no byte has come for idle_ms or total_ms have passed. A body of more than twice the limit is
+ * not waited for. 0 when *stop was set. */
+static int drain_body(int fd, char *buf, size_t have, long long content_length, double idle_ms, double total_ms,
+                      volatile sig_atomic_t *stop) {
+    if (content_length > 2ll * (long long)RL_SERVER_MAX_BODY) return 1;
+    const double end = mono_ms() + total_ms;
+    size_t left = content_length > (long long)have ? (size_t)content_length - have : 0u;
+    while (left) {
+        const double idle = mono_ms() + idle_ms;
+        const ssize_t r = recv_by(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, idle < end ? idle : end, stop);
+        if (r <= 0) return !(r < 0 && errno == ECANCELED);
+        left -= (size_t)r;
+    }
+    return 1;
+}
+
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
- * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. */
-static int read_request(int fd, http_request *req, const char *api_key, char *msg, size_t msg_cap) {
+ * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed; without
+ * api_key a web page's request (foreign_origin) is answered 403 there. The header block has one deadline, a body must
+ * keep arriving (rl_server_config). A GET's body is not read. */
+static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
+                        char *msg, size_t msg_cap) {
+    const char *api_key = cfg->api_key;
+    const double header_deadline = mono_ms() + (double)cfg->header_ms;
     memset(req, 0, sizeof(*req));
     char *buf = (char *)malloc(RL_SERVER_MAX_HEADER + 1u);
     if (!buf) { set_error(msg, msg_cap, "out of memory"); return 500; }
@@ -1568,9 +1769,8 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     char *header_end = NULL;
     while (!header_end) {
         if (len >= RL_SERVER_MAX_HEADER) { free(buf); set_error(msg, msg_cap, "request headers too large"); return 413; }
-        const ssize_t r = recv(fd, buf + len, RL_SERVER_MAX_HEADER - len, 0);
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { free(buf); set_error(msg, msg_cap, "request timed out"); return 408; }
+        const ssize_t r = recv_by(fd, buf + len, RL_SERVER_MAX_HEADER - len, header_deadline, stop);
+        if (r < 0 && errno == ETIMEDOUT) { free(buf); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(buf); return -1; }
         len += (size_t)r;
         buf[len] = '\0';
@@ -1595,7 +1795,7 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
 
     /* headers */
     long long content_length = -1;
-    int chunked = 0, bad_length = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0;
+    int chunked = 0, bad_length = 0, expect = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0, foreign = 0;
     for (char *h = line_end + 2; h < header_end;) {
         char *e = strstr(h, "\r\n");
         if (!e || e > header_end) break;
@@ -1609,10 +1809,17 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
                 errno = 0;
                 const long long cl = strtoll(v, &endp, 10);
                 while (endp && endp < e && (*endp == ' ' || *endp == '\t')) endp++;
-                if (errno || cl < 0 || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
+                /* dev88: digits only (RFC 9110): strtoll alone takes a sign, white space and an empty value */
+                if (*v < '0' || *v > '9' || errno || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
                 else content_length = cl;
             } else if (name_len == 17 && strncasecmp(h, "Transfer-Encoding", 17) == 0) {
                 chunked = 1;
+            } else if (name_len == 6 && strncasecmp(h, "Expect", 6) == 0) {
+                expect = e - v >= 12 && strncasecmp(v, "100-continue", 12) == 0;
+            } else if (!api_key && name_len == 6 && strncasecmp(h, "Origin", 6) == 0) {
+                foreign |= foreign_origin(v, e);
+            } else if (name_len == 17 && strncasecmp(h, "anthropic-version", 17) == 0) {
+                req->anthropic_version = 1;
             } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
                 auth_headers++;   /* two Authorization headers are refused, whatever they hold */
                 auth_ok = bearer_matches(v, e, api_key);
@@ -1628,25 +1835,29 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
         }
         h = e + 2;
     }
-    if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
-        /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
-        if (!chunked && !bad_length && content_length > 0 && content_length <= (long long)RL_SERVER_MAX_BODY) {
-            size_t left = (size_t)content_length - (len - header_len < (size_t)content_length ? len - header_len : (size_t)content_length);
-            while (left) {
-                const ssize_t r = recv(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, 0);
-                if (r < 0 && errno == EINTR) continue;
-                if (r <= 0) break;
-                left -= (size_t)r;
-            }
-        }
+    /* a client that waits for 100 Continue and has sent nothing sends no body after a refusal: nothing to drain */
+    const int unsent = expect && len == header_len;
+    const int no_key = api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok);
+    if ((no_key || foreign) && !is_health(req)) {
+        /* drop a body that came with the headers or follows them (bounded), so the client reads the answer, not a reset */
+        const int drained = chunked || bad_length || unsent ||
+                            drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, cfg->drain_nokey_ms, stop);
         free(buf);
+        if (!drained) return -1;
+        if (foreign) { set_error(msg, msg_cap, "cross-origin request refused: without an API key only web pages served from localhost are answered"); return 403; }
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }
+    if (strcmp(req->method, "GET") == 0) { free(buf); return 0; }   /* dev88: no GET route reads a body, so none is waited for */
     if (bad_length) { free(buf); set_error(msg, msg_cap, "invalid Content-Length"); return 400; }
     if (chunked) { free(buf); set_error(msg, msg_cap, "chunked request bodies are not supported"); return 501; }
     if (content_length < 0) content_length = 0;
-    if (content_length > (long long)RL_SERVER_MAX_BODY) { free(buf); set_error(msg, msg_cap, "request body too large"); return 413; }
+    if (content_length > (long long)RL_SERVER_MAX_BODY) {
+        const int drained = unsent || drain_body(fd, buf, len - header_len, content_length, cfg->drain_ms, 6.0 * cfg->drain_ms, stop);
+        free(buf);
+        if (!drained) return -1;
+        set_error(msg, msg_cap, "request body too large"); return 413;
+    }
 
     const size_t body_len = (size_t)content_length;
     char *body = (char *)malloc(body_len + 1u);
@@ -1655,12 +1866,18 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     if (have > body_len) have = body_len;
     memcpy(body, buf + header_len, have);
     free(buf);
+    if (expect && have < body_len) send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25u);
+    double deadline = mono_ms() + (double)cfg->body_grace_ms;
     while (have < body_len) {
-        const ssize_t r = recv(fd, body + have, body_len - have, 0);
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
+        const ssize_t r = recv_by(fd, body + have, body_len - have, deadline, stop);
+        if (r < 0 && errno == ETIMEDOUT) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(body); return -1; }
         have += (size_t)r;
+        /* dev88: each byte buys 1 / 16384 s, and a body is never more than body_grace_ms ahead: it must keep arriving at
+         * 16 KiB/s and may fall behind by that much, whatever it sent before */
+        deadline += (double)r * 1000.0 / RL_SERVER_BODY_BYTES_PER_S;
+        const double most = mono_ms() + (double)cfg->body_grace_ms;
+        if (deadline > most) deadline = most;
     }
     body[body_len] = '\0';
     req->body = body;
@@ -1685,9 +1902,11 @@ typedef struct {
     char *const *stops;
     uint32_t stop_count;
     int stop_matched;  /* a stop sequence ended the completion */
-    int tools_on;      /* dev59: the request has tools: <tool_call> switches the rest of the output to capture */
+    int tools_on;      /* dev59: the request has tools: the <tool_call> of a call switches the rest of the output to capture */
     int capturing;
-    sb calls;          /* the output from the first <tool_call> on */
+    sb calls;          /* the output from the first <tool_call> that a call follows on */
+    int tool_format;   /* dev89: what follows the marker of a call: RL_TOOLS_JSON or an XML format */
+    size_t scan_from;  /* dev89: the marker search in pending starts here, after the markers that were text */
     /* dev86 (Qwen4 with thinking on): the output starts inside the prompt's <think>; up to </think> it goes out as
      * reasoning_content (whitespace around it dropped), then the content starts after the whitespace that follows */
     int thinking;
@@ -1699,8 +1918,10 @@ typedef struct {
     int blk_kind;
     uint32_t blk_index;
     char stop_hit[RL_SERVER_MAX_STOP_BYTES + 1u];   /* the stop sequence that ended the completion */
-    uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and when the client last heard something */
+    uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and the time of the last byte written */
     double last_ms;
+    double checked_ms;                              /* dev88: when sink_emit last asked whether the client is there */
+    const rl_server_result *result;                 /* dev88: the backend's counts, once the request runs */
 } sink_state;
 
 static const char RL_TOOL_OPEN[] = "<tool_call>";
@@ -1709,33 +1930,61 @@ static const char RL_TOOL_CLOSE[] = "</tool_call>";
 
 static int is_space(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
 
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
 static int sse_send(sink_state *s, sb *event) {
     if (event->oom) return 0;
     if (!send_all(s->fd, event->data, event->len)) { s->client_gone = 1; return 0; }
+    s->last_ms = mono_ms();
     return 1;
 }
 
-static void chunk_prefix(sink_state *s, sb *b) {
+/* dev88: the usage objects. Anthropic counts the reused tokens apart from the new ones */
+static void put_a_usage(sb *b, const rl_server_result *r, uint32_t output) {
+    sb_printf(b, "{\"input_tokens\":%u,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":%u,\"output_tokens\":%u}",
+              r->prompt_tokens - r->cached_tokens, r->cached_tokens, output);
+}
+
+static void put_usage(sb *b, const rl_server_result *r) {
+    sb_printf(b, "{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,\"prompt_tokens_details\":{\"cached_tokens\":%u}}",
+              r->prompt_tokens, r->completion_tokens, r->prompt_tokens + r->completion_tokens, r->cached_tokens);
+}
+
+static void chunk_head(sink_state *s, sb *b) {
     sb_puts(b, "data: {\"id\":");
     json_str(b, s->id, strlen(s->id));
     sb_printf(b, ",\"object\":\"chat.completion.chunk\",\"created\":%ld,\"model\":", s->created);
     json_str(b, s->model, strlen(s->model));
-    sb_puts(b, ",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"delta\":");
+    sb_puts(b, ",\"system_fingerprint\":null,\"choices\":[");
+}
+
+static void chunk_prefix(sink_state *s, sb *b) {
+    chunk_head(s, b);
+    sb_puts(b, "{\"index\":0,\"delta\":");
 }
 
 static int sse_headers(sink_state *s) {
     if (s->headers_sent) return 1;
-    static const char head[] =
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-    if (!send_all(s->fd, head, sizeof(head) - 1u)) { s->client_gone = 1; return 0; }
+    char head[256];
+    const int n = snprintf(head, sizeof(head),
+        "HTTP/1.1 200 OK\r\n" ID_HEADERS "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        answering, answering);
+    if (!send_all(s->fd, head, (size_t)n)) { s->client_gone = 1; return 0; }
     s->headers_sent = 1;
     sb b = {0};
-    if (s->anthropic) {   /* the prompt is not counted yet: input_tokens comes with message_delta */
+    if (s->anthropic) {   /* the counts, when the prompt is counted by now (zeros from a ping while queued); message_delta has the final ones */
         sb_puts(&b, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":");
         json_str(&b, s->id, strlen(s->id));
         sb_puts(&b, ",\"type\":\"message\",\"role\":\"assistant\",\"model\":");
         json_str(&b, s->model, strlen(s->model));
-        sb_puts(&b, ",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n");
+        sb_puts(&b, ",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":");
+        const rl_server_result none = {0};
+        put_a_usage(&b, s->result ? s->result : &none, 0);
+        sb_puts(&b, "}}\n\n");
     } else {
         chunk_prefix(s, &b);
         sb_puts(&b, "{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}]}\n\n");
@@ -1832,12 +2081,6 @@ static int think_emit(sink_state *s, const char *bytes, size_t len) {
     return ok;
 }
 
-static double mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
-
 /* dev87: no text yet; an SSE comment (Anthropic: its ping event) once the client has heard nothing for ping_ms */
 static int sse_ping(sink_state *s) {
     if (!s->stream || mono_ms() - s->last_ms < (double)s->ping_ms) return 1;
@@ -1846,7 +2089,6 @@ static int sse_ping(sink_state *s) {
     sb_puts(&b, s->anthropic ? "event: ping\ndata: {\"type\":\"ping\"}\n\n" : ": ping\n\n");
     const int ok = sse_send(s, &b);
     sb_free(&b);
-    s->last_ms = mono_ms();
     return ok;
 }
 
@@ -1858,7 +2100,7 @@ static void sse_error(sink_state *s, int status, const char *message) {
         sb_printf(&b, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":",
                   bad ? "invalid_request_error" : status == 503 ? "overloaded_error" : "api_error");
         json_str(&b, message, strlen(message));
-        sb_puts(&b, "}}\n\n");
+        sb_printf(&b, "},\"request_id\":\"req_%lu\"}\n\n", answering);
     } else {
         sb_puts(&b, "data: {\"error\":{\"message\":");
         json_str(&b, message, strlen(message));
@@ -1869,9 +2111,35 @@ static void sse_error(sink_state *s, int status, const char *message) {
     sb_free(&b);
 }
 
+/* The client gave up: closed or reset its side (dev88: also one that only shut down its sending side). A queued one is skipped
+ * instead of generating for nobody; a running one stops the generation (sink_emit). */
+static int client_closed(int fd) {
+    struct pollfd p = {fd, POLLIN, 0};
+    if (poll(&p, 1, 0) <= 0) return 0;
+    if (p.revents & (POLLHUP | POLLERR)) return 1;
+    char c;
+    const ssize_t r = recv(fd, &c, 1u, MSG_PEEK | MSG_DONTWAIT);
+    return r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+}
+
+/* dev89: is a call written after <tool_call>? 1 yes, 0 the bytes do not say yet, -1 no: the marker is text */
+static int call_follows(const char *p, size_t n, int format) {
+    static const char xml[] = "<function=";
+    while (n && is_space(*p)) p++, n--;
+    if (!n) return 0;
+    if (format == RL_TOOLS_JSON) return *p == '{' ? 1 : -1;
+    const size_t m = sizeof(xml) - 1u;
+    if (memcmp(p, xml, n < m ? n : m) != 0) return -1;
+    return n < m ? 0 : 1;
+}
+
 static int sink_emit(void *user, const char *bytes, size_t len) {
     sink_state *s = (sink_state *)user;
     if (s->stop_matched) return 0;
+    if (!s->client_gone) {   /* dev88: also where nothing is written for a long time: no stream, a tool call being captured */
+        const double now = mono_ms();
+        if (now - s->checked_ms >= 250.0) { s->checked_ms = now; s->client_gone = client_closed(s->fd); }
+    }
     if (s->client_gone || (s->stop && *s->stop)) { s->stopped = 1; return 0; }
     if (!len && s->ping_ms) return sse_ping(s);
     if (s->thinking) return think_emit(s, bytes, len);
@@ -1880,17 +2148,31 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
         if (!len) return 1;
         s->skip_ws = 0;
     }
-    if (s->capturing) { sb_put(&s->calls, bytes, len); return !s->calls.oom; }
+    if (s->capturing) {   /* nothing goes out until the call is whole (dev88: but the ping, or the client gives up) */
+        sb_put(&s->calls, bytes, len);
+        return s->calls.oom ? 0 : s->ping_ms ? sse_ping(s) : 1;
+    }
     sb_put(&s->pending, bytes, len);
     if (s->pending.oom) return 0;
-    size_t k = s->pending.len;
+    size_t k = s->pending.len, scan = s->pending.len;   /* scan: how far stop sequences are looked for */
+    int undecided = 0;   /* dev89: a marker, and the bytes after it do not say yet whether a call follows */
     if (s->tools_on) {
         char *marker[1] = {(char *)RL_TOOL_OPEN};
-        size_t tcut = 0, scut = SIZE_MAX;
-        const int found = rl_stop_scan(s->pending.data, s->pending.len, marker, 1u, &tcut);
-        const int stop_first = s->stop_count && rl_stop_scan(s->pending.data, s->pending.len, s->stops, s->stop_count, &scut) &&
-                               scut < tcut;
-        if (found && !stop_first) {
+        size_t tcut = 0, whole = 0;
+        int found, stop_first, follows;
+        for (;;) {
+            size_t scut = SIZE_MAX;
+            found = rl_stop_scan(s->pending.data + s->scan_from, s->pending.len - s->scan_from, marker, 1u, &tcut);
+            tcut += s->scan_from;
+            /* dev88: a stop sequence comes first when it is complete before the marker is, or with it and began before it */
+            whole = tcut + sizeof(RL_TOOL_OPEN) - 1u;
+            stop_first = found && s->stop_count && (rl_stop_scan(s->pending.data, whole - 1u, s->stops, s->stop_count, &scut) ||
+                         (rl_stop_scan(s->pending.data, whole, s->stops, s->stop_count, &scut) && scut < tcut));
+            follows = found && !stop_first ? call_follows(s->pending.data + whole, s->pending.len - whole, s->tool_format) : 0;
+            if (follows >= 0) break;
+            s->scan_from = whole;   /* dev89: the marker is text; the next one */
+        }
+        if (found && !stop_first && follows) {
             /* the content before the call, without the one newline the template puts back between them: a model that
              * leaves a blank line (".\n\n<tool_call>", Qwen3-Next does) keeps ".\n", so the turn renders back
              * exactly as written and the next request reuses the state (dev59b) */
@@ -1902,15 +2184,21 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
             s->pending.len = 0;
             return ok && !s->calls.oom;
         }
-        if (tcut < k) k = tcut;   /* a partial <tool_call> is held back */
+        /* dev89: the stop sequences behind an undecided marker wait with it; one that ends with the marker must not count
+         * before the call does, so its last byte is left out */
+        undecided = found && !stop_first;
+        if (undecided) scan = whole - 1u;
+        if (tcut < k) k = tcut;   /* a partial or an undecided <tool_call> is held back */
     }
     if (s->stop_count) {
         size_t cut = 0;
-        if (rl_stop_scan(s->pending.data, s->pending.len, s->stops, s->stop_count, &cut)) {
+        if (rl_stop_scan(s->pending.data, scan, s->stops, s->stop_count, &cut)) {
             /* the text before the stop sequence is complete UTF-8 (the stop sequence starts a character) */
             s->stop_matched = 1;
+            const char *hit = NULL;   /* of two that begin here the shorter one was complete first */
             for (uint32_t i = 0; i < s->stop_count; ++i)
-                if (strncmp(s->pending.data + cut, s->stops[i], strlen(s->stops[i])) == 0) { snprintf(s->stop_hit, sizeof(s->stop_hit), "%s", s->stops[i]); break; }
+                if (strncmp(s->pending.data + cut, s->stops[i], strlen(s->stops[i])) == 0 && (!hit || strlen(s->stops[i]) < strlen(hit))) hit = s->stops[i];
+            if (hit) snprintf(s->stop_hit, sizeof(s->stop_hit), "%s", hit);
             const int ok = sink_out(s, s->pending.data, cut);
             s->pending.len = 0;
             (void)ok;
@@ -1920,11 +2208,14 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
     }
     if (s->tools_on) while (k && is_space(s->pending.data[k - 1u])) k--;   /* whitespace may precede a call */
     const size_t u = rl_utf8_complete_prefix(s->pending.data, k);
-    if (!u) return 1;
-    const int ok = sink_out(s, s->pending.data, u);
-    memmove(s->pending.data, s->pending.data + u, s->pending.len - u);
-    s->pending.len -= u;
-    return ok;
+    int ok = 1;
+    if (u) {
+        ok = sink_out(s, s->pending.data, u);
+        memmove(s->pending.data, s->pending.data + u, s->pending.len - u);
+        s->pending.len -= u;
+        s->scan_from -= u < s->scan_from ? u : s->scan_from;
+    }
+    return ok && undecided && s->ping_ms ? sse_ping(s) : ok;
 }
 
 /* ------------------------------------------------------------------ dev59: tool calls in the output */
@@ -1933,6 +2224,10 @@ typedef struct {
     char *name;
     char *arguments;   /* JSON text, as the OpenAI API carries it */
 } out_call;
+
+static void out_calls_clear(out_call *calls, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) { free(calls[i].name); free(calls[i].arguments); calls[i].name = calls[i].arguments = NULL; }
+}
 
 typedef struct { char **name; char **arguments; } call_slots;
 
@@ -1950,17 +2245,79 @@ static int out_call_member(jp *j, const char *key, void *user) {
     return jskip(j);
 }
 
-/* The schema type of parameter key of tool name ("string", "integer", ...), or NULL. */
-static const char *param_type(const struct rl_json *tools, const char *name, const char *key) {
+enum { SCHEMA_SILENT = -1, SCHEMA_NOT_TEXT = 0, SCHEMA_TEXT = 1 };
+#define SCHEMA_MAX_HOPS 16u
+#define SCHEMA_MAX_LOOKS (1u << 20)   /* schema members one parameter may cost: circular references multiply through anyOf */
+
+static int spend(uint32_t *looks, size_t n) {
+    if (n > *looks) { *looks = 0; return 0; }
+    *looks -= (uint32_t)n;
+    return 1;
+}
+
+/* Whether a list has a string: the string is, or any when it is NULL. */
+static int list_has(const struct rl_json *list, const char *is) {
+    for (uint32_t i = 0; i < list->count; ++i) if (list->items[i].type == 's' && (!is || strcmp(list->items[i].str, is) == 0)) return 1;
+    return 0;
+}
+
+/* dev89: may a value of schema s be a string? root is the tool's "parameters", where $ref points; hops counts the
+ * references followed to get here, looks what is left of SCHEMA_MAX_LOOKS (none: the rest is silent). */
+static int schema_text(const struct rl_json *s, const struct rl_json *root, uint32_t hops, uint32_t *looks) {
+    if (!s || s->type != 'o' || !spend(looks, 1u + (size_t)s->count)) return SCHEMA_SILENT;
+    const struct rl_json *v = jget(s, "type");
+    if (v && v->type == 's') return strcmp(v->str, "string") == 0;   /* a type decides, whatever stands beside it */
+    if (v && v->type == 'a' && v->count) return spend(looks, v->count) ? list_has(v, "string") : SCHEMA_SILENT;
+    int said = SCHEMA_SILENT;
+    if ((v = jget(s, "const"))) { if (v->type == 's') return SCHEMA_TEXT; said = SCHEMA_NOT_TEXT; }
+    if ((v = jget(s, "enum")) && v->type == 'a' && v->count && spend(looks, v->count)) { if (list_has(v, NULL)) return SCHEMA_TEXT; said = SCHEMA_NOT_TEXT; }
+    if ((v = jget(s, "$ref")) && v->type == 's' && hops < SCHEMA_MAX_HOPS) {
+        const char *in = strncmp(v->str, "#/$defs/", 8) == 0 ? "$defs" : strncmp(v->str, "#/definitions/", 14) == 0 ? "definitions" : NULL;
+        const struct rl_json *defs = in ? jget(root, in) : NULL;
+        if (defs && spend(looks, (size_t)root->count + defs->count + strlen(v->str))) {
+            const int r = schema_text(jget(defs, v->str + strlen(in) + 3u), root, hops + 1u, looks);
+            if (r == SCHEMA_TEXT) return r;
+            if (r == SCHEMA_NOT_TEXT) said = r;
+        }
+    }
+    static const char *const joins[] = {"anyOf", "oneOf", "allOf"};
+    for (uint32_t k = 0; k < 3u; ++k) {
+        if (!(v = jget(s, joins[k])) || v->type != 'a') continue;
+        uint32_t n[3] = {0, 0, 0};   /* branches that are silent, not text, text */
+        for (uint32_t i = 0; i < v->count; ++i) {
+            if (!spend(looks, 1u)) { n[0]++; break; }
+            n[schema_text(&v->items[i], root, hops, looks) + 1]++;
+        }
+        /* allOf: every branch that says anything must allow text. anyOf, oneOf: one that does is enough, and a silent
+         * one leaves it open. */
+        const int r = k == 2u ? (n[1] ? SCHEMA_NOT_TEXT : n[2] ? SCHEMA_TEXT : SCHEMA_SILENT)
+                              : (n[2] ? SCHEMA_TEXT : n[0] || !n[1] ? SCHEMA_SILENT : SCHEMA_NOT_TEXT);
+        if (r == SCHEMA_TEXT) return r;
+        if (r == SCHEMA_NOT_TEXT) said = r;
+    }
+    if (jget(s, "properties") || jget(s, "items") || jget(s, "required") || jget(s, "additionalProperties")) said = SCHEMA_NOT_TEXT;
+    return said;
+}
+
+/* The "parameters" of tool name in the request's tools; NULL when it declares none. */
+static const struct rl_json *tool_params(const struct rl_json *tools, const char *name) {
     for (uint32_t i = 0; tools && i < tools->count; ++i) {
         const struct rl_json *t = &tools->items[i];
         if (jget(t, "function")) t = jget(t, "function");
         const struct rl_json *n = jget(t, "name");
-        if (!n || n->type != 's' || strcmp(n->str, name) != 0) continue;
-        const struct rl_json *ty = jget(jget(jget(jget(t, "parameters"), "properties"), key), "type");
-        return ty && ty->type == 's' ? ty->str : NULL;
+        if (n && n->type == 's' && strcmp(n->str, name) == 0) return jget(t, "parameters");
     }
     return NULL;
+}
+
+/* May the value of parameter key of tool name be text? Also when nothing says so: a parameter or a tool the request does
+ * not declare, an empty schema or one with only a description, a $ref that is circular, too long, missing or of another
+ * form. A chosen difference from llama.cpp, which reads an empty schema as JSON: such a value stays the string the model
+ * wrote, as before dev89. */
+static int param_may_be_text(const struct rl_json *tools, const char *name, const char *key) {
+    const struct rl_json *params = tool_params(tools, name);
+    uint32_t looks = SCHEMA_MAX_LOOKS;
+    return schema_text(jget(jget(params, "properties"), key), params, 0u, &looks) != SCHEMA_NOT_TEXT;
 }
 
 static const char *find(const char *p, const char *end, const char *needle) {
@@ -1969,9 +2326,42 @@ static const char *find(const char *p, const char *end, const char *needle) {
     return NULL;
 }
 
+static int starts(const char *p, const char *end, const char *with) {
+    const size_t n = strlen(with);
+    return (size_t)(end - p) >= n && memcmp(p, with, n) == 0;
+}
+
+#define VALUE_MAX_LOOKS (1u << 24)   /* bytes value_end may scan and compare for all the calls of one answer */
+
+/* dev89: where a value ends: the first </parameter> that another parameter or </function> follows, so that a value can
+ * hold the tag. <KEY> counts only when the tool declares KEY: a value can hold HTML. <tool_call> counts too: this call lost
+ * its closing tags, and parse_xml_call refuses it there instead of taking the next call into the value. The first too when
+ * <function= stands between it and that one: a value that ran on would hold the next call. When none is followed so, or
+ * looks (what is left of VALUE_MAX_LOOKS) runs out, the first: degenerate output costs one scan to it. */
+static const char *value_end(const char *v, const char *end, const struct rl_json *props, uint32_t *looks) {
+    static const char tag[] = "</parameter>";
+    const char *first = find(v, end, tag), *seen = v, *at = first;
+    /* one more than the bytes from tag to tag, or to the end: when nothing is left, not even an adjacent one is looked at */
+    while (spend(looks, (size_t)((at ? at : end) - seen) + 1u) && at) {
+        const char *q = at + sizeof(tag) - 1u;
+        while (q < end && is_space(*q)) q++;
+        if (starts(q, end, "<parameter=") || starts(q, end, "</function>") || starts(q, end, RL_TOOL_OPEN))
+            return find(first, at, "<function=") ? first : at;
+        for (uint32_t i = 0; props && props->type == 'o' && i < props->count && starts(q, end, "<"); ++i) {
+            const char *k = props->keys[i], *t = q + 1;   /* no strlen: a long name costs what matches of it */
+            while (t < end && *k && *t == *k) t++, k++;
+            if (!spend(looks, (size_t)(t - q))) return first;
+            if (!*k && t < end && *t == '>') return find(first, at, "<function=") ? first : at;
+        }
+        seen = at;
+        at = find(at + 1, end, tag);
+    }
+    return first;
+}
+
 /* <function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n...</function> -> name and a JSON object of the values.
- * A value is a JSON string unless the tool's schema gives it another type and it parses as JSON. */
-static int parse_xml_call(const char *p, const char *end, const struct rl_json *tools, out_call *c) {
+ * A value is a JSON string unless the tool's schema leaves no room for text and it parses as JSON. */
+static int parse_xml_call(const char *p, const char *end, const struct rl_json *tools, uint32_t *looks, out_call *c) {
     while (p < end && is_space(*p)) p++;
     if (!(end - p > 10 && memcmp(p, "<function=", 10) == 0)) return 0;
     p += 10;
@@ -1980,6 +2370,7 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
     c->name = strndup(p, (size_t)(gt - p));
     if (!c->name) return 0;
     p = gt + 1;
+    const struct rl_json *props = jget(tool_params(tools, c->name), "properties");
     sb a = {0};
     sb_puts(&a, "{");
     uint32_t count = 0;
@@ -1989,7 +2380,7 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
         /* <parameter=KEY>; dev62: also <KEY>, which the 2-bit Qwen3-Coder sometimes writes ("<command>" ...
          * "</parameter>"), closed by </parameter> or </KEY> */
         const int short_form = !(end - p > 11 && memcmp(p, "<parameter=", 11) == 0);
-        if (short_form && !(end - p > 2 && p[0] == '<' && p[1] != '/')) { sb_free(&a); return 0; }
+        if (short_form && (!(end - p > 2 && p[0] == '<' && p[1] != '/') || starts(p, end, RL_TOOL_OPEN))) { sb_free(&a); return 0; }
         p += short_form ? 1 : 11;
         const char *kgt = memchr(p, '>', (size_t)(end - p));
         if (!kgt || kgt == p) { sb_free(&a); return 0; }
@@ -1998,12 +2389,12 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
                 sb_free(&a); return 0;
             }
         char *key = strndup(p, (size_t)(kgt - p));
-        const char *v = kgt + 1, *vend = find(v, end, "</parameter>"), *close_end = vend ? vend + 12 : NULL;
+        const char *v = kgt + 1, *vend = value_end(v, end, props, looks), *close_end = vend ? vend + 12 : NULL;
         if (key && short_form) {
             char tag[80];
             snprintf(tag, sizeof(tag), "</%.70s>", key);
-            const char *alt = find(v, end, tag);
-            if (alt && (!vend || alt < vend)) { vend = alt; close_end = alt + strlen(tag); }
+            const char *alt = find(v, vend ? vend : end, tag);
+            if (alt) { vend = alt; close_end = alt + strlen(tag); }
         }
         if (!key || !vend) { free(key); sb_free(&a); return 0; }
         p = close_end;
@@ -2012,8 +2403,15 @@ static int parse_xml_call(const char *p, const char *end, const struct rl_json *
         if (count++) sb_puts(&a, ", ");
         json_str(&a, key, strlen(key));
         sb_puts(&a, ": ");
-        const char *ty = param_type(tools, c->name, key);
-        struct rl_json *parsed = ty && strcmp(ty, "string") != 0 ? jparse_text(v, (size_t)(vend - v)) : NULL;
+        struct rl_json *parsed = NULL;
+        if (!param_may_be_text(tools, c->name, key)) {   /* dev89: Python's words, when one is the whole value, are JSON's */
+            static const char *const words[3][2] = {{"True", "true"}, {"False", "false"}, {"None", "null"}};
+            const char *text = v;
+            size_t len = (size_t)(vend - v);
+            for (uint32_t i = 0; i < 3u; ++i)
+                if (len == strlen(words[i][0]) && memcmp(text, words[i][0], len) == 0) { text = words[i][1]; len = strlen(text); break; }
+            parsed = jparse_text(text, len);
+        }
         if (parsed) jdump(&a, parsed); else json_str(&a, v, (size_t)(vend - v));
         rl_json_free(parsed);
         free(key);
@@ -2058,7 +2456,7 @@ static char *repair_closers(const char *p, const char *end) {
 
 static int parse_json_call(const char *p, const char *end, out_call *c) {
     char err[8] = {0};
-    jp j = {p, end, 0, err, sizeof(err)};
+    jp j = {p, end, 0, err, sizeof(err), 1};
     call_slots slots = {&c->name, &c->arguments};
     if (!jobject(&j, out_call_member, &slots)) return 0;
     jws(&j);
@@ -2067,32 +2465,64 @@ static int parse_json_call(const char *p, const char *end, out_call *c) {
     return 1;
 }
 
-/* The captured output: one or more <tool_call>...</tool_call> blocks and nothing else. 0 when it is not that. */
-static int parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, uint32_t *count) {
-    const char *p = text, *end = text + len;
-    *count = 0;
+/* dev89: where the call that begins at p (after <tool_call>) ends, or NULL. A </tool_call> inside a value does not end
+ * it: XML ends at the one </function> stands before, JSON at the one after its value. Else the first one. An XML call
+ * never runs past a <function= that follows its first </tool_call>: without its </function> it would swallow that call. */
+static const char *call_end(const char *p, const char *end, int xml) {
+    if (xml) {
+        const char *first = find(p, end, RL_TOOL_CLOSE), *next = first ? find(first, end, "<function=") : NULL;
+        for (const char *at = first; at && (!next || at < next); at = find(at + 1, end, RL_TOOL_CLOSE)) {
+            const char *q = at;
+            while (q > p && is_space(q[-1])) q--;
+            if (q - p >= 11 && memcmp(q - 11, "</function>", 11) == 0) return at;
+        }
+        return first;
+    }
+    char err[8] = {0};
+    jp j = {p, end, 0, err, sizeof(err), 1};
+    if (jskip(&j)) {
+        const char *q = j.p;
+        while (q < end && is_space(*q)) q++;
+        if (starts(q, end, RL_TOOL_CLOSE)) return q;
+    }
+    return find(p, end, RL_TOOL_CLOSE);
+}
+
+/* The whole <tool_call>...</tool_call> blocks the captured output begins with: how many (the first ones, up to the limit),
+ * and in *used where the last of these ends. dev89: 0 when a marker of the call syntax stands anywhere after the last whole
+ * one, beyond the limit or not: nothing escapes a marker inside a value, so broken framing after a call is the only sign
+ * that the call was cut short or only quoted, and none of the answer's calls may run then. */
+static uint32_t parse_tool_calls(const char *text, size_t len, int format, const struct rl_json *tools, out_call *calls, size_t *used) {
+    static const char *const markers[] = {RL_TOOL_OPEN, RL_TOOL_CLOSE, "<function=", "</function>", "<parameter=", "</parameter>"};
+    const char *p = text, *end = text + len, *tail = text;
+    const int xml = format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4;
+    uint32_t count = 0, looks = VALUE_MAX_LOOKS;
+    *used = 0;
     for (;;) {
         while (p < end && is_space(*p)) p++;
-        if (p == end) return *count > 0;
-        const size_t ol = sizeof(RL_TOOL_OPEN) - 1u;
-        if ((size_t)(end - p) < ol || memcmp(p, RL_TOOL_OPEN, ol) != 0 || *count >= RL_SERVER_MAX_TOOL_CALLS) return 0;
-        p += ol;
-        const char *close = find(p, end, RL_TOOL_CLOSE);
-        if (!close) return 0;
-        out_call *c = &calls[(*count)++];
-        if (format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4) {
-            if (!parse_xml_call(p, close, tools, c)) return 0;
-        } else if (!parse_json_call(p, close, c)) {
-            free(c->name); free(c->arguments); c->name = c->arguments = NULL;
+        if (!starts(p, end, RL_TOOL_OPEN)) break;
+        p += sizeof(RL_TOOL_OPEN) - 1u;
+        const char *close = call_end(p, end, xml);
+        if (!close) break;
+        out_call c = {0};
+        int ok = xml ? parse_xml_call(p, close, tools, &looks, &c) : parse_json_call(p, close, &c);
+        if (!ok && !xml) {
+            out_calls_clear(&c, 1u);
             const char *s = p;
             while (s < close && is_space(*s)) s++;
             char *fixed = repair_closers(s, close);
-            const int ok = fixed && parse_json_call(fixed, fixed + strlen(fixed), c);
+            ok = fixed && parse_json_call(fixed, fixed + strlen(fixed), &c);
             free(fixed);
-            if (!ok) return 0;
         }
-        p = close + sizeof(RL_TOOL_CLOSE) - 1u;
+        if (!ok) { out_calls_clear(&c, 1u); break; }
+        p = tail = close + sizeof(RL_TOOL_CLOSE) - 1u;
+        if (count == RL_SERVER_MAX_TOOL_CALLS) { out_calls_clear(&c, 1u); continue; }   /* read only to find its end */
+        calls[count++] = c;
+        *used = (size_t)(p - text);
     }
+    for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
+        if (count && find(tail, end, markers[i])) { out_calls_clear(calls, count); count = 0; }
+    return count;
 }
 
 static void put_tool_calls(sb *b, const out_call *calls, uint32_t count, const char *id, int with_index) {
@@ -2141,8 +2571,9 @@ static void a_stream_end(sink_state *s, const out_call *calls, uint32_t n, const
     }
     sb_printf(&b, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"%s\",\"stop_sequence\":", stop_reason);
     if (s->stop_hit[0]) json_str(&b, s->stop_hit, strlen(s->stop_hit)); else sb_puts(&b, "null");
-    sb_printf(&b, "},\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-              r->prompt_tokens, r->completion_tokens);
+    sb_puts(&b, "},\"usage\":");
+    put_a_usage(&b, r, r->completion_tokens);
+    sb_puts(&b, "}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
     sse_send(s, &b);
     sb_free(&b);
 }
@@ -2170,8 +2601,10 @@ static void a_response(int fd, const sink_state *s, const char *model, const out
     }
     sb_printf(&b, "],\"stop_reason\":\"%s\",\"stop_sequence\":", stop_reason);
     if (s->stop_hit[0]) json_str(&b, s->stop_hit, strlen(s->stop_hit)); else sb_puts(&b, "null");
-    sb_printf(&b, ",\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u}}", r->prompt_tokens, r->completion_tokens);
-    if (b.oom) send_anthropic_error(fd, 500, "out of memory"); else send_response(fd, 200, "application/json", b.data, b.len);
+    sb_puts(&b, ",\"usage\":");
+    put_a_usage(&b, r, r->completion_tokens);
+    sb_puts(&b, "}");
+    if (b.oom) send_anthropic_error(fd, 500, "out of memory", ""); else send_response(fd, 200, "application/json", b.data, b.len, "");
     sb_free(&b);
 }
 
@@ -2213,15 +2646,33 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     s.stop = stop;
     s.stops = req.stop;
     s.stop_count = req.stop_count;
+    const int include_usage = req.include_usage;
     s.tools_on = req.tools != NULL;
+    s.tool_format = backend->tool_format;
     if (backend->tool_format == RL_TOOLS_QWEN4) {   /* dev86: an effort the template refuses is the backend's 400 */
         const char *effort = rl_server_qwen4_effort(&req, NULL, 0);
         s.thinking = effort && strcmp(effort, "off") != 0;
     }
+    /* dev89: the prompt ends in the opening of the named tool's call, so the output goes on inside it */
+    const int forced = backend->tool_format == RL_TOOLS_QWEN4 && req.forced_tool;
+    size_t opening = 0;   /* the bytes of s.calls the model did not write */
+    if (forced) {
+        s.thinking = 0;
+        s.capturing = 1;
+        sb_printf(&s.calls, "%s\n<function=%s>\n", RL_TOOL_OPEN, req.forced_tool);
+        opening = s.calls.len;
+    }
 
     rl_server_result result = {0};
     int status = 500;
+    s.result = &result;
+    const double waited = mono_ms() - job->queued_ms;   /* dev89: since the request was read, an idle reload included */
     const int ok = backend->generate(backend->ctx, &req, sink_emit, &s, &result, &status, error, sizeof(error));
+
+    /* dev88: the server's own stop flag cut the answer (stopped is not set after a stop sequence matched): an error, not a
+     * finished answer. What was held back and a half-written tool call are not sent */
+    const int cut = ok && s.stopped && !s.client_gone;
+    if (cut) { s.pending.len = 0; s.capturing = 0; }
 
     /* flush a held-back tail: a partial stop-sequence prefix, or incomplete UTF-8 (escaped as U+FFFD); dev86: in a
      * thinking section that never closed, the reasoning (trailing whitespace dropped) */
@@ -2236,36 +2687,73 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         }
         s.pending.len = 0;
     }
-    /* dev59: the captured calls; output that is not a well-formed call goes out as text, nothing is lost */
+    /* dev59: the captured calls; what is not a well-formed call goes out as text, nothing is lost */
     out_call calls[RL_SERVER_MAX_TOOL_CALLS];
     memset(calls, 0, sizeof(calls));
     uint32_t call_count = 0;
     if (ok && s.capturing && !s.client_gone) {
-        if (!parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &call_count)) {
-            /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
-            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %.*s\n", request_no,
-                    s.calls.len, (int)(s.calls.len < 2000u ? s.calls.len : 2000u), s.calls.data);
-            for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
-            memset(calls, 0, sizeof(calls));
+        size_t used = 0, cut_at = 0, white = 0;
+        call_count = parse_tool_calls(s.calls.data, s.calls.len, backend->tool_format, req.tools, calls, &used);
+        /* dev89: what follows the calls is content. Stop sequences, not looked at while a call is captured,
+         * cut it */
+        const char *rest = s.calls.data + used;
+        size_t n = s.calls.len - used;
+        if (call_count && rl_stop_scan(rest, n, s.stops, s.stop_count, &cut_at)) n = cut_at;
+        while (white < n && is_space(rest[white])) white++;
+        /* an agent must not run the first of two calls when max_tokens cut the second: all of it is text then */
+        if (call_count && white < n && result.finish_length) {
+            out_calls_clear(calls, call_count);
             call_count = 0;
-            sink_out(&s, s.calls.data, s.calls.len);
         }
+        /* a forced request gets the same rules, then only its first call: being forced makes no cut value safer */
+        const uint32_t more = forced && call_count ? call_count - 1u : 0u;
+        if (more) { out_calls_clear(calls + 1, more); call_count = 1; }
+        sb line = {0};
+        if (!call_count) {
+            /* dev62: the model wrote <tool_call> but not a well-formed call; what it wrote goes to the client as text */
+            fprintf(stderr, "[redlite-server] request %lu: unparsed tool call (%zu bytes, sent as text): %s\n", request_no,
+                    s.calls.len, log_text(&line, s.calls.data, s.calls.len < 2000u ? s.calls.len : 2000u));
+            if (s.calls.len > opening) sink_out(&s, s.calls.data + opening, s.calls.len - opening);
+        } else if (forced) {
+            if (more || white < n) fprintf(stderr, "[redlite-server] request %lu: %u more tool call(s) and %zu bytes after the forced call not sent: %s\n",
+                    request_no, more, n, log_text(&line, rest, n < 2000u ? n : 2000u));
+        } else if (white < n) {
+            fprintf(stderr, "[redlite-server] request %lu: %zu bytes after %u tool call(s) sent as text: %s\n", request_no,
+                    n, call_count, log_text(&line, rest, n < 2000u ? n : 2000u));
+            sink_out(&s, rest, n);
+        }
+        sb_free(&line);
     }
     if (s.anthropic) { for (uint32_t i = 0; i < call_count; ++i) a_normalize_input(&calls[i]); if (call_count) s.stop_hit[0] = '\0'; }
     rl_chat_request_free(&req);
     const char *finish = call_count ? "tool_calls" : result.finish_length && !s.stop_matched ? "length" : "stop";
     const char *a_reason = call_count ? "tool_use" : s.stop_matched ? "stop_sequence" : result.finish_length ? "max_tokens" : "end_turn";
 
+    /* dev89: the end of the request's line, after what REQ of scripts/dev/agent_eval.py stops at */
+    char times[256];
+    const int timed = snprintf(times, sizeof(times), " queued_ms=%.0f prefill_ms=%.0f decode_ms=%.0f", waited,
+                               result.prefill_ms, result.decode_ms);
+    if (result.drafts1)
+        snprintf(times + timed, sizeof(times) - (size_t)timed, " drafts=%u,%u kept=%u,%u", result.drafts1, result.drafts2,
+                 result.kept1, result.kept2);
+
     if (!ok) {
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
-        fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, error);
+        sb line = {0};
+        fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, log_text(&line, error, strlen(error)));
+        sb_free(&line);
         if (s.stream && s.headers_sent) {
-            sse_error(&s, status, error);
+            if (!s.client_gone) sse_error(&s, status, error);
         } else if (!s.client_gone) {
-            send_api_error(fd, status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500, error, s.anthropic);
+            const int sent = status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500;
+            send_api_error(fd, sent, error, s.anthropic, sent == 500 ? NO_RETRY : "");
         }
     } else if (s.client_gone) {
-        fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens\n", request_no, result.completion_tokens);
+        fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens%s\n", request_no, result.completion_tokens,
+                times);
+    } else if (cut) {   /* the words a queued request gets */
+        if (s.headers_sent) sse_error(&s, 503, "server is shutting down");
+        else send_api_error(fd, 503, "server is shutting down", s.anthropic, "");
     } else if (s.anthropic) {
         if (s.stream) a_stream_end(&s, calls, call_count, a_reason, &result);
         else a_response(fd, &s, backend->model_id, calls, call_count, a_reason, &result);
@@ -2282,9 +2770,16 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         if (sse_headers(&s)) {
             sb b = {0};
             chunk_prefix(&s, &b);
-            sb_printf(&b, "{},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,"
-                "\"prompt_tokens_details\":{\"cached_tokens\":%u}}}\n\ndata: [DONE]\n\n",
-                finish, result.prompt_tokens, result.completion_tokens, result.prompt_tokens + result.completion_tokens, result.cached_tokens);
+            sb_printf(&b, "{},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":", finish);
+            put_usage(&b, &result);
+            sb_puts(&b, "}\n\n");
+            if (include_usage) {   /* dev88: the chunk without choices the OpenAI SDKs ask for */
+                chunk_head(&s, &b);
+                sb_puts(&b, "],\"usage\":");
+                put_usage(&b, &result);
+                sb_puts(&b, "}\n\n");
+            }
+            sb_puts(&b, "data: [DONE]\n\n");
             sse_send(&s, &b);
             sb_free(&b);
         }
@@ -2299,19 +2794,19 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         else json_str(&b, s.text.data ? s.text.data : "", s.text.len);
         if (s.reasoning.len) { sb_puts(&b, ",\"reasoning_content\":"); json_str(&b, s.reasoning.data, s.reasoning.len); }
         if (call_count) { sb_puts(&b, ",\"tool_calls\":"); put_tool_calls(&b, calls, call_count, id, 0); }
-        sb_printf(&b, "},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,"
-            "\"prompt_tokens_details\":{\"cached_tokens\":%u}}}",
-            finish, result.prompt_tokens, result.completion_tokens, result.prompt_tokens + result.completion_tokens, result.cached_tokens);
-        if (b.oom) send_json_error(fd, 500, "out of memory");
-        else send_response(fd, 200, "application/json", b.data, b.len);
+        sb_printf(&b, "},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":", finish);
+        put_usage(&b, &result);
+        sb_puts(&b, "}");
+        if (b.oom) send_json_error(fd, 500, "out of memory", "");
+        else send_response(fd, 200, "application/json", b.data, b.len, "");
         sb_free(&b);
     }
     if (ok && !s.client_gone) {
-        fprintf(stderr, "[redlite-server] request %lu: prompt=%u cached=%u completion=%u finish=%s%s%s\n", request_no,
+        fprintf(stderr, "[redlite-server] request %lu: prompt=%u cached=%u completion=%u finish=%s%s%s%s\n", request_no,
             result.prompt_tokens, result.cached_tokens, result.completion_tokens, finish,
-            s.stop_matched ? " (stop sequence)" : "", s.stopped ? " (shutdown)" : "");
+            s.stop_matched ? " (stop sequence)" : "", s.stopped ? " (shutdown)" : "", times);
     }
-    for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) { free(calls[i].name); free(calls[i].arguments); }
+    out_calls_clear(calls, call_count);
     sb_free(&s.pending);
     sb_free(&s.text);
     sb_free(&s.calls);
@@ -2324,6 +2819,7 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     chat_job *head, *tail;
+    chat_job *held;       /* dev88, under mu: the head, while the worker uses it for a load without mu */
     uint32_t waiting;     /* queued, not yet started */
     uint32_t running;     /* workers inside a generation */
     int closing;
@@ -2331,28 +2827,25 @@ typedef struct {
     volatile sig_atomic_t *stop;
     uint32_t workers;
     uint32_t ping_ms;
+    pthread_cond_t idle;                     /* dev88: signalled when the last reader leaves */
+    uint32_t readers;                        /* under mu: connections being read */
+    int loaded;                              /* dev88, under mu: the backend's model is open (always without idle_unload_s) */
+    double idle_since;                       /* under mu: the start, or the end of the last request */
+    uint32_t idle_unload_s;
 } chat_queue;
 
 static void close_client(int fd) {
+    /* dev88: what has arrived and was not read (the body of a GET) would reset the connection and lose the answer */
+    char unread[16384];
+    for (int i = 0; i < 64 && recv(fd, unread, sizeof(unread), MSG_DONTWAIT) > 0; ++i) {}
     shutdown(fd, SHUT_WR);
     close(fd);
-}
-
-/* A queued client that gave up (closed its socket) is skipped instead of generating for nobody. */
-static int client_closed(int fd) {
-    struct pollfd p = {fd, POLLIN, 0};
-    if (poll(&p, 1, 0) <= 0) return 0;
-    if (p.revents & (POLLHUP | POLLERR)) return 1;
-    char c;
-    const ssize_t r = recv(fd, &c, 1u, MSG_PEEK | MSG_DONTWAIT);
-    return r == 0;
 }
 
 /* A queued streaming request hears the headers and pings too. Called by the accepting thread. A job in the list belongs
  * to no worker, and a worker takes it only under mu: one writer per socket. The writes do not block (a client whose
  * buffer is full is dropped), so mu is never held on a slow client and the accepting thread never stalls.
- * ponytail: a request read slowly on the accepting thread delays these pings (read_timeout_s per read); a thread of
- * their own if that ever nears a client's silence limit. */
+ * Requests are read on other threads (start_reader), so nothing a client does delays these pings. */
 static void ping_queued(chat_queue *q) {
     pthread_mutex_lock(&q->mu);
     for (chat_job *job = q->head; job; job = job->next) {
@@ -2360,31 +2853,118 @@ static void ping_queued(chat_queue *q) {
         const int flags = fcntl(job->fd, F_GETFL);
         if (flags < 0 || fcntl(job->fd, F_SETFL, flags | O_NONBLOCK) < 0) continue;
         job_sink_init(job, q->backend->model_id, q->ping_ms);
+        answering = job->request_no;
         sse_ping(&job->sink);
         fcntl(job->fd, F_SETFL, flags);
     }
     pthread_mutex_unlock(&q->mu);
 }
 
+/* dev88: under mu, takes the requests whose client has left off the queue and returns them as a list; the caller frees them
+ * after unlocking (drop_left). Not the head during an idle reload: the worker holds a pointer to it without mu, so freeing
+ * it here would be a use after free. The worker looks at that client itself when the load ends. */
+static chat_job *sweep_left(chat_queue *q) {
+    chat_job *left = NULL, *last = NULL;
+    for (chat_job **at = &q->head; *at;) {
+        chat_job *job = *at;
+        if (job != q->held && (job->sink.client_gone || client_closed(job->fd))) {
+            *at = job->next;
+            job->next = left;
+            left = job;
+            q->waiting--;
+        } else {
+            last = job;
+            at = &job->next;
+        }
+    }
+    q->tail = last;
+    return left;
+}
+
+static void drop_left(chat_job *left) {
+    while (left) {
+        chat_job *job = left;
+        left = job->next;
+        fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
+        rl_chat_request_free(&job->req);
+        close_client(job->fd);
+        free(job);
+    }
+}
+
+/* under mu: queue_max may wait behind the running ones */
+static int queue_full(const chat_queue *q, uint32_t limit) {
+    return q->waiting > limit || (q->waiting == limit && q->running >= q->workers);
+}
+
+/* waits for at most ms (CLOCK_REALTIME, the only clock pthread_cond_timedwait has on macOS: a clock change makes a wait
+ * shorter or longer once, so the caller looks at mono_ms() again) */
+static void cond_wait_ms(pthread_cond_t *cv, pthread_mutex_t *mu, double ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)(ms * 1e6) + 1;
+    until.tv_sec += until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_cond_timedwait(cv, mu, &until);
+}
+
 static void *chat_worker(void *user) {
     chat_queue *q = (chat_queue *)user;
+    const rl_server_backend *be = q->backend;
+    uint32_t unloads = 0;
     for (;;) {
+        char why[512] = "";
         pthread_mutex_lock(&q->mu);
-        while (!q->head && !q->closing) pthread_cond_wait(&q->cv, &q->mu);
+        while (!q->head && !q->closing) {
+            if (!q->idle_unload_s || !q->loaded) { pthread_cond_wait(&q->cv, &q->mu); continue; }
+            const double left = q->idle_since + q->idle_unload_s * 1000.0 - mono_ms();
+            if (left > 0.0) { cond_wait_ms(&q->cv, &q->mu, left < 1000.0 ? left : 1000.0); continue; }
+            q->loaded = 0;   /* /health says so from here; a request that arrives now waits in the queue */
+            pthread_mutex_unlock(&q->mu);
+            be->unload(be->ctx);
+            fprintf(stderr, "[redlite-server] model unloaded after %u s without a request (%u since start)\n", q->idle_unload_s, ++unloads);
+            pthread_mutex_lock(&q->mu);
+        }
         chat_job *job = q->head;
         if (!job) { pthread_mutex_unlock(&q->mu); break; }
+        if (!q->loaded && !(q->stop && *q->stop) && !job->sink.client_gone && !client_closed(job->fd)) {
+            /* the job stays at the head meanwhile (one worker: nobody else takes it), so ping_queued reaches its client */
+            q->held = job;
+            pthread_mutex_unlock(&q->mu);
+            const double t0 = mono_ms();
+            const int ok = be->load(be->ctx, why, sizeof(why));
+            if (ok) fprintf(stderr, "[redlite-server] model loaded again in %.0f ms\n", mono_ms() - t0);
+            else {
+                sb line = {0};
+                fprintf(stderr, "[redlite-server] model load failed: %s\n", log_text(&line, why, strlen(why)));
+                sb_free(&line);
+            }
+            pthread_mutex_lock(&q->mu);
+            q->loaded = ok;
+            q->held = NULL;
+        }
+        const int loaded = q->loaded;
         q->head = job->next;
         if (!q->head) q->tail = NULL;
         q->waiting--;
         q->running++;
         pthread_mutex_unlock(&q->mu);
+        answering = job->request_no;
 
         if (q->stop && *q->stop) {
+            fprintf(stderr, "[redlite-server] request %lu: not answered, the server is shutting down\n", job->request_no);
             if (job->sink.headers_sent) sse_error(&job->sink, 503, "server is shutting down");
-            else send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic);
+            else send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic, "");
             rl_chat_request_free(&job->req);
         } else if (job->sink.client_gone || client_closed(job->fd)) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
+            rl_chat_request_free(&job->req);
+        } else if (!loaded) {
+            /* not the reason: a loader's message can hold the path of the model */
+            static const char msg[] = "the model could not be loaded (the reason is in the server's log)";
+            fprintf(stderr, "[redlite-server] request %lu: the model could not be loaded\n", job->request_no);
+            if (job->sink.headers_sent) sse_error(&job->sink, 500, msg);
+            else send_api_error(job->fd, 500, msg, job->req.anthropic, NO_RETRY);
             rl_chat_request_free(&job->req);
         } else {
             run_chat(job, q->backend, q->stop, q->ping_ms);
@@ -2393,43 +2973,166 @@ static void *chat_worker(void *user) {
         free(job);
         pthread_mutex_lock(&q->mu);
         q->running--;
+        q->idle_since = mono_ms();
         pthread_mutex_unlock(&q->mu);
     }
     return NULL;
+}
+
+/* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
+/* dev88: at most RL_SERVER_LOG_LINES refusal lines in RL_SERVER_LOG_WINDOW_MS; the next one written says how many were
+ * dropped. Called from the accepting thread and the readers. */
+static void log_refusal(const char *line) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static double since = -RL_SERVER_LOG_WINDOW_MS;
+    static unsigned long lines, dropped;
+    pthread_mutex_lock(&mu);
+    const double now = mono_ms();
+    if (now - since >= RL_SERVER_LOG_WINDOW_MS) { since = now; lines = 0; }
+    if (lines >= RL_SERVER_LOG_LINES) dropped++;
+    else {
+        lines++;
+        if (dropped) fprintf(stderr, "[redlite-server] refused %s (request %lu) (%lu refusal lines dropped)\n", line, answering, dropped);
+        else fprintf(stderr, "[redlite-server] refused %s (request %lu)\n", line, answering);
+        dropped = 0;
+    }
+    pthread_mutex_unlock(&mu);
+}
+
+static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic, const char *extra) {
+    sb b = {0};
+    const char *method = req->method[0] ? req->method : "-", *path = req->path[0] ? req->path : "-";
+    size_t path_len = strlen(path);
+    if (path_len > RL_SERVER_LOG_PATH) {   /* not inside a UTF-8 sequence */
+        path_len = RL_SERVER_LOG_PATH;
+        while (path_len && ((unsigned char)path[path_len] & 0xc0u) == 0x80u) path_len--;
+    }
+    log_text(&b, method, strlen(method));
+    sb_puts(&b, " ");
+    log_text(&b, path, path_len);
+    sb_printf(&b, " %d: ", status);
+    log_text(&b, message, strlen(message));
+    if (!b.oom) log_refusal(b.data);
+    sb_free(&b);
+    send_api_error(fd, status, message, anthropic, extra);
+}
+
+/* dev88: one model, as an entry of /v1/models and as the body of GET /v1/models/ID, in both APIs' fields. An answer is cut
+ * only by the room the prompt leaves, so max_completion_tokens is the context. */
+static void put_model(sb *b, const rl_server_backend *be, const rl_server_config *cfg) {
+    sb_puts(b, "{\"id\":");
+    json_str(b, be->model_id, strlen(be->model_id));
+    sb_puts(b, ",\"object\":\"model\",\"created\":0,\"owned_by\":\"redlite\",\"type\":\"model\",\"display_name\":");
+    json_str(b, be->model_id, strlen(be->model_id));
+    sb_printf(b, ",\"created_at\":\"1970-01-01T00:00:00Z\",\"context_length\":%u,\"max_completion_tokens\":%u,\"default_max_tokens\":%u}",
+              be->context, be->context, cfg->default_max_tokens);
+}
+
+/* The status of the answer: 200 with *tokens set, else error holds the message. The length of the rendered prompt is
+ * bounded before it is tokenized: memory and time grow with the prompt, and one far above the context is of no use. */
+static int count_prompt(const rl_server_backend *be, const rl_chat_request *chat, uint32_t *tokens, char *error, size_t cap) {
+    if (be->tool_format != RL_TOOLS_QWEN4 || rl_server_qwen4_effort(chat, NULL, 0)) {   /* else the backend's 400 */
+        char *prompt = rl_server_prompt(chat, be->tool_format);
+        if (!prompt) { set_error(error, cap, "out of memory"); return 500; }
+        const size_t len = strlen(prompt), per_context = (size_t)be->context * RL_SERVER_COUNT_BYTES_PER_TOKEN;
+        const size_t most = per_context > RL_SERVER_COUNT_MIN_BYTES ? per_context : RL_SERVER_COUNT_MIN_BYTES;
+        free(prompt);
+        if (len > most) {
+            set_error(error, cap, "the prompt has %zu bytes; count_tokens takes at most %zu (%u bytes per token of the context, at least 1 MiB)",
+                      len, most, RL_SERVER_COUNT_BYTES_PER_TOKEN);
+            return 413;
+        }
+    }
+    int status = 500;
+    if (be->count_tokens(be->ctx, chat, tokens, &status, error, cap)) return 200;
+    return status == 400 ? 400 : 500;
+}
+
+/* dev88: POST /v1/messages/count_tokens, on the reader thread that read the request, so it answers during a generation.
+ * At most cfg->readers at once. What it touches beside a generation and the other counts: its own request, backend fields
+ * set before rl_server_run, and the renderer and tokenizer, which keep no shared buffer or cache (the tokenizer is const
+ * after creation and allocates per call). */
+static void answer_count(int fd, const http_request *req, const rl_server_backend *backend) {
+    rl_chat_request chat;
+    char error[512] = {0};
+    int status = 400;
+    uint32_t tokens = 0;
+    if (messages_parse(req->body, req->body_len, &chat, 1, error, sizeof(error))) {
+        status = count_prompt(backend, &chat, &tokens, error, sizeof(error));
+        rl_chat_request_free(&chat);
+    }
+    if (status == 200) {
+        char out[48];
+        const int n = snprintf(out, sizeof(out), "{\"input_tokens\":%u}", tokens);
+        send_response(fd, 200, "application/json", out, (size_t)n, "");
+    } else {
+        refuse(fd, req, status, error, 1, "");
+    }
 }
 
 static void handle_connection(int fd, const rl_server_config *cfg, const rl_server_backend *backend,
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
     http_request req;
-    const int status = read_request(fd, &req, cfg->api_key, msg, sizeof(msg));
-    /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked) */
-    const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0;
+    answering = request_no;
+    const int status = read_request(fd, &req, cfg, q->stop, msg, sizeof(msg));
+    /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked);
+     * dev88: /v1/models does for a client that says it is Anthropic's */
+    const int models = strncmp(req.path, "/v1/models", 10) == 0 && (!req.path[10] || req.path[10] == '/');
+    const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0 ||
+                     (models && req.anthropic_version);
     if (status < 0) { close_client(fd); return; }
-    if (status > 0) { send_api_error(fd, status, msg, anth); close_client(fd); return; }
+    if (status > 0) { refuse(fd, &req, status, msg, anth, ""); close_client(fd); return; }
 
     if (strcmp(req.path, "/health") == 0 || strcmp(req.path, "/v1/health") == 0) {
-        if (strcmp(req.method, "GET") != 0) send_json_error(fd, 405, "use GET");
-        else send_response(fd, 200, "application/json", "{\"status\":\"ok\"}", 15u);
-    } else if (strcmp(req.path, "/v1/models") == 0) {
-        if (strcmp(req.method, "GET") != 0) send_json_error(fd, 405, "use GET");
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth, "");
         else {
+            pthread_mutex_lock(&q->mu);
+            const uint32_t queued = q->waiting;
+            const int running = q->running > 0, loaded = q->loaded;
+            pthread_mutex_unlock(&q->mu);
             sb b = {0};
-            sb_puts(&b, "{\"object\":\"list\",\"data\":[{\"id\":");
+            sb_puts(&b, "{\"status\":\"ok\",\"version\":");
+            json_str(&b, backend->version, strlen(backend->version));
+            sb_puts(&b, ",\"model\":");
             json_str(&b, backend->model_id, strlen(backend->model_id));
-            sb_puts(&b, ",\"object\":\"model\",\"created\":0,\"owned_by\":\"redlite\"}]}");
-            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
+            sb_printf(&b, ",\"context\":%u,\"loaded\":%s,\"queued\":%u,\"running\":%s}", backend->context, loaded ? "true" : "false",
+                      queued, running ? "true" : "false");
+            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len, "");
             sb_free(&b);
         }
-    } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {   /* the backend interface has no tokenizer */
-        send_anthropic_error(fd, 404, "count_tokens is not supported");
+    } else if (models) {
+        const char *id = req.path[10] ? req.path + 11 : NULL;   /* dev88: GET /v1/models/ID, compared as sent */
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth, "");
+        else if (id && strcmp(id, backend->model_id) != 0) {
+            char missing[320];
+            snprintf(missing, sizeof(missing), "model \"%.80s\" not found", id);
+            refuse(fd, &req, 404, missing, anth, "");
+        } else {
+            sb b = {0};
+            if (!id) sb_puts(&b, "{\"object\":\"list\",\"data\":[");
+            put_model(&b, backend, cfg);
+            if (!id) {
+                sb_puts(&b, "],\"first_id\":");
+                json_str(&b, backend->model_id, strlen(backend->model_id));
+                sb_puts(&b, ",\"last_id\":");
+                json_str(&b, backend->model_id, strlen(backend->model_id));
+                sb_puts(&b, ",\"has_more\":false}");
+            }
+            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len, "");
+            sb_free(&b);
+        }
+    } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {
+        if (!backend->count_tokens) refuse(fd, &req, 404, "count_tokens is not supported", 1, "");
+        else if (strcmp(req.method, "POST") != 0) refuse(fd, &req, 405, "use POST", 1, "");
+        else answer_count(fd, &req, backend);
     } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
-        if (strcmp(req.method, "POST") != 0) { send_api_error(fd, 405, "use POST", anth); free(req.body); close_client(fd); return; }
+        if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth, ""); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));
         char error[512] = {0};
-        if (!job) { send_api_error(fd, 500, "out of memory", anth); free(req.body); close_client(fd); return; }
+        if (!job) { refuse(fd, &req, 500, "out of memory", anth, ""); free(req.body); close_client(fd); return; }
         if (!(anth ? rl_messages_request_parse : rl_chat_request_parse)(req.body, req.body_len, &job->req, error, sizeof(error))) {
-            send_api_error(fd, 400, error, anth);
+            refuse(fd, &req, 400, error, anth, "");
             free(job); free(req.body); close_client(fd);
             return;
         }
@@ -2439,7 +3142,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         /* dev87: a Qwen4 request with the effort off takes the model card's non-thinking preset where the config has one;
          * its presence penalty only when the request set no temperature either (a greedy request stays greedy) */
         const char *effort = backend->tool_format == RL_TOOLS_QWEN4 ? rl_server_qwen4_effort(r, NULL, 0) : NULL;
-        const int off = effort && strcmp(effort, "off") == 0;
+        const int off = effort && (strcmp(effort, "off") == 0 || r->forced_tool);   /* dev89: a forced answer has no thinking */
         float presence = cfg->default_presence_penalty;
         if (off && r->temperature < 0.0f && !isnan(cfg->nothinking_presence_penalty)) presence = cfg->nothinking_presence_penalty;
         if (r->temperature < 0.0f) r->temperature = off && cfg->nothinking_temperature >= 0.0f ? cfg->nothinking_temperature : cfg->default_temperature;
@@ -2453,12 +3156,14 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         job->queued_ms = mono_ms();
         pthread_mutex_lock(&q->mu);
         const uint32_t limit = cfg->queue_max;
-        if (q->waiting > limit || (q->waiting == limit && q->running >= q->workers)) {   /* queue_max may wait behind the running ones */
+        chat_job *left = queue_full(q, limit) ? sweep_left(q) : NULL;   /* dev88: a client that left holds no place */
+        if (queue_full(q, limit)) {
             const uint32_t waiting = q->waiting;
             pthread_mutex_unlock(&q->mu);
+            drop_left(left);
             char busy[128];
             snprintf(busy, sizeof(busy), "server busy: %u requests already waiting (--queue %u)", waiting, limit);
-            send_api_error(fd, 503, busy, anth);
+            refuse(fd, &req, 503, busy, anth, "Retry-After: 5\r\n");   /* the SDKs' two retries then take about 10 s */
             rl_chat_request_free(&job->req);
             free(job);
             close_client(fd);
@@ -2470,13 +3175,91 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         q->waiting++;
         pthread_cond_signal(&q->cv);
         pthread_mutex_unlock(&q->mu);
+        drop_left(left);
         if (ahead) fprintf(stderr, "[redlite-server] request %lu queued behind %u\n", request_no, ahead);
         return; /* the worker answers and closes fd */
     } else {
-        send_json_error(fd, 404, "unknown endpoint");
+        refuse(fd, &req, 404, "unknown endpoint", 0, "");
     }
     free(req.body);
     close_client(fd);
+}
+
+/* dev88: requests are read, parsed and answered or queued on a thread per connection, so that the accepting thread never
+ * waits on a client. At most cfg->readers at once. A reader is detached: it gives its place back as its last act, and
+ * rl_server_run waits for all places before it takes anything apart. */
+typedef struct {
+    int fd;
+    const rl_server_config *cfg;
+    const rl_server_backend *backend;
+    chat_queue *q;
+    unsigned long request_no;
+} reader_job;
+
+static void reader_leaves(chat_queue *q) {
+    pthread_mutex_lock(&q->mu);
+    q->readers--;
+    pthread_cond_signal(&q->idle);   /* the accept loop waits for a place, the shutdown for the last one */
+    pthread_mutex_unlock(&q->mu);
+}
+
+static void *reader_main(void *user) {
+    const reader_job r = *(reader_job *)user;
+    free(user);
+    handle_connection(r.fd, r.cfg, r.backend, r.q, r.request_no);
+    reader_leaves(r.q);
+    return NULL;
+}
+
+/* A connection no reader can take is not read: a fixed 503, sent without waiting. */
+static void turn_away(int fd, unsigned long request_no) {
+    answering = request_no;
+    char body[192], out[512];
+    const int len = snprintf(body, sizeof(body), "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":"
+                             "\"server busy: too many requests are being read\"},\"request_id\":\"req_%lu\"}", request_no);
+    const int n = snprintf(out, sizeof(out), "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                           "Content-Length: %d\r\nRetry-After: 1\r\n" ID_HEADERS "Connection: close\r\n\r\n%s",
+                           len, request_no, request_no, body);
+    log_refusal("- - 503: too many requests are being read");
+    (void)send(fd, out, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+    close_client(fd);
+}
+
+/* dev88: called by the accepting thread with a connection pending. While every reader is busy it is left in the listen
+ * backlog: 0 until a reader leaves or reader_wait_ms have passed since there was last a free one (*full_since, 0 while
+ * there is). Each call waits at most 250 ms, so the accept loop keeps its pings and sees *stop. */
+static int reader_ready(const rl_server_config *cfg, chat_queue *q, double *full_since) {
+    const uint32_t most = cfg->readers ? cfg->readers : RL_SERVER_READERS;
+    pthread_mutex_lock(&q->mu);
+    if (q->readers >= most) {
+        if (*full_since == 0.0) *full_since = mono_ms();
+        const double left = *full_since + (double)cfg->reader_wait_ms - mono_ms();
+        if (left > 0.0) cond_wait_ms(&q->idle, &q->mu, left < 250.0 ? left : 250.0);
+    }
+    const int room = q->readers < most;
+    pthread_mutex_unlock(&q->mu);
+    if (room) *full_since = 0.0;
+    return room || mono_ms() >= *full_since + (double)cfg->reader_wait_ms;
+}
+
+/* Called by the accepting thread. */
+static void start_reader(int fd, const rl_server_config *cfg, const rl_server_backend *backend, chat_queue *q,
+                         const pthread_attr_t *attr, unsigned long request_no) {
+    pthread_mutex_lock(&q->mu);
+    const int room = q->readers < (cfg->readers ? cfg->readers : RL_SERVER_READERS);
+    if (room) q->readers++;
+    pthread_mutex_unlock(&q->mu);
+    if (room) {
+        reader_job *r = (reader_job *)malloc(sizeof(*r));
+        pthread_t thread;
+        if (r) {
+            *r = (reader_job){fd, cfg, backend, q, request_no};
+            if (pthread_create(&thread, attr, reader_main, r) == 0) return;
+            free(r);
+        }
+        reader_leaves(q);
+    }
+    turn_away(fd, request_no);
 }
 
 int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap) {
@@ -2522,13 +3305,22 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->nothinking_temperature = cfg->nothinking_top_p = -1.0f;   /* none: the defaults above apply */
     cfg->nothinking_top_k = -1;
     cfg->nothinking_presence_penalty = NAN;
-    cfg->read_timeout_s = 30;
+    cfg->header_ms = 10000;
+    cfg->body_grace_ms = 10000;
+    cfg->drain_nokey_ms = 1000;
+    cfg->drain_ms = 5000;
+    cfg->write_timeout_s = 30;
     cfg->queue_max = 16;
+    cfg->readers = RL_SERVER_READERS;
+    cfg->reader_wait_ms = 1000;
+    cfg->listen_fd = -1;
 }
 
-int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
-                  volatile sig_atomic_t *stop, char *error, size_t error_cap) {
-    signal(SIGPIPE, SIG_IGN);
+int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap) {
+    if (!cfg->host || !*cfg->host) {   /* getaddrinfo would give the wildcard address: an unset shell variable must not open the server */
+        set_error(error, error_cap, "--host is empty: name an address (0.0.0.0 means every interface)");
+        return -1;
+    }
     char port_text[16];
     snprintf(port_text, sizeof(port_text), "%u", (unsigned)cfg->port);
     struct addrinfo hints, *res = NULL;
@@ -2537,19 +3329,36 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
     const int gai = getaddrinfo(cfg->host, port_text, &hints, &res);
-    if (gai != 0) { set_error(error, error_cap, "cannot resolve %s: %s", cfg->host, gai_strerror(gai)); return 0; }
-    int lfd = -1;
+    if (gai != 0) { set_error(error, error_cap, "cannot resolve %s: %s", cfg->host, gai_strerror(gai)); return -1; }
+    int lfd = -1, why = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         lfd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (lfd < 0) continue;
+        if (lfd < 0) { why = errno; continue; }
         const int one = 1;
         setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        if (bind(lfd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(lfd, 64) == 0) break;
+        if (bind(lfd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        why = errno;
         close(lfd);
         lfd = -1;
     }
     freeaddrinfo(res);
-    if (lfd < 0) { set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(errno)); return 0; }
+    if (lfd < 0) set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(why));
+    return lfd;
+}
+
+int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
+                  volatile sig_atomic_t *stop, char *error, size_t error_cap) {
+    int lfd = cfg->listen_fd;
+    const char *refused = !cfg->idle_unload_s ? NULL : !backend->load || !backend->unload ? "this backend cannot unload its model"
+                        : cfg->workers > 1u ? "--idle-unload needs one worker" : NULL;
+    if (refused) { set_error(error, error_cap, "%s", refused); if (lfd >= 0) close(lfd); return 0; }
+    signal(SIGPIPE, SIG_IGN);
+    if (lfd < 0 && (lfd = rl_server_bind(cfg, error, error_cap)) < 0) return 0;
+    if (listen(lfd, 64) != 0) {   /* on Linux a port that two sockets bound shows here */
+        set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(errno));
+        close(lfd);
+        return 0;
+    }
 
     struct sockaddr_storage bound;
     socklen_t bound_len = sizeof(bound);
@@ -2564,10 +3373,17 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     q.ping_ms = cfg->ping_ms;
     q.backend = backend;
     q.stop = stop;
+    q.loaded = 1;
+    q.idle_since = mono_ms();
+    q.idle_unload_s = cfg->idle_unload_s;
     q.workers = cfg->workers ? (cfg->workers < 8u ? cfg->workers : 8u) : 1u;
     pthread_t worker[8];
     uint32_t started = 0;
-    int init_ok = pthread_mutex_init(&q.mu, NULL) == 0 && pthread_cond_init(&q.cv, NULL) == 0;
+    pthread_attr_t reader_attr;
+    int init_ok = pthread_mutex_init(&q.mu, NULL) == 0 && pthread_cond_init(&q.cv, NULL) == 0 &&
+                  pthread_cond_init(&q.idle, NULL) == 0 && pthread_attr_init(&reader_attr) == 0 &&
+                  pthread_attr_setstacksize(&reader_attr, RL_SERVER_READER_STACK) == 0 &&
+                  pthread_attr_setdetachstate(&reader_attr, PTHREAD_CREATE_DETACHED) == 0;
     while (init_ok && started < q.workers && pthread_create(&worker[started], NULL, chat_worker, &q) == 0) started++;
     if (started < q.workers) {
         set_error(error, error_cap, "cannot start the request worker threads");
@@ -2583,29 +3399,34 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     fflush(stdout);
 
     unsigned long request_no = 0;
+    double full_since = 0.0;
     int rc = 1;
     while (!(stop && *stop)) {
         if (q.ping_ms) ping_queued(&q);
         struct pollfd p = {lfd, POLLIN, 0};
         const int pr = poll(&p, 1, 250);
         if (pr < 0 && errno != EINTR) { set_error(error, error_cap, "poll failed: %s", strerror(errno)); rc = 0; break; }
-        if (pr <= 0) continue;
+        if (pr <= 0 || !reader_ready(cfg, &q, &full_since)) continue;
         const int cfd = accept(lfd, NULL, NULL);
         if (cfd < 0) continue;
 #ifdef SO_NOSIGPIPE
         { const int one = 1; setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)); }
 #endif
-        struct timeval tv = {cfg->read_timeout_s > 0 ? cfg->read_timeout_s : 30, 0};
-        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        handle_connection(cfd, cfg, backend, &q, ++request_no);
+        const struct timeval tv = {cfg->write_timeout_s > 0 ? cfg->write_timeout_s : 30, 0};
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        start_reader(cfd, cfg, backend, &q, &reader_attr, ++request_no);
     }
     close(lfd);
-    /* the running generation sees *stop through its sink; queued requests are answered 503 */
+    /* dev88: the readers first: each sees *stop within its 250 ms slice, and they use q and cfg; a count in progress is answered */
     pthread_mutex_lock(&q.mu);
+    while (q.readers) pthread_cond_wait(&q.idle, &q.mu);
+    /* the running generation sees *stop through its sink; queued requests are answered 503 */
     q.closing = 1;
     pthread_cond_broadcast(&q.cv);
     pthread_mutex_unlock(&q.mu);
     for (uint32_t w = 0; w < started; ++w) pthread_join(worker[w], NULL);
+    pthread_attr_destroy(&reader_attr);
+    pthread_cond_destroy(&q.idle);
     pthread_cond_destroy(&q.cv);
     pthread_mutex_destroy(&q.mu);
     return rc;
@@ -2636,7 +3457,7 @@ int rl_server_selftest(char *error, size_t cap) {
     rl_chat_request r;
     char e[256] = {0};
     if (!rl_chat_request_parse(body, strlen(body), &r, e, sizeof(e))) { set_error(error, cap, "valid body rejected: %s", e); return 0; }
-    int ok = r.stream == 1 && r.max_tokens == 12u && r.temperature == 0.0f && r.top_p == 0.5f && r.top_k == 3 && r.min_p == 0.05f &&
+    int ok = r.stream == 1 && r.include_usage == 1 && r.max_tokens == 12u && r.temperature == 0.0f && r.top_p == 0.5f && r.top_k == 3 && r.min_p == 0.05f &&
              r.has_seed && r.seed == 7u && r.message_count == 4u &&
              strcmp(r.messages[0].role, "system") == 0 &&
              strcmp(r.messages[1].content, "Ciao \xC3\xA8 \xF0\x9F\x98\x80\n") == 0 &&
@@ -2716,13 +3537,16 @@ int rl_server_selftest(char *error, size_t cap) {
         rl_chat_request_free(&o);
         if (!ok) { set_error(error, cap, "Anthropic request differs from its OpenAI equivalent"); return 0; }
         const char *bad = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\"}]}]}";
-        if (rl_messages_request_parse(bad, strlen(bad), &a, e, sizeof(e)) || !strstr(e, "images")) { set_error(error, cap, "image block accepted"); return 0; }
+        ok = rl_messages_request_parse(bad, strlen(bad), &a, e, sizeof(e)) &&
+             strcmp(a.messages[0].content, "[image omitted: this server cannot read images]") == 0;
+        rl_chat_request_free(&a);
+        if (!ok) { set_error(error, cap, "image block not replaced"); return 0; }
     }
 
     if (!expect_parse_error("", NULL, error, cap) ||
         !expect_parse_error("{\"messages\":[]}", "at least one", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"function\",\"content\":\"x\"}]}", "role", error, cap) ||
-        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":null}]}", "null", error, cap) ||
+        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":null}]}", "content", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\",\"tool_calls\":[{\"function\":{\"name\":\"f\"}}]}]}", "assistant", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\"}]}", "content", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}", "at most 4", error, cap) ||
@@ -2734,11 +3558,19 @@ int rl_server_selftest(char *error, size_t cap) {
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":0}", "max_tokens", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":\"5\"}", "number", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"},{\"role\":\"assistant\",\"content\":\"y\"}]}", "assistant", error, cap) ||
-        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"a\\u0000\"}]}", "NUL", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]} x", "trailing", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[{}]}", "tool", error, cap) ||
-        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\"}]}]}", "text", error, cap)) {
+        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":5}]}]}", "JSON string", error, cap)) {
         return 0;
+    }
+    /* dev88: \u0000 in a string is read as U+FFFD */
+    {
+        const char *nul = "{\"messages\":[{\"role\":\"user\",\"content\":\"a\\u0000b\"}]}";
+        rl_chat_request a;
+        char e[256] = {0};
+        ok = rl_chat_request_parse(nul, strlen(nul), &a, e, sizeof(e)) && strcmp(a.messages[0].content, "a\xEF\xBF\xBD" "b") == 0;
+        rl_chat_request_free(&a);
+        if (!ok) { set_error(error, cap, "NUL not replaced"); return 0; }
     }
     /* deep nesting is bounded, not recursive without limit */
     {

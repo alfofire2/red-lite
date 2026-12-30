@@ -15,6 +15,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -33,19 +34,50 @@ def _compiler() -> str | None:
     return None
 
 
+# how AddressSanitizer, LeakSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer begin a report; not in a line
+# of the server's own log, which starts with "[" and can hold a client's text
+SANITIZER_REPORT = re.compile(r"^(?!\[).*?((ERROR|WARNING): \w+Sanitizer|runtime error: )", re.M)
+
+
 class FakeServer:
     def __init__(self, binary: Path, *args: str):
+        self.err_file = tempfile.TemporaryFile()   # not a pipe: it never fills up and can be read more than once
         self.proc = subprocess.Popen(
             [str(binary), "--port", "0", *args],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdout=subprocess.PIPE, stderr=self.err_file, text=True,
         )
         line = self.proc.stdout.readline()
         self.banner = line
         m = re.search(r"http://127\.0\.0\.1:(\d+)", line)
         if not m:
             self.proc.kill()
-            raise RuntimeError(f"server did not start: {line!r} {self.proc.stderr.read()}")
+            self.proc.wait()
+            raise RuntimeError(f"server did not start: {line!r} {self.err()}")
         self.port = int(m.group(1))
+
+    def busy(self) -> int | None:
+        """Generations queued or running, or None when /health does not answer (no free reader)."""
+        try:
+            resp, data = self.request("GET", "/health")
+        except (OSError, http.client.HTTPException):
+            return None
+        health = json.loads(data)
+        return health["queued"] + health["running"] if resp.status == 200 else None
+
+    def send_queued(self, send) -> None:
+        """send() a generation request and wait until the server has queued or started it: requests are read in
+        parallel, so only then is one sent later sure to run after it. Gives up after 2 s."""
+        before = self.busy()
+        send()
+        deadline = time.monotonic() + 2
+        while before is not None and time.monotonic() < deadline:
+            now = self.busy()
+            if now is None:
+                break
+            if now > before:
+                return
+            time.sleep(0.01)
+        time.sleep(0.05)
 
     def request(self, method: str, path: str, body=None, raw: bytes | None = None, headers: dict | None = None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -57,17 +89,48 @@ class FakeServer:
         conn.close()
         return resp, data
 
-    def stop(self) -> int:
+    def err(self) -> str:
+        """All of the server's stderr so far, or all there was once stop() has returned."""
+        if not self.err_file.closed:
+            fd = self.err_file.fileno()
+            self.err_text = os.pread(fd, os.fstat(fd).st_size, 0).decode()   # pread: the server writes at the shared offset
+        return self.err_text
+
+    def wait_for(self, text: str, count: int = 1) -> None:
+        """Until stderr holds text count times."""
+        deadline = time.monotonic() + 30
+        while self.err().count(text) < count:
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError(f"no {text!r} on stderr (exit status {self.proc.poll()}): {self.err()[-4000:]}")
+            time.sleep(0.01)
+
+    def stop(self, timeout: float = 10) -> int:
+        """Ends the server with SIGINT and returns its exit status, 0: anything else (a crash, a server that had to be
+        killed after timeout seconds) and a sanitizer report on stderr are an AssertionError. Register it with
+        addCleanup or addClassCleanup: there it fails the test or the class, and the cleanups after it still run."""
+        hung = False
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGINT)
             try:
-                self.proc.wait(timeout=10)
+                self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                hung = True
                 self.proc.kill()
                 self.proc.wait()
         self.proc.stdout.close()
-        self.proc.stderr.close()
+        err = self.err()
+        self.err_file.close()
+        report = SANITIZER_REPORT.search(err)
+        if self.proc.returncode != 0 or report:
+            text = err[report.start():][:8000] if report else err[-4000:]
+            raise AssertionError(f"the server ended with status {self.proc.returncode}"
+                                 f"{f' (killed: still running {timeout} s after SIGINT)' if hung else ''}: {text}")
         return self.proc.returncode
+
+    def log(self) -> str:
+        """Stops the server and returns its stderr."""
+        self.stop()
+        return self.err()
 
 
 def fake_binary(tmp: Path) -> Path:
@@ -109,13 +172,10 @@ class NativeServerProtocolTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.binary = fake_binary(Path(cls.tmp.name))
         cls.server = FakeServer(cls.binary)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.server.stop)
 
     def test_selftest(self):
         out = subprocess.run([str(self.binary), "--selftest"], capture_output=True, text=True)
@@ -124,7 +184,7 @@ class NativeServerProtocolTests(unittest.TestCase):
     def test_health_and_models(self):
         resp, data = self.server.request("GET", "/health")
         self.assertEqual(resp.status, 200)
-        self.assertEqual(json.loads(data), {"status": "ok"})
+        self.assertEqual(json.loads(data)["status"], "ok")
         resp, data = self.server.request("GET", "/v1/models")
         self.assertEqual(resp.status, 200)
         models = json.loads(data)
@@ -226,6 +286,27 @@ class NativeServerProtocolTests(unittest.TestCase):
         self.assertIsNone(json.loads(data)["error"]["code"])   # other 400s keep a null code
         resp, data = self.server.request("POST", "/v1/chat/completions", user("__fail__", stream=True))
         self.assert_error(resp, data, 500, "fake backend failure")
+
+    def test_content_length_is_digits_only(self):
+        def post(length: bytes, body: bytes) -> tuple[int, dict]:
+            with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as s:
+                s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length:" + length + b"\r\n\r\n" + body)
+                out = b""
+                while chunk := s.recv(65536):
+                    out += chunk
+            head, _, data = out.partition(b"\r\n\r\n")
+            return int(head.split(b" ")[1]), json.loads(data)
+
+        five = b"{   }"
+        for value in (b"+5", b"", b" ", b"-0", b"0x5", b"5 5"):
+            with self.subTest(value=value):
+                status, answer = post(value, five)
+                self.assertEqual((status, answer["error"]["message"]), (400, "invalid Content-Length"))
+        status, answer = post(b" 5 ", five)   # blanks around the digits: the five bytes are read
+        self.assertEqual(status, 400)
+        self.assertIn("at least one", answer["error"]["message"])
+        body = json.dumps(user("hi")).encode()
+        self.assertEqual(post(b" \t%d \t" % len(body), body)[0], 200)
 
     def test_mid_stream_failure_sends_error_event_without_done(self):
         resp, data = self.server.request("POST", "/v1/chat/completions", user("__fail_late__", stream=True))
@@ -426,11 +507,76 @@ class NativeServerProtocolTests(unittest.TestCase):
         srv = FakeServer(self.binary)
         resp, _ = srv.request("GET", "/health")
         self.assertEqual(resp.status, 200)
-        srv.proc.send_signal(signal.SIGINT)
-        srv.proc.wait(timeout=10)
-        err = srv.proc.stderr.read()
         self.assertEqual(srv.stop(), 0)
-        self.assertIn("shut down cleanly", err)
+        self.assertIn("shut down cleanly", srv.err())
+
+
+class FakeServerStopTests(unittest.TestCase):
+    """FakeServer.stop() itself, on a stand-in for the server: a Python script that does what the test says at SIGINT."""
+
+    def stand_in(self, at_sigint: str) -> FakeServer:
+        """at_sigint: Python statements on one line; say(text) writes a line to stderr. Not a shell with a trap: bash
+        3.2, which is /bin/sh on macOS, now and then does not run the trap when the signal reaches it alone (2 of 1100
+        on a hosted macOS runner), and cannot trap a signal it inherits as ignored, as a job started with & does."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        code = Path(tmp.name) / "server.py"
+        code.write_text("import os, signal, sys, time\n"
+                        "def say(text): sys.stderr.write(text + '\\n'); sys.stderr.flush()\n"
+                        f"def at_sigint(*_): {at_sigint}\n"
+                        "signal.signal(signal.SIGINT, at_sigint)\n"
+                        "print('http://127.0.0.1:1', flush=True)\n"
+                        "while True: time.sleep(0.05)\n")
+        script = Path(tmp.name) / "server"   # FakeServer starts one program with its own arguments
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}"\n')
+        script.chmod(0o755)
+        srv = FakeServer(script)
+        self.addCleanup(srv.proc.wait)
+        self.addCleanup(srv.proc.kill)   # runs before wait
+        return srv
+
+    def test_a_clean_end_passes(self):
+        srv = self.stand_in("say('bye'); sys.exit(0)")
+        self.assertEqual((srv.log(), srv.stop()), ("bye\n", 0))
+
+    def test_an_exit_status_a_crash_and_a_hang_fail(self):
+        for at_sigint, status in (("say('last words'); sys.exit(23)", "23"),
+                                  ("say('last words'); os.kill(os.getpid(), signal.SIGKILL)", "-9"),
+                                  ("say('last words')", "-9 (killed: still running 1 s after SIGINT)")):
+            with self.subTest(at_sigint=at_sigint), self.assertRaises(AssertionError) as e:
+                self.stand_in(at_sigint).stop(timeout=1)
+            self.assertEqual(str(e.exception), f"the server ended with status {status}: last words\n")
+
+    def test_a_sanitizer_report_fails_whatever_the_status(self):
+        for line in ("==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1", "a.c:1:2: runtime error: signed integer overflow",
+                     "==1==ERROR: LeakSanitizer: detected memory leaks", "WARNING: ThreadSanitizer: data race (pid=1)"):
+            with self.subTest(line=line), self.assertRaisesRegex(AssertionError, "Sanitizer: |runtime error: "):
+                self.stand_in(f"say({line!r}); sys.exit(0)").stop()
+
+    def test_the_words_of_a_report_in_the_servers_own_log_pass(self):
+        line = "[redlite-server] request 1: unparsed tool call: "   # what follows is text of the client or the model
+        for text in ("a runtime error: x", "==1==ERROR: AddressSanitizer: heap"):
+            with self.subTest(text=text):
+                self.assertEqual(self.stand_in(f"say({line + text!r}); sys.exit(0)").stop(), 0)
+
+    def test_a_class_whose_server_ends_badly_is_not_successful(self):
+        bad, good = self.stand_in("sys.exit(23)"), self.stand_in("sys.exit(0)")
+
+        class Case(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                cls.addClassCleanup(good.stop)
+                cls.addClassCleanup(bad.stop)   # runs first
+
+            def test_nothing(self):
+                pass
+
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromTestCase(Case).run(result)
+        self.assertEqual((result.testsRun, len(result.errors), result.wasSuccessful()), (1, 1, False), result.errors)
+        self.assertIn("the server ended with status 23", result.errors[0][1])
+        self.assertEqual(good.proc.returncode, 0)   # stopped all the same
+
 
 KEY = "test-key-0123456789abcdef"   # a placeholder written to a temporary file, never a real key
 
@@ -442,16 +588,13 @@ class NativeServerApiKeyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.dir = Path(cls.tmp.name)
         cls.binary = fake_binary(cls.dir)
         cls.key_file = cls.dir / "key"
         cls.key_file.write_text(f"  {KEY} \r\nsecond line ignored\n")   # first line, blanks and CR trimmed
         cls.server = FakeServer(cls.binary, "--api-key-file", str(cls.key_file))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
-        cls.tmp.cleanup()
+        cls.addClassCleanup(cls.server.stop)
 
     def raw(self, data: bytes, pieces: int = 1) -> tuple[int, bytes]:
         """Sends data (in `pieces` writes with pauses: a header split across reads) and returns (status, body)."""
@@ -502,7 +645,9 @@ class NativeServerApiKeyTests(unittest.TestCase):
 
     def test_health_needs_no_key_and_models_does(self):
         resp, data = self.server.request("GET", "/health")
-        self.assertEqual((resp.status, json.loads(data)), (200, {"status": "ok"}))
+        self.assertEqual((resp.status, json.loads(data)["status"]), (200, "ok"))
+        for secret in (KEY, "/"):   # no key and no file path
+            self.assertNotIn(secret, data.decode())
         self.assertEqual(self.server.request("GET", "/v1/health")[0].status, 200)
         self.assert_refused(*self.server.request("POST", "/health", raw=b"{}"))
         self.assert_refused(*self.server.request("GET", "/v1/models"))

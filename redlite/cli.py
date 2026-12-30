@@ -6,21 +6,25 @@ import json
 import os
 import platform
 from pathlib import Path
+import plistlib
+import re
 import shlex
 import shutil
+import signal
+import struct
 import subprocess
 import sys
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, runner
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
-from .model_catalog import VARIANTS, resolve_variant
-from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
-                      native_plan_context, plan_for,
-                      qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
-                      select_native_model, select_qwen4_model)
-from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
-                     run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
+from .model_catalog import ALIASES, VARIANTS, resolve_variant
+from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, QWEN4_SMALL_CONTEXT, native_defaults, native_mtp_max_context,
+                      native_plan_context, plan_for, qwen4_context, qwen4_models, qwen4_table, refuse_qwen4,
+                      resolve_qwen4_model, select_coder_model, select_native_model, select_qwen4_model,
+                      select_qwen4_native_model)
+from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, EngineMissing, call_native_foreground, engine_status,
+                     qwen4_native_server_cmd, qwen4_server_cmd, run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -43,6 +47,22 @@ def _loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _open_host(host: str, key: str | None, extra: list[str], flags: tuple = ("--api-key-file",)) -> str | None:
+    """dev88: the host the server takes (the last --host, also one inside --engine-args) when it would answer anyone
+    there: not loopback, and no key given by serve or by one of `flags` among the engine arguments. Else None. An empty
+    --host (an unset shell variable) is every interface to an engine, so it is named as that."""
+    from .service import address
+    host = address(["", "--host", host, *extra])[0]
+    keyed = key or any(a.split("=")[0].replace("_", "-") in flags for a in extra)
+    return None if keyed or _loopback(host) else host or "every interface (--host is empty)"
+
+
+def _warn_open_host(host: str | None) -> None:
+    if host:
+        print(f"[redlite] warning: this server on {host} answers anyone who reaches it: add --api-key-file FILE, or keep "
+              "--host 127.0.0.1", file=sys.stderr)
 
 
 KEY_FILE_LIMIT = 4096
@@ -109,9 +129,116 @@ def _api_key_file(args) -> str | None:
     return _check_key_file(Path(value).expanduser())
 
 
+def _skill_name(p: Path) -> str:
+    """The name of the skill in folder `p`. Dies on what pi leaves out without a word in a run."""
+    if not (p / "SKILL.md").is_file():
+        _die(f"--skill {p}: no SKILL.md there")
+    if str(p) != str(p).strip():
+        _die(f"--skill {str(p)!r}: pi cannot load a folder whose name ends in a blank")
+    # ponytail: three lines of the frontmatter, no YAML parser; pi can still refuse a file that is broken elsewhere
+    head = re.match(r"\ufeff?---\n(.*?)\n---", (p / "SKILL.md").read_text(encoding="utf-8", errors="replace"), re.S)
+    field = lambda k: (m := re.search(rf"^{k}:[ \t]*(.*(?:\n[ \t]+\S.*)*)", head[1] if head else "", re.M)) and m[1].strip()
+    text = field("description")
+    if not text:
+        _die(f"--skill {p}: its SKILL.md has no description, and the model would never see it")
+    if text[0] not in "\"'|>" and ": " in text.split(" #")[0]:
+        _die(f"--skill {p}: the description in its SKILL.md has a colon, so it needs quotes around it")
+    if (field("disable-model-invocation") or "").lower().startswith("true"):
+        _die(f"--skill {p}: its SKILL.md has disable-model-invocation, which hides it from the model")
+    return (field("name") or p.name).strip("\"'")
+
+
+def _worker_tools(args) -> dict:
+    """delegate --skill and --mcp-config: checked before anything starts; pi resolves paths from the task's directory."""
+    skills = [Path(p).expanduser().absolute() for p in args.skill]
+    names = [_skill_name(p) for p in skills]
+    for i, name in enumerate(names):
+        if name in names[:i]:
+            _die(f"--skill {skills[i]}: same name as {skills[names.index(name)]} ({name}): pi loads only the first")
+    if args.mcp_config is None:
+        return {"skills": [str(p) for p in skills], "mcp_config": None}
+    if args.mcp_config.lstrip().startswith("{"):   # Claude Code takes it; not printed, it can hold a token
+        _die("--mcp-config: give a file, not JSON")
+    path = Path(args.mcp_config).expanduser().absolute()
+    if path.exists() and not path.is_file():   # `<(...)`, /dev/stdin: pi reads it again, and more than once
+        _die(f"--mcp-config {path}: not a regular file")
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        _die(f"--mcp-config: cannot read {path}: {e.strerror}")
+    except ValueError:   # not the parser's message: it can quote the file
+        _die(f"--mcp-config {path}: not JSON")
+    servers = config.get("mcpServers") if isinstance(config, dict) else None
+    if not isinstance(servers, dict) or not servers:
+        _die(f'--mcp-config {path}: no servers in it; it needs {{"mcpServers": {{"NAME": {{"command": ...}}}}}}')
+    return {"skills": [str(p) for p in skills], "mcp_config": str(path)}
+
+
 def _require_apple(hw) -> None:
     if not hw.is_apple_silicon:
         _die(f"Apple Silicon required (detected {hw.system}/{hw.machine}).")
+
+
+def _aliases(key: str) -> list[str]:
+    return [alias for alias, k in ALIASES.items() if k == key]
+
+
+def _catalog_paths(v) -> list[Path]:
+    return [NATIVE_MODELS_DIR / v.subdir / name for name in (v.filename, *v.extra_files)]
+
+
+def _on_disk(v) -> str:
+    """dev89: yes, no, incomplete (smaller than the catalog says, the rule of _check_catalog_size) or part missing, for a
+    catalog entry in the models folder. Names and sizes only."""
+    paths = _catalog_paths(v)
+    there = [p for p in paths if p.is_file()]
+    if len(there) < len(paths):
+        return "part missing" if there else "no"
+    return "incomplete" if v.nominal_gb - _catalog_bytes(paths) / 1e9 > 0.01 else "yes"
+
+
+def _tilde(path: Path) -> str:
+    """the path with the home folder written ~, for output that goes into bug reports"""
+    try:
+        return str("~" / path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def _models_report(hw) -> dict:
+    """dev89: the catalog files on disk, and what chat and serve --qwen4 --native would take."""
+    files = [{"key": v.key, "on_disk": state,
+              "gib": round(sum(p.stat().st_size for p in _catalog_paths(v) if p.is_file()) / GIB, 1)}
+             for v in VARIANTS.values() if (state := _on_disk(v)) != "no"]
+
+    def takes(pick, *more) -> str:
+        try:
+            path = pick(NATIVE_MODELS_DIR, hw.ram_bytes, *more)
+        except (OSError, ValueError, struct.error):   # the Qwen3 choice reads headers
+            return "unreadable"
+        return path.name if path else "none"
+
+    return {"folder": _tilde(NATIVE_MODELS_DIR), "files": files,
+            "chat": takes(select_native_model, gpu_wired_limit_mib()), "qwen4_native": takes(select_qwen4_native_model)}
+
+
+ENGINE_HELP_SECONDS = 5
+
+
+def _engine_versions() -> dict[str, str]:
+    """dev89: the version each native engine names on the first line of its --help ("NAME VERSION - ..."); an engine
+    that is not there, does not start or says something else is left out."""
+    found = {}
+    for name, lookup in (("redlite-generate", runner.native_generate), ("redlite-server", runner.native_server),
+                         ("redlite-qwen4-server", runner.native_qwen4_server)):
+        try:
+            r = subprocess.run([str(lookup()), "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               errors="replace", timeout=ENGINE_HELP_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if m := re.match(rf"{name} (\S+) - ", r.stdout or r.stderr):
+            found[name] = m[1]
+    return found
 
 
 def cmd_doctor(args) -> int:
@@ -123,6 +250,7 @@ def cmd_doctor(args) -> int:
     out = {
         "version": __version__,
         "apple_silicon": hw.is_apple_silicon,
+        "translated": hw.translated,
         "system": hw.system,
         "machine": hw.machine,
         "chip": hw.chip,
@@ -141,13 +269,17 @@ def cmd_doctor(args) -> int:
             "pi": shutil.which("pi") is not None,   # dev86: the coding agent `redlite delegate` drives (optional)
         },
         "engines": status,
+        "engine_versions": _engine_versions(),
         "worker_skill": worker_skill_status(),
+        "models": _models_report(hw),
     }
     if args.json:
         print(json.dumps(out, indent=2))
     else:
-        print(f"DwarfStar Red Lite {__version__}")
+        print(f"Red Lite {__version__}")
         print(f"Apple Silicon : {'YES' if hw.is_apple_silicon else 'NO'}")
+        if hw.translated:
+            print("note          : this Python is an Intel build running under Rosetta")
         print(f"Chip          : {hw.chip}")
         if platform.system() == "Darwin":   # for bug reports (the macOS 27.0.1 GPU-driver panics, docs/WHAT_DID_NOT_WORK.md)
             print(f"macOS         : {platform.mac_ver()[0]} ({_sysctl('hw.model') or 'unknown model'})")
@@ -171,9 +303,19 @@ def cmd_doctor(args) -> int:
         width = max(map(len, status))
         for k, v in status.items():
             print(f"{k:{width}}: {'READY' if v else 'NOT BUILT'}")
+        for name, version in out["engine_versions"].items():
+            if version not in (__version__, "dev"):
+                print(f"{name} is {version}, the launcher is {__version__}: "
+                      f"{'reinstall' if _installed_copy() else 'rebuild with make native'}")
         skill = [f"{where}{'' if state == 'current' else ' (older copy: run redlite setup-claude-code again)'}"
                  for where, state in out["worker_skill"].items() if state]
         print(f"worker skill  : {', '.join(skill) if skill else 'not installed (redlite setup-claude-code)'}")
+        models = out["models"]
+        print(f"Models        : {models['folder']}")
+        for f in models["files"]:
+            print(f"  {f['key']:22} {f['gib']:5.1f} GiB  {f['on_disk']}")
+        print(f"redlite chat takes: {models['chat']}")
+        print(f"redlite serve --qwen4 --native takes: {models['qwen4_native']}")
     return 0 if hw.is_apple_silicon else 1
 
 
@@ -235,21 +377,21 @@ def cmd_plan(args) -> int:
 
 
 def cmd_bootstrap(args) -> int:
+    script = ROOT / "scripts" / "bootstrap_macos.sh"
+    if not script.is_file():
+        _die(f"redlite bootstrap needs a source checkout: {script} is not there")
     hw = detect(ROOT)
     _require_apple(hw)
-    script = ROOT / "scripts" / "bootstrap_macos.sh"
     env = os.environ.copy()
     if args.jobs:
         env["REDLITE_JOBS"] = str(args.jobs)
-    return subprocess.call([str(script)], cwd=ROOT, env=env)
+    # the script refuses when `uname -m` is not arm64, and a child of a translated Python would say x86_64
+    native = ["/usr/bin/arch", "-arm64"] if hw.translated else []
+    return subprocess.call([*native, str(script)], cwd=ROOT, env=env)
 
 
-def _hf_binary() -> list[str]:
-    if shutil.which("hf"):
-        return ["hf", "download"]
-    if shutil.which("huggingface-cli"):
-        return ["huggingface-cli", "download"]
-    _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub)")
+def _hf_binary() -> list[str] | None:
+    return next(([name, "download"] for name in ("hf", "huggingface-cli") if shutil.which(name)), None)
 
 
 SERVER_MODEL_ID = "qwen3-next-80b-a3b-redlite"   # the id redlite-server reports in /v1/models
@@ -299,6 +441,13 @@ def cmd_setup_pi(args) -> int:
     qwen4 = getattr(args, "qwen4", False)
     name = "redlite-qwen4" if qwen4 else "redlite"
     context = args.context or (262144 if qwen4 else 65536)
+    # dev89: it must agree with the server's window; of another Mac's server this one knows neither memory nor engines
+    here = qwen4 and not args.context and args.base_url is None and _loopback(args.host)
+    native = here and not runner._found(runner.qwen4_llama_server) and runner._found(runner.native_qwen4_server)
+    if native:
+        context = qwen4_native_context(detect(ROOT).ram_bytes)
+    elif here and detect(ROOT).ram_bytes / GIB < 40:
+        context = QWEN4_SMALL_CONTEXT
     base = None
     if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
         base = args.base_url.rstrip("/")
@@ -344,7 +493,8 @@ def cmd_setup_pi(args) -> int:
     if qwen4:
         print(f"pi provider \"{name}\" written to {path} ({where}, thinking on)")
         if not base:   # the line would describe this machine, not the server's
-            print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
+            print(f"start the server:  redlite serve --qwen4 {'--native ' * native}--context {context} --port {args.port}"
+                  f"{key_note}")
         print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
         return 0
     print(f"pi provider \"redlite\" written to {path} ({where}, temperature {AGENT_TEMPERATURE})")
@@ -354,26 +504,109 @@ def cmd_setup_pi(args) -> int:
     return 0
 
 
+def _partial_files(dest: Path) -> Path | None:
+    """dev89: the folder where hf keeps the partial files of a download into dest, when some are left there."""
+    folder = dest / ".cache" / "huggingface" / "download"
+    return folder if any(folder.rglob("*.incomplete")) else None
+
+
+def _installed_copy() -> bool:
+    return not (ROOT / "scripts" / "bootstrap_macos.sh").is_file()
+
+
+def _no_engine_here(v) -> bool:
+    """dev89: a catalog entry for the ssd-cpu engine, which an installed copy does not have and cannot build. A checkout
+    before `redlite bootstrap` lacks it too, and there the download comes first."""
+    return v.recommended_mode == "ssd-cpu" and _installed_copy() and not engine_status()["oversized_moe"]
+
+
+def _catalog_bytes(paths) -> int | None:
+    """dev89: the size of a model's files, None when one is not there."""
+    return sum(p.stat().st_size for p in paths) if all(p.is_file() for p in paths) else None
+
+
+def _is_whole(v, size: int | None) -> bool:
+    """The catalog has one number per entry (all its parts), in 10^9 bytes with two decimals."""
+    return size is not None and abs(size / 1e9 - v.nominal_gb) <= 0.01
+
+
+def _check_catalog_size(model: Path) -> None:
+    """dev89: exits when a file the catalog knows by name is smaller than it says, all parts together: a copy that was cut
+    keeps its whole header and used to be announced as fully resident. A cut of a few MB may pass (the limit is 0.01 GB
+    under the catalog's rounded size), and so does a larger file (a new upload). REDLITE_SKIP_SIZE_CHECK=1 skips the
+    check."""
+    if os.environ.get("REDLITE_SKIP_SIZE_CHECK") == "1":
+        return
+    v = next((v for v in VARIANTS.values() if Path(v.filename).name == model.name), None)
+    if v is None:
+        return
+    size = _catalog_bytes([model.with_name(Path(name).name) for name in (v.filename, *v.extra_files)])
+    # a missing part is the caller's to report: another build's may stand in
+    if size is None or v.nominal_gb - size / 1e9 <= 0.01:
+        return
+    parts = f" ({1 + len(v.extra_files)} parts)" if v.extra_files else ""
+    name = next((alias for alias, key in ALIASES.items() if key == v.key), v.key)
+    _die(f"{model}{parts} is damaged or incomplete ({size / GIB:.2f} GiB, expected about {v.nominal_gb * 1e9 / GIB:.2f} "
+         f"GiB): delete it and run redlite download {name} (REDLITE_SKIP_SIZE_CHECK=1 starts it as it is)")
+
+
 def cmd_download(args) -> int:
     try:
         v = resolve_variant(args.variant)
     except ValueError as e:
         _die(str(e))
     dest = (Path(args.dir).expanduser() / v.subdir).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    cmd = [*_hf_binary(), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
+    hf = _hf_binary()
+    cmd = [*(hf or []), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
     print(f"variant : {v.key} ({v.nominal_gb:.1f} GB, quality={v.quality})")
-    print("command :", " ".join(cmd))
+    if hf:
+        print("command :", " ".join(cmd))
+    if args.dry_run or not hf:   # dev89: what a download by hand needs
+        for name in (v.filename, *v.extra_files):
+            print(f"url     : https://huggingface.co/{v.repo}/resolve/main/{name}")
+        print(f"folder  : {(dest / v.filename).parent}")
+    no_engine = (f"{v.key} needs the launcher's llama.cpp engines from a source checkout and was not checked with the "
+                 "native runtime; for this installation take 24gb or 48gb (--force downloads anyway)"
+                 if _no_engine_here(v) else None)
+    if no_engine and (args.dry_run or args.force):
+        print("note    :", no_engine)
+    if v.key == "qwen4_mtp" and _installed_copy():
+        print("note    : only llama.cpp uses this head (redlite serve --qwen4 without --native), and it is not part of "
+              "an installed copy")
+    # dev89: a build with one part on disk counts as missing: the catalog has no size per part
+    whole = _is_whole(v, _catalog_bytes([dest / name for name in (v.filename, *v.extra_files)]))
+    needed, free = 0 if whole else round(v.nominal_gb * 1e9), detect(dest).free_disk_bytes
+    if args.dry_run:
+        print(f"space   : needs {needed / GIB:.1f} GiB, {free / GIB:.1f} GiB free")
     if (v.filename.endswith("-00001-of-00002.gguf") and not v.extra_files
             and qwen4_table(dest / v.filename, Path(args.dir).expanduser()) is None):
         print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
     if args.dry_run:
         return 0
-    try:
-        return subprocess.call(cmd)
-    except KeyboardInterrupt:
-        print("\nDownload interrupted. Re-run the same command to resume from the Hugging Face cache.", file=sys.stderr)
-        return 130
+    if no_engine and not args.force:
+        _die(no_engine)
+    if not hf:
+        _die("Hugging Face CLI not found. Install: brew install hf (or python3 -m pip install -U huggingface_hub), or "
+             "download each url above into the folder by hand")
+    partial = _partial_files(dest)
+    if free < needed + 2 * GIB and not args.force:
+        _die(f"not enough disk space in {dest}: {v.key} needs {needed / GIB:.1f} GiB and 2 GiB to spare, "
+             f"{free / GIB:.1f} GiB are free (--force downloads anyway)"
+             + (f"; partial files (*.incomplete) of earlier downloads are in {partial}" if partial else ""))
+    dest.mkdir(parents=True, exist_ok=True)
+    rc = call_native_foreground(cmd)   # dev89: Ctrl-C is hf's, which removes its partial file; subprocess.call kills it
+    if rc == 0:
+        return 0
+    if rc == 130 or rc < 0:
+        print("\nDownload interrupted. Run the same command again (hf may start this file from the beginning).",
+              file=sys.stderr)
+    else:
+        print(f"Download failed: hf ended with exit code {rc}.", file=sys.stderr)
+    partial = _partial_files(dest)
+    if partial:
+        print(f"Partial files (*.incomplete) are left in {partial}; delete them when no other download is running.",
+              file=sys.stderr)
+    return rc if rc > 0 else 128 - rc   # a signal's number as a shell gives it
 
 
 def cmd_models(args) -> int:
@@ -386,15 +619,26 @@ def cmd_models(args) -> int:
                 "filename": v.filename,
                 "nominal_gb": v.nominal_gb,
                 "quality": v.quality,
-                "recommended_mode": v.recommended_mode
+                "recommended_mode": v.recommended_mode,
+                "aliases": _aliases(v.key),
+                "extra_files": list(v.extra_files),
+                "subdir": v.subdir,
+                "on_disk": _on_disk(v),
             })
         print(json.dumps(variants, indent=2))
         return 0
     
     width = max(len(k) for k in VARIANTS)
-    print(f"{'variant':{width}} {'approx GB':>9}   {'quality':20} default mode")
+    names = {v.key: ", ".join(_aliases(v.key)) for v in VARIANTS.values()}
+    wide = max(map(len, names.values()))
+    print(f"{'variant':{width}} {'approx GB':>9}   {'on disk':12} {'names':{wide}} {'quality':20} default mode")
+    marked = [v.key for v in VARIANTS.values() if _no_engine_here(v)]
     for v in VARIANTS.values():
-        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}")
+        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {_on_disk(v):12} {names[v.key]:{wide}} {v.quality:20} "
+              f"{v.recommended_mode}{' *' * (v.key in marked)}")
+    if marked:
+        print("* needs the launcher's llama.cpp engines from a source checkout and was not checked with the native "
+              "runtime; for this installation take 24gb or 48gb")
     return 0
 
 
@@ -421,34 +665,70 @@ def _mtp_for(model, cache_mib, args, quiet: bool = False) -> str | None:
 GPU_LIMIT_DAEMON = Path("/Library/LaunchDaemons/com.redlite.gpulimit.plist")   # dev55b: sets the limit at boot
 
 
+def _gpu_limit_files(model=None) -> list:
+    """(path, residency) of the files a GPU limit is computed for: `model`, or every 24 GiB native file in models/"""
+    from .planner import NATIVE_CODER_SMALL, NATIVE_SMALL_MODELS, native_residency
+    paths = [Path(model)] if model is not None else [
+        NATIVE_MODELS_DIR / n for n in NATIVE_SMALL_MODELS + NATIVE_CODER_SMALL if (NATIVE_MODELS_DIR / n).is_file()]
+    return [(p, res) for p in paths if (res := native_residency(p)) is not None]
+
+
+def _gpu_limit_cap(hw) -> int:
+    return int(hw.ram_bytes // (1024 * 1024)) - 2048 - 1   # cmd_gpu_limit refuses RAM - 2048 itself
+
+
+def _default_limit_advice(hw, model=None, command: str = "", context: int = 4096) -> str | None:
+    """dev89: below 40 GiB, when by their size all these files may fit at macOS's default limit (32 and 36 GiB), what to
+    try instead of raising the limit; None otherwise. Not measured: that default is not known on these Macs."""
+    from .planner import NATIVE_CODER_SMALL, native_full_residency_fits
+    files = _gpu_limit_files(model)
+    if hw.ram_gib >= 40 or not files or not all(
+            native_full_residency_fits(hw.ram_bytes, res, context=context) for _, res in files):
+        return None
+    path, res = files[0]
+    if command and path.name in NATIVE_CODER_SMALL:   # `redlite chat` alone does not look for a coder file
+        command += "--coder "
+    return (f"by its size every expert of {path.name} may fit at the default limit on this Mac (not measured on one): "
+            f"try {command}--cache-mib {res.cache_mib}")
+
+
 def _gpu_limit_need(hw, model=None) -> tuple[int, int | None] | None:
     """dev51: (GPU limit full residency needs, the same with MTP when its head is in models/) on a Mac below 40 GiB
-    where it fits under RAM - 2 GiB; None otherwise. `model` defaults to the first small native model in models/."""
-    from .planner import NATIVE_MTP_FILE, NATIVE_SMALL_MODELS, native_full_residency_mib, native_residency
-    if model is None:
-        model = next((NATIVE_MODELS_DIR / n for n in NATIVE_SMALL_MODELS if (NATIVE_MODELS_DIR / n).is_file()), None)
-    if hw.ram_gib >= 40 or model is None:
+    where it fits under RAM - 2 GiB; None otherwise. `model` defaults to every 24 GiB native file in models/.
+    dev89: the value covers a 4K context with the float KV cache and a 64K one with the half cache; with MTP also 16K,
+    and 32K with the half cache, in chunks of 512."""
+    from .planner import NATIVE_MTP_FILE, native_full_residency_mib
+    files = _gpu_limit_files(model)
+    if hw.ram_gib >= 40 or not files or _default_limit_advice(hw, model):
         return None
-    res = native_residency(model)
-    if res is None:
-        return None
-    need = native_full_residency_mib(res)
-    head = NATIVE_MODELS_DIR / NATIVE_MTP_FILE
-    need_mtp = native_full_residency_mib(res, mtp=True) if head.is_file() else None
-    if need > hw.ram_bytes / (1024 * 1024) - 2048:
-        return None
-    return need, need_mtp
+    cap = _gpu_limit_cap(hw)
+    head = (NATIVE_MODELS_DIR / NATIVE_MTP_FILE).is_file()
+    needs, mtp_needs = [], []
+    for path, res in files:
+        need = max(native_full_residency_mib(res, 4096, 2048, kv_half=False),
+                   native_full_residency_mib(res, 65536, 512, kv_half=True))
+        if need > cap:
+            continue
+        needs.append(min(need + 200, cap))
+        need = native_full_residency_mib(res, 4096, 2048, mtp=True, kv_half=False)
+        if head and "Qwen3-Next-80B-A3B-Instruct" in path.name and need <= cap:
+            mtp_needs.append(min(max(need + 200, 21741), cap))   # 21741: what dev55 ran with on the M4 Pro
+    return (max(needs), max(mtp_needs, default=None)) if needs else None
 
 
 def _no_gpu_limit_reason(hw) -> str:
     """dev82: why `redlite gpu-limit` has nothing to set on this Mac"""
-    from .planner import NATIVE_SMALL_MODELS, native_full_residency_mib, native_residency
+    from .planner import native_full_residency_mib
     if hw.ram_gib >= 40:
         return "No GPU limit to set: on a Mac with 40 GiB or more every expert stays resident at the default limit."
-    model = next((NATIVE_MODELS_DIR / n for n in NATIVE_SMALL_MODELS if (NATIVE_MODELS_DIR / n).is_file()), None)
-    res = native_residency(model) if model else None
-    if res is None:
+    files = _gpu_limit_files()
+    if not files:
         return f"No GPU limit to set: no 24 GiB native model in {NATIVE_MODELS_DIR} (redlite download 24gb)."
+    advice = _default_limit_advice(hw, command="redlite chat ")
+    if advice:
+        lower = " (redlite gpu-limit --off removes the one in force)" if gpu_wired_limit_mib() else ""
+        return f"No GPU limit to set{lower}: {advice}."
+    model, res = files[0]
     return (f"No GPU limit to set: every expert of {model.name} needs {native_full_residency_mib(res)} MiB, more than this "
             f"Mac's {hw.ram_gib:.0f} GiB leave after 2 GiB for macOS. Red Lite streams the experts from the SSD here "
             "(bounded expert cache).")
@@ -465,24 +745,50 @@ def _print_gpu_advice(hw, wired: int) -> None:
     """dev51: on Macs where full residency does not fit by default, the GPU limit that would allow it."""
     target = _gpu_limit_need(hw)
     if target is None:
+        advice = _default_limit_advice(hw, command="redlite chat ")
+        if advice and not wired:
+            print(advice)
         return
     need, need_mtp = target
     print(f"Full residency: needs a GPU limit of {need} MiB"
           + (f" ({need_mtp} MiB with MTP)" if need_mtp else "")
-          + f"; now {'OK' if wired >= need else 'not enabled'}")
+          + f"; now {'OK' if wired >= need else f'{wired} MiB' if wired else 'not enabled'}")
     if wired < need:
         print("  enable until reboot: redlite gpu-limit   (at every boot: redlite gpu-limit --boot)")
 
 
-def _gpu_limit_tip(hw, model, cache_mib) -> None:
-    """dev79: with a bounded cache on a Mac where a raised GPU limit would hold every expert, say how to raise it"""
-    from .planner import native_residency
-    if _full_residency(native_residency(model), cache_mib):
+def _at_context(args) -> str:
+    parallel = getattr(args, "parallel", 1) or 1
+    return f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
+
+
+def _gpu_limit_tip(hw, model, cache_mib, args, context: int) -> None:
+    """dev79: with a bounded cache on a Mac where a raised GPU limit would hold every expert, say how to raise it.
+    `context`: the positions of all parallel requests (native_plan_context)"""
+    from .planner import NATIVE_BOUNDED_CACHE_MIB, native_full_residency_mib, native_residency
+    res = native_residency(model)
+    if _full_residency(res, cache_mib):
         return
     target = _gpu_limit_need(hw, model)
-    if target is not None and gpu_wired_limit_mib() < target[0]:
-        print("[redlite] tip: `redlite gpu-limit` raises the GPU memory limit so every expert stays resident "
+    wired = gpu_wired_limit_mib()
+    if target is None:
+        advice = _default_limit_advice(hw, model, context=context)
+        if advice and not wired and str(cache_mib) == str(NATIVE_BOUNDED_CACHE_MIB):
+            print(f"[redlite] tip: {advice}")
+        return
+    if wired < (value := target[1] or target[0]):   # below what `redlite gpu-limit` sets
+        # without a value the command looks at its own list of files in models/ only
+        known = any(Path(model).resolve() == p.resolve() for p, _ in _gpu_limit_files())
+        print(f"[redlite] tip: `redlite gpu-limit{'' if known else f' --mib {value}'}` raises the GPU memory limit so every expert stays resident "
               "(on a 24 GiB M4 Pro, 36 -> 59 tok/s)")
+        return
+    # dev89: at or above that value and still too low for this context
+    cap = _gpu_limit_cap(hw)
+    full, half = (native_full_residency_mib(res, context, 512, kv_half=h) for h in (False, True))
+    need = half if args.kv == "f16" or (args.kv is None and full > cap) else full
+    if wired < need <= cap:
+        print(f"[redlite] tip: every expert at {_at_context(args)} needs a GPU limit of {need} MiB: "
+              f"redlite gpu-limit --mib {need}")
 
 
 def _half_kv_makes_full(hw, model, context) -> bool:
@@ -511,6 +817,15 @@ GPU_LIMIT_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def _daemon_limit_mib() -> int:
+    """the limit the LaunchDaemon sets at boot; 0 when there is none or its file cannot be read"""
+    try:
+        argv = plistlib.loads(GPU_LIMIT_DAEMON.read_bytes())["ProgramArguments"]
+        return next(int(a.split("=", 1)[1]) for a in argv if a.startswith("iogpu.wired_limit_mb="))
+    except Exception:   # any unreadable file is rewritten
+        return 0
+
+
 def cmd_gpu_limit(args) -> int:
     """dev79: raise macOS's GPU memory limit (iogpu.wired_limit_mb) to what full residency needs, with sudo; --boot also
     installs the LaunchDaemon of dev55b, --off restores the macOS default and removes it. A ceiling, not a reservation."""
@@ -523,20 +838,24 @@ def cmd_gpu_limit(args) -> int:
         plist = None
     else:
         target = args.mib
+        live = False   # the limit in force is enough: only the daemon is written
         if target is None:
             need = _gpu_limit_need(hw)
             if need is None:
                 _die(_no_gpu_limit_reason(hw) + " Pass --mib N to set one anyway.")
             target = need[1] or need[0]
             now = gpu_wired_limit_mib()
-            if now >= target and (not args.boot or GPU_LIMIT_DAEMON.is_file()):
+            if now >= target and (not args.boot or _daemon_limit_mib() >= target):
                 print(f"[redlite] GPU limit already {now} MiB, enough for every expert (needs {target}); nothing to do")
                 return 0
+            if args.boot:   # dev89: a higher value, in force or in the daemon, is never lowered
+                target = min(max(target, now, _daemon_limit_mib()), _gpu_limit_cap(hw))
+                live = now >= target
         if target < 1024:
             _die(f"--mib {target}: give the limit in MiB (redlite gpu-limit --off restores the macOS default)")
         if target >= hw.ram_bytes / (1024 * 1024) - 2048:
             _die(f"{target} MiB leaves less than 2 GiB of RAM to macOS; refusing.")
-        cmds = [["sudo", "/usr/sbin/sysctl", f"iogpu.wired_limit_mb={target}"]]
+        cmds = [] if live else [["sudo", "/usr/sbin/sysctl", f"iogpu.wired_limit_mb={target}"]]
         plist = GPU_LIMIT_PLIST.format(mib=target) if args.boot else None
         print(f"[redlite] GPU memory limit {target} MiB: a ceiling, the memory stays free for other apps when Red Lite "
               "is not running", flush=True)
@@ -566,23 +885,25 @@ ROUTE_CACHE_BIAS_DEFAULT = "0.5"
 def _gpu_tuning(model, cache_mib, args, context: int):
     """dev55: (prefill chunk, MTP head) for this run. Under a raised GPU limit at full residency the chunk and MTP are
     chosen so the measured need (planner.native_full_residency_mib) fits; otherwise the defaults stand."""
-    from .planner import native_gpu_plan, native_residency
+    from .planner import native_full_residency_mib, native_gpu_plan, native_residency
     head = _mtp_for(model, cache_mib, args, quiet=True)
     wired = gpu_wired_limit_mib()
     res = native_residency(model)
     full = _full_residency(res, cache_mib)
     batch = args.batch
-    parallel = getattr(args, "parallel", 1) or 1
-    where = f"context {args.context or 4096}" + (f", {parallel} parallel requests" if parallel > 1 else "")
-    if wired > 0 and full and batch is None:
-        plan = native_gpu_plan(res, wired, context, head is not None)
-        if plan is not None:
-            batch, use_mtp = plan
-            if head and not use_mtp:
-                print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
-                head = None
-            if batch != 2048:
-                print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
+    where = _at_context(args)
+    if wired > 0 and full:
+        # dev89: also with --batch, and when nothing fits (the need is an estimate: the run is not refused)
+        plan = native_gpu_plan(res, wired, context, head is not None, batch)
+        batch, use_mtp = plan or (batch or 512, False)
+        if head and not use_mtp:
+            print(f"[redlite] MTP off: it does not fit the GPU limit ({wired} MiB) at {where}")
+            head = None
+        if args.batch is None and batch != 2048:
+            print(f"[redlite] prefill chunks of {batch} tokens " +
+                  (f"to fit the GPU limit ({wired} MiB) at {where}" if plan else
+                   f"(the GPU limit, {wired} MiB, is below the {native_full_residency_mib(res, context, batch)} MiB "
+                   f"estimated at {where})"))
     if wired == 0 and full and head:   # dev64: at the default limit, MTP must fit the RAM rule at this context too
         from .planner import native_full_residency_fits
         if not native_full_residency_fits(detect(Path(model).parent).ram_bytes, res, 0, context, mtp=True):
@@ -661,6 +982,14 @@ def _steer_args(args) -> list[str]:
     return out
 
 
+def _no_native_model(args) -> None:
+    """chat and serve --native found no file of the kind asked for in the models folder."""
+    if getattr(args, "coder", False):
+        _die(f"No Qwen3-Coder-Next file found in {NATIVE_MODELS_DIR}. Download one: redlite download coder (on a 48 GiB "
+             "Mac: redlite download coder-48gb)")
+    _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+
+
 def cmd_chat(args) -> int:
     hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
     _require_apple(hw)
@@ -671,11 +1000,16 @@ def cmd_chat(args) -> int:
         pick = select_coder_model if getattr(args, "coder", False) else select_native_model
         picked = pick(NATIVE_MODELS_DIR, hw.ram_bytes, gpu_wired_limit_mib())
         if picked is None:
-            _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+            _no_native_model(args)
         model = picked
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
-        _die(f"Model not found: {model}")
+        _die(f"Model not found: {model.absolute()}")
+    try:
+        refuse_qwen4(model)
+    except ValueError as e:
+        _die(str(e))
+    _check_catalog_size(model)
     _kv_env(args, hw, model, args.context)
     cache_mib = args.cache_mib
     if cache_mib is None:
@@ -683,7 +1017,7 @@ def cmd_chat(args) -> int:
         cache_mib = defaults.cache_mib
         print(f"[redlite] expert cache {cache_mib} MiB ({defaults.reason}); override with --cache-mib")
     _small_mac_note(hw)
-    _gpu_limit_tip(hw, model, cache_mib)
+    _gpu_limit_tip(hw, model, cache_mib, args, args.context)
     batch, mtp = _gpu_tuning(model, cache_mib, args, args.context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
@@ -695,17 +1029,19 @@ def cmd_chat(args) -> int:
             batch=batch, json_stats=args.json, min_p=args.min_p,
             mtp=mtp, steer=_steer_args(args), mtp_max_context=native_mtp_max_context(hw.ram_bytes), lookup=lookup,
         )
-    except FileNotFoundError:
-        _die("Native Red Lite runtime not built. Run: make native")
+    except FileNotFoundError as e:
+        _die(str(e))
 
 
 # dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
-# MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server); the cache holds every expert of ISTA IQ3_S and the MTP
-# block's at 18432 MiB, the value measured on the M4 Max 48 GiB. dev87 (docs/REDLITE_DEV87_CONTEXT.md): 131072 from 40 GiB
-# of RAM, validated on that Mac; below, 65536 as before (never measured there).
+# MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server), allocated in steps of QWEN4_NATIVE_STATE_STEP positions as a
+# conversation grows (dev88, docs/REDLITE_DEV88_MEMORY.md; q4m_grow's default step); the cache holds every expert of ISTA
+# IQ3_S and the MTP block's at 18432 MiB, the value measured on the M4 Max 48 GiB. dev87 (docs/REDLITE_DEV87_CONTEXT.md):
+# 131072 from 40 GiB of RAM, validated on that Mac with the context full; below, 65536 as before (never measured there).
 QWEN4_NATIVE_CONTEXT = 131072
 QWEN4_NATIVE_CONTEXT_SMALL = 65536
 QWEN4_NATIVE_CACHE_MIB = 18432
+QWEN4_NATIVE_STATE_STEP = 16384
 
 
 def qwen4_native_context(ram_bytes: int) -> int:
@@ -714,8 +1050,10 @@ def qwen4_native_context(ram_bytes: int) -> int:
 
 
 def qwen4_native_gib(context: int, cache_mib: int, kv: str = "f32") -> float:
-    """dev87: GiB the native Qwen4 server holds with its context full: the expert cache, 4.5 GiB for the dense weights and
-    the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072.
+    """dev87: GiB the native Qwen4 server holds with `context` positions of state allocated (the server's --context gives
+    the full one; dev88: it is allocated in steps, so a short conversation holds less): the expert cache, 4.5 GiB for the
+    dense weights and the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at
+    65536 and 131072.
     With --kv f16 the K and V of ten attention layers and of the MTP block are half: 1.375 GiB less per 65536
     (measured footprint at 131072 to 262144 on the same Mac stays about 3 GiB under this, as in float32)."""
     return cache_mib / 1024 + 4.5 + (3.34 - (1.375 if kv == "f16" else 0.0)) * context / 65536
@@ -736,7 +1074,20 @@ def qwen4_model_arg(name: str) -> Path:
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
     redlite-qwen4-server (the native runtime, no third-party engine)."""
-    return run_qwen4_server(_qwen4_cmd(args), args.dry_run)
+    from . import service
+    cmd = _qwen4_cmd(args)
+    # dev88: both engines hold their port while they load, so a second server is refused before it reads the model
+    if not args.dry_run:
+        host, port = service.address(cmd)
+        # llama-server takes a comma-separated list, and UNIX socket paths, which hold no port; the native server one host
+        hosts = [host] if args.native else [h for h in map(str.strip, host.split(",")) if h and not h.endswith(".sock")]
+        try:
+            busy = next(filter(None, (service.port_busy(h, port) for h in hosts)), None)
+        except service.PortError as e:
+            busy = str(e)
+        if busy:
+            _die(busy)
+    return run_qwen4_server(cmd, args.dry_run)
 
 
 def _qwen4_cmd(args) -> list[str]:
@@ -744,10 +1095,25 @@ def _qwen4_cmd(args) -> list[str]:
     into a LaunchAgent instead of running it."""
     if args.state_dir and not getattr(args, "native", False):   # also in cmd_serve, which a service does not go through
         _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
+    native = getattr(args, "native", False)
+    if not native:   # dev89: said before the model is looked for, or a download of tens of GB comes first
+        _require_apple(detect(NATIVE_MODELS_DIR))
+        try:
+            runner.qwen4_llama_server()
+        except FileNotFoundError:
+            env = os.environ.get(QWEN4_LLAMA_ENV)
+            _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else
+                 "llama.cpp for Qwen4 not found. Red Lite's own server needs none: redlite serve --qwen4 --native "
+                 "(models: redlite download qwen4-ista-iq3s and redlite download qwen4-table). For llama.cpp: "
+                 f"scripts/bootstrap_qwen4.sh in a checkout, or set {QWEN4_LLAMA_ENV} to a llama-server built at the "
+                 "commit that script pins")
     model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
-    model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
+    model = model or (select_qwen4_native_model if native else select_qwen4_model)(NATIVE_MODELS_DIR, hw.ram_bytes)
+    if model is None and native:
+        _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4-ista-iq3s, "
+             "and redlite download qwen4-table")
     if model is None or not model.is_file():
         present = qwen4_models(NATIVE_MODELS_DIR)
         if present:   # the default is an Unsloth build; an ISTA-DASLab or Swift one is served only by name
@@ -758,11 +1124,13 @@ def _qwen4_cmd(args) -> list[str]:
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
     if args.kv and not getattr(args, "native", False):
         _die("--kv with --qwen4 is an option of the native server: add --native")
-    context = args.context or qwen4_context(model)
+    context = args.context or qwen4_context(model, hw.ram_bytes)
     ple = qwen4_table(model, NATIVE_MODELS_DIR)
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
+    for file in filter(None, (model, ple)):
+        _check_catalog_size(file)
     key = _api_key_file(args)
     _check_key_files(args.extra)
     state_dir = None
@@ -771,30 +1139,38 @@ def _qwen4_cmd(args) -> list[str]:
         if not Path(state_dir).is_dir():
             _die(f"--state-dir {args.state_dir}: not a directory")
     if getattr(args, "native", False):
-        if args.idle_unload:
-            _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
+        if args.idle_unload and not state_dir and "--state-dir" not in args.extra:
+            print("[redlite] note: without --state-dir the conversation is lost at each unload and the next turn reads "
+                  "its whole prompt")
         big = hw.ram_bytes / GIB >= 40
         context = args.context or qwen4_native_context(hw.ram_bytes)
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
         mtp_on = big and not args.no_mtp
         kv = args.kv or ("f16" if os.environ.get("RL_QWEN4_KV_F16") == "1" else "f32")   # the server inherits the variable
+        mtp_text = ("as given in --engine-args" if any(a.startswith("--mtp") for a in args.extra) else
+                    "on (two drafts, first-draft gate 0.7)" if mtp_on else "off")
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
-              f"{'on (two drafts, first-draft gate 0.7)' if mtp_on else 'off'}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
-        need = qwen4_native_gib(context, cache, kv)
-        if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
+              f"{mtp_text}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        now, need = (qwen4_native_gib(n, cache, kv) for n in (min(context, QWEN4_NATIVE_STATE_STEP), context))
+        print(f"[redlite] memory: about {now:.0f} GiB after a short conversation, about {need:.0f} GiB with the whole "
+              f"context in use (the state grows in steps of {QWEN4_NATIVE_STATE_STEP} positions)")
+        if need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
             print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
-                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
+                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: "
+                  f"{'' if big else 'macOS may swap or '}the GPU may run out (lower --context"
                   f"{', or --kv f16' if kv == 'f32' else ''}"
-                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
-        if not _loopback(args.host) and not key and "--api-key-file" not in args.extra:
-            _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
+                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''}"
+                  f"{', or a smaller --cache-mib' if args.cache_mib and not big else ''})")
+        host = _open_host(args.host, key, args.extra)
+        if host:
+            _die(f"redlite-qwen4-server on {host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv)
-        except FileNotFoundError:
-            _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
-                 "scripts/build_qwen4_server.sh)")
+                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv,
+                                           args.idle_unload)
+        except FileNotFoundError as e:
+            _die(str(e))
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
@@ -805,15 +1181,10 @@ def _qwen4_cmd(args) -> list[str]:
           "sets reasoning_effort: off, low, high, xhigh)")
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
-    try:
-        return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
-                                [*args.extra, *(["--api-key-file", key] if key else [])],
-                                str(ple) if ple else None, args.idle_unload)
-    except FileNotFoundError:
-        env = os.environ.get(QWEN4_LLAMA_ENV)
-        _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else
-             "llama.cpp for Qwen4 not found. In a checkout: scripts/bootstrap_qwen4.sh. Otherwise set "
-             f"{QWEN4_LLAMA_ENV} to a llama-server built at the commit that script pins, or serve with --native")
+    _warn_open_host(_open_host(args.host, key, args.extra, ("--api-key-file", "--api-key")))
+    return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
+                            [*args.extra, *(["--api-key-file", key] if key else [])],
+                            str(ple) if ple else None, args.idle_unload)
 
 
 CLAUDE_SKILL = ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md"
@@ -861,11 +1232,7 @@ def cmd_service(args) -> int:
     serve = build_parser().parse_args(["serve", *rest])
     if not serve.qwen4:
         _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
-             "-- --qwen4 ista-iq3s --api-key-file FILE")
-    if serve.native:   # until dev88 B1: it loads the model, then takes its port
-        _die("redlite service does not install --native yet: that server loads its model before it takes its port, so "
-             "under launchd a taken port or a bad --state-dir would reload the model every minute (waits for dev88 B1).\n"
-             "Until then: install without --native, or run redlite serve --qwen4 NAME --native by hand")
+             "-- --qwen4 ista-iq3s --native --api-key-file FILE")
     if serve.dry_run:
         _die("--dry-run goes before --: redlite service install --dry-run -- --qwen4 NAME ...")
     for value in serve.extra:
@@ -881,7 +1248,10 @@ def cmd_service(args) -> int:
                  "Mac reaches)")
         if not _loopback(host):
             _die("--no-api-key is accepted only with a loopback --host")
-    return service.install(cmd, args.keep_awake, args.dry_run)
+    try:
+        return service.install(cmd, args.keep_awake, args.dry_run)
+    except service.PortError as e:
+        _die(str(e))
 
 
 DELEGATE_EPILOG = """\
@@ -889,8 +1259,9 @@ When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
 (llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
 [--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
-and leaves it running after the task. A server started with --api-key-file
-needs the same --api-key-file here. A login service (redlite service) loaded
+and leaves it running after the task. A server on the port that serves another
+model is refused; one that is still loading is waited for. A server started
+with --api-key-file needs the same --api-key-file here. A login service (redlite service) loaded
 for the port is waited for instead, and no second server is started.
 
 exit codes:
@@ -899,8 +1270,13 @@ exit codes:
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
   123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
-  1    DELEGATE FAILED: no run could start (pi missing, no server), or the server refused the request
-  other  pi's own exit code (DELEGATE FAILED: pi exit N)
+  1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port, a --cwd that
+       is not a directory, an MCP server that does not connect), or the server refused the request
+  2    a wrong option, a key or task file that is not there, a skill folder or MCP file that cannot be used, an
+       unknown build to start: nothing started, the reason on stderr, no report
+  129, 130, 143  interrupted (SIGHUP, Ctrl-C, SIGTERM): pi, the commands it runs and a server still loading
+                 for this call were stopped (SIGHUP: a closed terminal or a dropped ssh; under nohup the run goes on)
+  other  pi's own exit code (DELEGATE FAILED: pi exit N; pi itself can exit 2 too, and then there is a report)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
 
 
@@ -909,7 +1285,13 @@ def cmd_delegate(args) -> int:
     from . import service, worker
     task = " ".join(args.task).strip()
     if args.task_file:
-        task = (sys.stdin.read() if args.task_file == "-" else Path(args.task_file).expanduser().read_text()).strip()
+        brief = Path(args.task_file).expanduser().absolute()
+        try:
+            task = (sys.stdin.read() if args.task_file == "-" else brief.read_text(encoding="utf-8")).strip()
+        except OSError as e:
+            _die(f"--task-file: cannot read the task from {brief}: {e.strerror}")
+        except UnicodeDecodeError:
+            _die(f"--task-file: cannot read the task from {'stdin' if args.task_file == '-' else brief}: not UTF-8 text")
     if not task:
         _die("give the task as arguments, or --task-file FILE (- reads stdin)")
     served = service.serves(args.port)   # the login service is the server: options for one delegate starts do nothing
@@ -920,9 +1302,6 @@ def cmd_delegate(args) -> int:
               tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
               build=str(qwen4_model_arg(args.build)) if args.build and not (args.no_start or served) else None)
     cwd = Path(args.cwd).expanduser()
-    if args.native and args.idle_unload:
-        _die("--idle-unload (or REDLITE_DELEGATE_IDLE_UNLOAD) is a llama-server option: it cannot be used with --native "
-             "(or REDLITE_DELEGATE_NATIVE=1), whose server keeps the model loaded")
     if args.state_dir and not args.native:
         _die("--state-dir is an option of the native Qwen4 server: redlite delegate --native --state-dir DIR")
     if args.state_dir and not args.no_start:
@@ -930,8 +1309,10 @@ def cmd_delegate(args) -> int:
         if not Path(kw["state_dir"]).is_dir():
             _die(f"--state-dir {args.state_dir}: not a directory")
     if kw["context"] is None:
-        kw["context"] = qwen4_native_context(detect(ROOT).ram_bytes) if args.native else 131072
-    kw.update(native=args.native, api_key_file=_api_key_file(args))
+        ram = detect(ROOT).ram_bytes
+        kw["context"] = (qwen4_native_context(ram) if args.native
+                         else 131072 if ram / GIB >= 40 else QWEN4_SMALL_CONTEXT)
+    kw.update(native=args.native, api_key_file=_api_key_file(args), **_worker_tools(args))
     if served:
         given = [flag for flag, value in (("--build", args.build), ("--context", args.context), ("--native", args.native),
                                           ("--state-dir", args.state_dir), ("--idle-unload", args.idle_unload)) if value]
@@ -939,12 +1320,33 @@ def cmd_delegate(args) -> int:
         if given:   # from the command line or its REDLITE_DELEGATE_ variable
             print(f"[redlite] note: the login service serves port {args.port} and overrides {', '.join(given)} "
                   f"(context {kw['context']}; redlite service install changes its server)", file=sys.stderr)
-    report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
+
+    previous = {}
+
+    def interrupted(sig, _):
+        for s in previous:
+            signal.signal(s, signal.SIG_IGN)   # a further one must not cut the clean-up short
+        if sig == signal.SIGINT:
+            raise KeyboardInterrupt
+        sys.exit(128 + sig)
+
+    # dev88: SIGTERM and a closed terminal (SIGHUP) stop pi and a server still loading, as Ctrl-C does
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN:   # nohup, `&`: ignored stays ignored
+            previous[s] = signal.signal(s, interrupted)
+    try:
+        report = (worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review
+                  else worker.delegate(task, cwd, **kw))
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)
 
 
 def cmd_serve(args) -> int:
+    if args.idle_unload and not args.qwen4:   # dev88: it used to be ignored without a word
+        _die("--idle-unload needs --qwen4: the Qwen3 servers keep their model loaded")
     if args.state_dir and not (getattr(args, "qwen4", False) and args.native):
         _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
     if getattr(args, "qwen4", False):
@@ -963,6 +1365,7 @@ def cmd_serve(args) -> int:
         _die("--api-key-file: the ssd-cpu engine (oversized-moe) has no API key option")
     if plan.status == "CRITICAL" and not args.quiet_warning:
         print("[redlite] warning: CRITICAL resident margin; server concurrency should remain 1 on 24 GiB.")
+    _warn_open_host(_open_host(args.host, key, args.extra, ("--api-key-file", "--api-key")))
     return run_server(args.model, plan, args.host, args.port, [*args.extra, *(["--api-key-file", key] if key else [])],
                       args.dry_run)
 
@@ -979,10 +1382,15 @@ def _serve_native(args) -> int:
         pick = select_coder_model if getattr(args, "coder", False) else select_native_model
         model = pick(NATIVE_MODELS_DIR, hw.ram_bytes, gpu_wired_limit_mib())
         if model is None:
-            _die(f"No native model found in {NATIVE_MODELS_DIR}. Download one: redlite download 24gb (and redlite download mtp)")
+            _no_native_model(args)
         print(f"[redlite] model {model.name} (best native model in {NATIVE_MODELS_DIR} for {hw.ram_bytes / GIB:.0f} GiB RAM)")
     if not model.is_file():
-        _die(f"Model not found: {model}")
+        _die(f"Model not found: {model.absolute()}")
+    try:
+        refuse_qwen4(model)
+    except ValueError as e:
+        _die(str(e))
+    _check_catalog_size(model)
     cache_mib = args.cache_mib
     context = args.context or 4096
     # dev56: a second slot holds another KV cache and DeltaNet state (72 MiB = 1536 positions at 48 KiB): the GPU
@@ -994,18 +1402,27 @@ def _serve_native(args) -> int:
         cache_mib = defaults.cache_mib
         print(f"[redlite] expert cache {cache_mib} MiB ({defaults.reason}); override with --cache-mib")
     _small_mac_note(hw)
-    _gpu_limit_tip(hw, model, cache_mib)
+    _gpu_limit_tip(hw, model, cache_mib, args, plan_context)
     batch, mtp = _gpu_tuning(model, cache_mib, args, plan_context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
+    _warn_open_host(_open_host(args.host, key, []))
+    if not args.dry_run:   # dev88: as _serve_qwen4, a second server is refused before it reads the model
+        from . import service
+        try:
+            busy = service.port_busy(args.host, args.port)
+        except service.PortError as e:
+            busy = str(e)
+        if busy:
+            _die(busy)
     try:
         return run_native_server(
             str(model), args.host, args.port, context, cache_mib,
             batch=batch, dry_run=args.dry_run, mtp=mtp, mtp_max_context=native_mtp_max_context(hw.ram_bytes),
             steer=_steer_args(args), parallel=args.parallel, lookup=lookup, api_key_file=key,
         )
-    except FileNotFoundError:
-        _die("Native Red Lite server not built. Run: make native")
+    except FileNotFoundError as e:
+        _die(str(e))
 
 
 def cmd_bench(args) -> int:
@@ -1036,9 +1453,25 @@ def _idle_seconds(value: str) -> int:
     return seconds
 
 
+def _env_number(name: str, flag: str, what: str, parse=int) -> int | None:
+    """dev88: a flag's default from the environment, read while the parser is built, so for every command: a value
+    that is not a number ends in one line that names the variable. Empty counts as unset."""
+    value = os.environ.get(name)
+    if not value:
+        return None
+    try:
+        return parse(value)
+    except (ValueError, argparse.ArgumentTypeError):
+        _die(f"{name}={value!r} (the default of {flag}) is not {what}")
+
+
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
+    try:   # what plan_for refuses, before the table's heading
+        plan_for(hw, args.model, args.contexts[0], "metal-resident")
+    except (FileNotFoundError, ValueError) as e:
+        _die(str(e))
     return run_sweep(
         hw, args.model, args.contexts, args.prompt_tokens, args.gen_tokens,
         args.repetitions, args.output, args.max_swap_delta, args.min_free_percent,
@@ -1054,7 +1487,7 @@ def _add_plan_args(p, optional_model_help: str | None = None, context_help: str 
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="redlite", description="DwarfStar Red Lite: Qwen MoE models on Apple Silicon "
+    p = argparse.ArgumentParser(prog="redlite", description="Red Lite: Qwen MoE models on Apple Silicon "
                                                          "(native runtime and launcher)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1063,7 +1496,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
 
-    s = sub.add_parser("gpu-limit", help="Raise the GPU memory limit so every expert stays resident (Macs below 40 GiB, sudo)")
+    s = sub.add_parser("gpu-limit", help="Raise the GPU memory limit so every expert stays resident (Macs below 40 GiB, sudo)",
+                       description="Raise the GPU memory limit so every expert stays resident (Macs below 40 GiB, sudo). "
+                                   "The value covers one request at a time, not serve --parallel 2.")
     s.add_argument("--boot", action="store_true", help="also set it at every boot (installs a LaunchDaemon)")
     s.add_argument("--off", action="store_true", help="restore the macOS default and remove the LaunchDaemon")
     s.add_argument("--mib", type=int, default=None, help="the limit in MiB (default: what full residency needs)")
@@ -1099,7 +1534,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "(\"apiKey\": \"!head -n 1 FILE\"), the key itself is not written to models.json")
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
     s.add_argument("--context", type=int, default=None,
-                   help="the --context the server runs with (default 65536; --qwen4: 262144)")
+                   help="the --context the server runs with (default 65536; --qwen4: 262144, or 32768 on a Mac under 40 GiB "
+                        "of RAM when the server is on it, that is --host a loopback address and no --base-url; there with "
+                        "only Red Lite's own server installed, that server's default)")
     s.add_argument("--qwen4", action="store_true",
                    help="write the provider redlite-qwen4 for redlite serve --qwen4 (with or without --native) instead")
     s.set_defaults(func=cmd_setup_pi)
@@ -1107,7 +1544,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("download", help="Download a curated GGUF from Hugging Face")
     s.add_argument("variant", nargs="?", default="24gb", help="a key or alias (redlite models; default 24gb)")
     s.add_argument("--dir", default=str(NATIVE_MODELS_DIR), help=f"Destination (default: {NATIVE_MODELS_DIR})")
-    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="print what would be downloaded, and the URLs, and stop")
+    s.add_argument("--force", action="store_true", help="download even when the disk has too little free space, or when "
+                                                                "no engine of this installation is known to run the file")
     s.set_defaults(func=cmd_download)
 
     s = sub.add_parser("run", help="Run local completion/chat")
@@ -1168,7 +1607,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
                                  "best build for this Mac)",
                    context_help="context positions (default: the plan's; --native 4096; --qwen4 the build's, 262144 for "
-                                "UD-Q4_K_XL; --qwen4 --native 131072, 65536 below 40 GiB of RAM)")
+                                "UD-Q4_K_XL, at most 32768 below 40 GiB of RAM; --qwen4 --native 131072, 65536 below 40 GiB)")
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
@@ -1186,8 +1625,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "user turn and at the end of a prompt) and restore the longest match for a new conversation or after "
                         "a restart; DIR must exist")
     s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
-                   help="--qwen4 without --native: unload the model after SECONDS without a request (llama-server "
-                        "--sleep-idle-seconds); the next request loads it again")
+                   help="--qwen4: unload the model after SECONDS without a request; the next request loads it again "
+                        "(llama-server --sleep-idle-seconds, or the native server's --idle-unload)")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096; --qwen4 --native: 18432 from 40 GiB, otherwise 4096)")
@@ -1229,7 +1668,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--no-api-key", action="store_true", help="install without --api-key-file (loopback --host only)")
     a.add_argument("--dry-run", action="store_true", help="print the plist and the launchctl commands, change nothing")
     a.add_argument("serve_args", nargs=argparse.REMAINDER, metavar="-- SERVE ARGS",
-                   help="what one would type after redlite serve, --qwen4 included (--native not until dev88 B1)")
+                   help="what one would type after redlite serve, --qwen4 included")
     for name, text in (("uninstall", "stop the server and remove the LaunchAgent"), ("restart", "start it again")):
         actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
                                                          help="print the commands, change nothing")
@@ -1254,9 +1693,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=3600,
                    help="seconds before the run is stopped, retries included; with --review each conversation (task, "
                         "review, fix) has this limit of its own (default 3600)")
-    s.add_argument("--tool-timeout", type=float, default=600, metavar="SECONDS",
+    s.add_argument("--tool-timeout", type=float, default=None, metavar="SECONDS",
                    help="kill a command the model started that is still running after this long, so the model can "
-                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
+                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default: a quarter of "
+                        "the time the run has left, at most 600; a command that asks for more time itself gets up to "
+                        "half of it)")
     s.add_argument("--retries", type=int, default=1, metavar="N",
                    help="start the task again up to N times when the run was stopped by the loop guard, a hung "
                         "tool call or an answer cut at the output limit, within the same --timeout (default 1; 0 "
@@ -1265,11 +1706,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--review", type=int, default=0, metavar="N",
                    help="after the task, a second conversation of the model reviews the result and its defects go back "
                         "for a fix, up to N times (no stronger model needed; default 0)")
-    s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
+    s.add_argument("--port", type=int, default=_env_number("REDLITE_PORT", "--port", "a number") or 8080,
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=None,
-                   help="context of a server this command starts, and the window pi is told (default 131072; with "
-                        "--native on a Mac under 40 GiB of RAM 65536; with a running server that has less, pass its value)")
+                   help="context of a server this command starts, and the window pi is told (default 131072; on a Mac "
+                        "under 40 GiB of RAM 32768, with --native 65536; with a running server that has less, pass its "
+                        "value)")
     s.add_argument("--native", action="store_true", default=os.environ.get("REDLITE_DELEGATE_NATIVE") == "1",
                    help="a server this command starts is Red Lite's own (redlite serve --qwen4 --native), not llama.cpp "
                         "(default: REDLITE_DELEGATE_NATIVE=1)")
@@ -1277,18 +1719,25 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --native: the server this command starts keeps state checkpoints in DIR (redlite serve "
                         "--state-dir)")
     s.add_argument("--api-key-file", metavar="FILE",
-                   help="the server's key file (redlite serve --api-key-file): read by pi "
-                        "(delegate never opens it) and given to a server this command starts")
+                   help="the server's key file (redlite serve --api-key-file): checked here, read by pi "
+                        "(delegate keeps no key) and given to a server this command starts")
     s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")
     s.add_argument("--idle-unload", type=_idle_seconds, metavar="SECONDS",
-                   default=os.environ.get("REDLITE_DELEGATE_IDLE_UNLOAD") or None,
+                   default=_env_number("REDLITE_DELEGATE_IDLE_UNLOAD", "--idle-unload",
+                                       "a whole number of seconds from 1 up", _idle_seconds),
                    help="a server this command starts unloads the model after SECONDS without a request "
                         "(default: REDLITE_DELEGATE_IDLE_UNLOAD, else never)")
     s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
     s.add_argument("--no-loop-guard", action="store_true", help="do not stop a run whose reasoning repeats itself")
     s.add_argument("--no-context-files", action="store_true", help="do not load AGENTS.md / CLAUDE.md of the directory")
+    s.add_argument("--skill", action="append", default=[], metavar="DIR",
+                   help="a skill folder (with its SKILL.md) the model may use; can be given more than once (default: none)")
+    s.add_argument("--mcp-config", metavar="FILE",
+                   help="the MCP servers whose tools the model may use: a JSON file with \"mcpServers\", in the "
+                        "form of Claude Code's files (default: none). The model calls them without asking: list only servers "
+                        "the task needs. The --review conversation does not get them")
     s.add_argument("--json", action="store_true", help="print the report as JSON")
     s.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     s.set_defaults(func=cmd_delegate)
@@ -1327,6 +1776,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except EngineMissing as e:
+        _die(str(e))
     except KeyboardInterrupt:
         print("\n[redlite] interrupted.", file=sys.stderr)
         return 130

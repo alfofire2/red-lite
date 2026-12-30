@@ -20,12 +20,14 @@ progress.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -319,13 +321,36 @@ QN4_MTP = re.compile(r"\[redlite-qwen4-server\] MTP: (\d+) two-token passes, dra
 # at depth 2 a pass drafts one token and, in the three-token passes, a second: (first drafts, second drafts, first kept, second kept)
 QN4_MTP2 = re.compile(r"\[redlite-qwen4-server\] MTP depth 2: (\d+) passes \((\d+) of three tokens\), first draft kept in (\d+) "
                       r"\([^)]*\), second in (\d+)")
+# dev89: the core's line of a request ends with its times and, with speculation, its drafts. The whole start of the line
+# is matched: another line of the log can quote the model
+QN_CORE = re.compile(r"^\[redlite-server\] request \d+: (?:prompt=\d+ cached=\d+ completion=\d+ finish=\w+(?: \([a-z ]+\))*"
+                     r"|client disconnected after \d+ tokens) queued_ms=(\d+) prefill_ms=(\d+) decode_ms=(\d+)"
+                     r"(?: drafts=(\d+),(\d+) kept=(\d+),(\d+))?$", re.M)
 
 
 SCORE = re.compile(r"^SCORE (\d+)/(\d+)\s*$", re.M)
+FAIL = re.compile(r"^FAIL (\S+): (.*)$", re.M)   # dev89: the failed cases a check names, at most 15 of them
+TREE_SKIP = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pi-sessions"}
 METRICS = {"llamacpp:prompt_tokens_total": "prompt_tokens", "llamacpp:tokens_predicted_total": "completion_tokens",
            "llamacpp:prompt_seconds_total": "prompt_s", "llamacpp:tokens_predicted_seconds_total": "completion_s",
            "llamacpp:prompt_tokens_cached_total": "cached_tokens", "llamacpp:spec_decode_num_draft_tokens_total": "draft_tokens",
            "llamacpp:spec_decode_num_accepted_tokens_total": "draft_accepted"}
+
+
+def native_times(log: str) -> dict:
+    """Times and drafts of a native server's requests; {} for a log without them. dev89: from the core's lines when the log
+    has them, else from the lines of redlite-qwen4-server."""
+    core = [[int(x or 0) for x in m.groups()] for m in QN_CORE.finditer(log)]
+    if core:
+        queued, prefill, decode, first, second, kept, kept2 = (sum(c) for c in zip(*core))
+        return {"prompt_s": round(prefill / 1000, 2), "completion_s": round(decode / 1000, 2), "queued_s": round(queued / 1000, 2),
+                "draft_tokens": first + second, "draft_accepted": kept + kept2}
+    native = QN4.findall(log)
+    if not native:
+        return {}
+    drafts = QN4_MTP.findall(log) + [(int(p) + int(t), int(k1) + int(k2)) for p, t, k1, k2 in QN4_MTP2.findall(log)]
+    return {"prompt_s": round(sum(int(a) for a, _ in native) / 1000, 2), "completion_s": round(sum(int(b) for _, b in native) / 1000, 2),
+            "draft_tokens": sum(int(a) for a, _ in drafts), "draft_accepted": sum(int(b) for _, b in drafts)}
 
 
 def read_metrics(port: int) -> dict:
@@ -416,7 +441,8 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     """dev86: the task through `redlite delegate` (pi behind it, loop guard), optionally with its self-review."""
     from redlite.worker import delegate, delegate_reviewed
     kw = dict(port=args.port, context=args.context, thinking=args.thinking or "high", start_server=False, context_files=False,
-              retries=args.retries, log_dir=args.keep or None)
+              retries=args.retries, log_dir=args.keep or None,
+              append_system=args.system_text, note=args.prompt_text)
     t0 = time.monotonic()
     report: dict = {}
     for k, prompt in enumerate(prompts):
@@ -440,8 +466,9 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     return report.get("final") or "", rc, report.get("error") or report.get("stopped") or "", events
 
 
-PLANNER_ENV_PASS = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
-                    "CLAUDE_CODE_OAUTH_TOKEN")
+# what a hidden check is started with: it runs code the model under test wrote and its output is stored
+CHECK_ENV_PASS = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
+PLANNER_ENV_PASS = (*CHECK_ENV_PASS, "CLAUDE_CODE_OAUTH_TOKEN")
 # record key, the API's name in a message's usage, the name in a result's modelUsage
 USAGE = (("planner_input_tokens", "input_tokens", "inputTokens"),
          ("planner_cache_write_tokens", "cache_creation_input_tokens", "cacheCreationInputTokens"),
@@ -692,6 +719,31 @@ def server_answers(port: int, timeout: float = 600) -> bool:
         return False
 
 
+def keep_tree(work: Path, target: Path) -> str:
+    """dev89: a task's work directory copied to `target`, without caches, repositories, files over 1 MB, anything
+    that is not a file, a directory or a link, and every file that holds the planner's token. Returns the name."""
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").encode()
+
+    def ignore(folder: str, names: list) -> list:
+        left_out = []
+        for name in names:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode):
+                skip = name in TREE_SKIP
+            elif stat.S_ISREG(info.st_mode):
+                skip = (name.endswith(".pyc") or info.st_size > 1_000_000
+                        or bool(token) and token in Path(path).read_bytes())
+            else:
+                skip = not stat.S_ISLNK(info.st_mode)
+            if skip:
+                left_out.append(name)
+        return left_out
+
+    shutil.copytree(work, target, symlinks=True, ignore=ignore)
+    return target.name
+
+
 def run_task(task: dict, args, run: int = 0) -> dict:
     local = args.driver in ("delegate", "review", "claude")   # dev88: the drivers whose model is behind args.port
     with tempfile.TemporaryDirectory() as d:
@@ -780,18 +832,26 @@ def run_task(task: dict, args, run: int = 0) -> dict:
             changed = [str(p.relative_to(work)) for p, b in snapshot.items() if not p.exists() or p.read_bytes() != b]
             if changed:
                 problems.append(f"modified {changed[:3]}")
-        score = None
+        score, failed, tree = None, [], None
         if "check" in task:
+            if args.keep:   # before the check is written into it
+                try:
+                    tree = keep_tree(work, Path(args.keep) / "trees" / f"{task['id']}.r{run}.{int(time.time())}")
+                except (OSError, shutil.Error) as e:
+                    print(f"tree of {task['id']} not kept: {str(e)[:200]}", file=sys.stderr, flush=True)
             (work / "check_task.py").write_text(task["check"])
             # no bytecode cache: a fix of the same length written within a second of a test run kept the stale .pyc
             try:
+                # the check runs what the model under test wrote: named variables only, and what it prints is redacted
+                env = {k: os.environ[k] for k in CHECK_ENV_PASS if k in os.environ}
                 r = subprocess.run([sys.executable, "check_task.py"], cwd=work, capture_output=True, text=True, timeout=120,
-                                   env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                                   env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
                 found = SCORE.findall(r.stdout)   # dev86: the xhard checks print "SCORE passed/total" for partial credit
                 if found:
                     score = [int(found[-1][0]), int(found[-1][1])]
+                    failed = [[name[:80], why[:200]] for name, why in FAIL.findall(redact(r.stdout))]
                 if r.returncode != 0:
-                    problems.append("check: " + ((r.stderr.strip().splitlines() or ["failed"])[-1][:200]
+                    problems.append("check: " + ((redact(r.stderr).strip().splitlines() or ["failed"])[-1][:200]
                                                  if not found else f"score {score[0]}/{score[1]}"))
             except subprocess.TimeoutExpired:
                 problems.append("check: timed out")
@@ -804,13 +864,16 @@ def run_task(task: dict, args, run: int = 0) -> dict:
         result["gpu_j"] = round(energy.joules.get("gpu_j", 0.0), 1)
     if score:
         result["score"] = score
+        if score[0] < score[1]:
+            result.update(failed_cases=failed, failed_count=score[1] - score[0])
+    if tree:
+        result["tree"] = tree
+    if args.worker_text:
+        result["worker_text"] = args.worker_text
     if events:
         result.update(events)
-    native = QN4.findall(log)
-    if native and not (m0 and m1):
-        drafts = QN4_MTP.findall(log) + [(int(p) + int(t), int(k1) + int(k2)) for p, t, k1, k2 in QN4_MTP2.findall(log)]
-        result.update({"prompt_s": round(sum(int(a) for a, _ in native) / 1000, 2), "completion_s": round(sum(int(b) for _, b in native) / 1000, 2),
-                       "draft_tokens": sum(int(a) for a, _ in drafts), "draft_accepted": sum(int(b) for _, b in drafts)})
+    if not (m0 and m1):
+        result.update(native_times(log))
     if m0 and m1:   # llama-server: tokens it evaluated (reused prefix tokens are not counted) and the time in each phase
         result.update({k: round(m1[k] - m0.get(k, 0.0), 2) for k in m1})
         for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "draft_tokens", "draft_accepted"):
@@ -827,7 +890,10 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--model-id", default="qwen3-next-80b-a3b-redlite")
     ap.add_argument("--context", type=int, default=32768)
     ap.add_argument("--temperature", type=float, help="dev65: sampling temperature pi sends (as redlite setup-pi does)")
-    ap.add_argument("--append-system", help="dev65: text or file appended to pi's system prompt (--append-system-prompt)")
+    ap.add_argument("--append-system", help="dev65: text or file appended to pi's system prompt (--append-system-prompt); "
+                    "dev89: with --driver delegate and review it reaches the worker, not the reviewer")
+    ap.add_argument("--append-prompt", help="dev89: --driver delegate and review: a file whose text ends the worker's "
+                    "prompt, not the reviewer's; {minutes} in it is the time left")
     ap.add_argument("--agent-dir", help="pi config dir (default: a models.json for --port in a temporary dir)")
     ap.add_argument("--suite", choices=sorted(SUITES), default="basic", help="basic: 5 small tasks; repo: 4 on a copy of this repository; hard: 6 harder ones (dev65)")
     ap.add_argument("--tasks", help="comma-separated task ids (default: all)")
@@ -837,7 +903,8 @@ def main(argv: list | None = None) -> int:
                     "with reasoning, model id and, when the server runs with --metrics, token counts from /metrics")
     ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
     ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory (--driver "
-                    "claude and alone: required; the planner's stream and the worker's state of every task)")
+                    "claude and alone: required; the planner's stream and the worker's state of every task). "
+                    "dev89: the final tree of every task with a check goes to KEEP/trees")
     ap.add_argument("--retries", type=int, default=0,
                     help="dev86: drivers delegate and review: start a task again after a loop or hung-tool stop (default 0)")
     ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")
@@ -863,6 +930,23 @@ def main(argv: list | None = None) -> int:
         ap.error(f"--tasks: not in suite {args.suite}: {', '.join(unknown)}")
     if args.driver not in ("pi", "alone") and not args.qwen4:
         ap.error("--driver delegate, review and claude need --qwen4")
+    if args.driver in ("claude", "alone") and (args.append_system or args.append_prompt):
+        ap.error(f"--append-system and --append-prompt do not reach the worker of --driver {args.driver}")
+    if args.driver == "pi" and args.append_prompt:
+        ap.error("--append-prompt does not reach --driver pi")
+    if args.append_prompt and not os.path.isfile(args.append_prompt):
+        ap.error(f"--append-prompt: no such file: {args.append_prompt}")
+    system = args.append_system   # pi gets the value as it is; a worker gets the text of the file it names
+    if system and os.path.isfile(system):   # not Path.is_file: a long text is "File name too long" there
+        system = Path(system).read_text(encoding="utf-8")
+        if not system:   # the run would be a plain baseline under the trial's name
+            ap.error(f"--append-system: the file is empty: {args.append_system}")
+    args.system_text = system
+    args.prompt_text = Path(args.append_prompt).read_text(encoding="utf-8") if args.append_prompt else None
+    if args.prompt_text == "":
+        ap.error(f"--append-prompt: the file is empty: {args.append_prompt}")
+    args.worker_text = (hashlib.sha256(f"{system or ''}\0{args.prompt_text or ''}".encode()).hexdigest()[:12]
+                        if system or args.prompt_text else None)
     if args.driver in ("claude", "alone"):
         missing = [f"--{n.replace('_', '-')}" for n in ("supervisor_model", "supervisor_effort", "keep", "claude_config")
                    if not getattr(args, n)]

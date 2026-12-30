@@ -2,8 +2,10 @@ name: CI
 
 # Model-free checks for every pull request and every push to main (dev28; removed 2026-10-03 while hosted runners were
 # paid, restored when the repository went public). The real-model parity suite cannot run on hosted runners: it is
-# scripts/regress_m4.sh on a local Apple Silicon Mac. The macOS job runs scripts/dev/local_ci.sh: the same steps,
-# plus the Metal builds and their model-free self-tests. On main and on a manual run it also packages the release.
+# scripts/regress_m4.sh on a local Apple Silicon Mac. The three macOS jobs run scripts/dev/local_ci.sh: the Linux
+# job's steps but the SDK suite, plus the Metal builds and their model-free self-tests, one long step (make native,
+# make sanitize, make test) in each. On main and on a manual run the test job also packages the release.
+# scripts/release.sh wants all three of them by name (MACOS_JOBS).
 # A macOS job cancelled with "The job was not acquired by Runner" is missing capacity, not a failure of the code:
 # rerun it (gh run rerun RUN_ID --failed). Do not change code for it.
 on:
@@ -70,10 +72,25 @@ jobs:
           make test 2>&1 | tee test.log
           if grep -nE "skipped '(jinja2|markdown-it-py) not installed'" test.log; then echo "::error::jinja2 or markdown-it-py is missing: a test was skipped"; exit 1; fi
 
+      # make test skips this suite (the SDKs are not in its Python); here it must run, with the pinned versions
+      - name: The OpenAI and Anthropic SDKs against the server core (a skip fails)
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/dev/sdk_venv.sh
+          PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v 2>&1 | tee sdk.log
+          if grep -nE "skipped|NO TESTS RAN" sdk.log; then echo "::error::the SDK suite skipped a test or ran none"; exit 1; fi
+
   macos:
-    name: macOS / local_ci.sh (Metal builds + self-tests)
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [native, sanitize, test]
+    name: macOS / ${{ matrix.step }}
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
-    timeout-minutes: 60
+    # as one job the three steps took 41 to 47 minutes on a pull request and 58 to 67 on a push to main (eight runs of
+    # 2026-12-27 and 2026-12-28); the longest of the three is make native on main
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -88,10 +105,67 @@ jobs:
 
       - name: scripts/dev/local_ci.sh
         shell: bash
+        env:
+          # A suite of the Qwen4 Metal test takes five minutes on this runner's GPU (16 s on an M4 Max) and
+          # make native runs six. On a pull request only the two of the default run; a push to main runs all,
+          # as a local build does.
+          REDLITE_QWEN4_METAL_RUNS: ${{ github.event_name == 'pull_request' && 'default' || 'all' }}
+          # each open of the Metal backend says what it cost, on a line "[redlite open]" (the step after the silences)
+          RL_METAL_OPEN_TIMES: "1"
         run: |
-          bash scripts/dev/local_ci.sh || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
+          bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
+
+      # make test runs before anything is built, so there these tests skip; here they run against the built tools
+      - name: The option tests against the built tools
+        if: matrix.step == 'native'
+        shell: bash
+        run: |
+          set -o pipefail
+          PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_native_cli_options.py' -v 2>&1 | tee options.log
+          if grep -n 'is not built' options.log; then echo "::error::a tool was not built: a test was skipped"; exit 1; fi
+
+      # this says where the time of the long steps went on this runner. make sanitize and make test run the test files
+      # side by side (scripts/dev/run_tests.py) and print each one whole when it ends, so their time is on the lines
+      # "== FILE (S s)"; a silence says nothing about a test
+      - name: Silences in the logs of make native and make sanitize (5 s or more), time of each test file
+        if: always()
+        shell: bash
+        run: |
+          for step in native sanitize test; do
+            f="${TMPDIR:-/tmp}/redlite-local-ci/$step.log"; [ -f "$f" ] || continue
+            if [ "$step" != test ]; then
+              echo "== $step: seconds of silence before a line"
+              awk '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; if (s < p) s += 86400
+                     if (NR > 1 && s - p >= 5) printf "%5d  %s\n", s - p, substr($0, 1, 150); p = s }' "$f"
+            fi
+            if [ "$step" != native ]; then
+              echo "== $step: seconds of each test file"
+              grep -E '^[0-9:]+ == test[^ ]*\.py \([0-9]+ s\)$' "$f" || true
+            fi
+          done
+
+      # every open of the first Qwen4 Metal suite of a log, the median of every field, and the figure of J4's rule
+      # (docs/REDLITE_DEV89_CI.md). The pools of the kernel self-test come before that suite in native.log: left out;
+      # in sanitize.log they come after it and are counted
+      - name: What an open of the Metal backend costs
+        if: always()
+        shell: bash
+        run: |
+          python3 - "${TMPDIR:-/tmp}"/redlite-local-ci/{native,sanitize}.log <<'PY'
+          import os, re, statistics, sys
+          for path in filter(os.path.isfile, sys.argv[1:]):
+              text = open(path, errors="replace").read().split("scripts/build_qwen4_metal.sh")[-1]
+              lines = [line for line in text.split("=== K and V in half")[0].splitlines() if "[redlite open] total" in line]
+              print(*lines, sep="\n")
+              opens = [re.findall(r"([a-z0-9 ]+?) (-?\d+)(?: ms:|,|$)", line.split("[redlite open] ")[1]) for line in lines]
+              print(f"== {os.path.basename(path)}: {len(opens)} opens, median ms:",
+                    ", ".join(f"{f[0][0].strip()} {statistics.median(int(v) for _, v in f):.0f}" for f in zip(*opens)))
+              if opens[1:]:
+                  print("   from the second open on, all parts but rest, median ms:",
+                        f"{statistics.median(int(o[0][1]) - int(o[-1][1]) for o in opens[1:]):.0f}")
+          PY
 
       - name: Package the release tarball (main and manual runs)
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: matrix.step == 'test' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         shell: bash
         run: bash scripts/package_release.sh --out "$RUNNER_TEMP/dist"

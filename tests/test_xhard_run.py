@@ -77,6 +77,9 @@ class XhardRunTests(unittest.TestCase):
             shutil.copy(source, self.script)
         (t / "bin" / "redlite").write_text(LAUNCHER)
         (t / "scripts" / "dev" / "agent_eval.py").write_text(EVALUATOR)
+        clamp = t / "scripts" / "dev" / "gpu_clamp.sh"   # the real one runs a GPU job
+        clamp.write_text('#!/bin/bash\necho "{\\"verdict\\":\\"fake\\",\\"args\\":\\"$*\\"}"\nexit "${FAKE_GPU:-0}"\n')
+        clamp.chmod(0o755)
         for exe in (t / "bin" / "redlite", t / ".deps" / "redmetal" / "redlite-energy"):
             exe.touch()
             exe.chmod(0o755)
@@ -85,7 +88,8 @@ class XhardRunTests(unittest.TestCase):
             self.port = str(s.getsockname()[1])
         self.out = t / "out"
         self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("REDLITE_MAIN", "REDLITE_MODELS", "REDLITE_EVAL_BUILD", "REDLITE_EVAL_TASKS")}
+                    if k not in ("REDLITE_MAIN", "REDLITE_MODELS", "REDLITE_EVAL_BUILD", "REDLITE_EVAL_TASKS",
+                                 "REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT")}
         self.env.update(REDLITE_EVAL_PORT=self.port, REDLITE_EVAL_OUT=str(self.out), REDLITE_EVAL_NAME="T1")
         self.addCleanup(self.kill_leftovers)
 
@@ -126,6 +130,7 @@ class XhardRunTests(unittest.TestCase):
                      ["--context", "131072"], ["--timeout", "1200"], ["--json", str(out / f"xhard_{tag}.json")],
                      ["--keep", str(out / "transcripts" / f"xhard_{tag}")]):
             self.assertEqual(eval_argv[eval_argv.index(pair[0]) + 1], pair[1])
+        self.assertFalse([a for a in eval_argv if a.startswith("--append")])   # no trial text, no option for one
         self.assertIn(f"== xhard {tag} start", r.stdout)
         self.assertIn("rc 1", r.stdout)
         self.assert_dead(int((self.t / "engine.pid").read_text()))
@@ -146,6 +151,42 @@ class XhardRunTests(unittest.TestCase):
         eval_argv = self.argv("eval_argv.json")
         self.assertEqual(eval_argv[eval_argv.index("--tasks") + 1], "a,b")
         self.assertEqual((self.t / "serve_models").read_text(), f"{self.t}/models")
+
+    def test_the_trial_texts_are_passed_on(self):
+        system, prompt = self.t / "a system.txt", self.t / "prompt.txt"
+        system.write_text("s")
+        prompt.write_text("p")
+        r = self.run_script("native", "1", REDLITE_EVAL_APPEND_SYSTEM=str(system),
+                            REDLITE_EVAL_APPEND_PROMPT=str(prompt))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        eval_argv = self.argv("eval_argv.json")
+        self.assertEqual(eval_argv[eval_argv.index("--append-system") + 1], str(system))
+        self.assertEqual(eval_argv[eval_argv.index("--append-prompt") + 1], str(prompt))
+
+    def test_a_trial_text_that_is_not_there_or_has_no_name_starts_nothing(self):
+        text = self.t / "prompt.txt"
+        text.write_text("p")
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(self.t / "nowhere")})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"{var}: no such file", r.stdout)
+        del self.env["REDLITE_EVAL_NAME"]
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(text)})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("set REDLITE_EVAL_NAME: a run with a trial text needs a name of its own", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(self.out.exists())
+
+    def test_an_empty_trial_text_starts_nothing(self):
+        empty = self.t / "empty.txt"
+        empty.write_text("")
+        for var in ("REDLITE_EVAL_APPEND_SYSTEM", "REDLITE_EVAL_APPEND_PROMPT"):
+            r = self.run_script("native", "1", **{var: str(empty)})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"{var}: the file is empty: {empty}", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(self.out.exists())
 
     def test_a_rerun_keeps_the_earlier_server_log(self):
         self.out.mkdir()
@@ -178,6 +219,26 @@ class XhardRunTests(unittest.TestCase):
         self.assertEqual(p.wait(timeout=20), 130)
         with self.assertRaises(ProcessLookupError):
             os.kill(engine_pid, 0)
+
+    def test_a_held_back_gpu_is_refused_before_anything_starts(self):
+        r = self.run_script("native", "1", FAKE_GPU="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the GPU is held back", r.stdout)
+        self.assertIn('"verdict":"fake"', r.stdout)
+        self.assertNotIn("== xhard", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(list(self.out.glob("xhard_*.json")))
+
+    def test_the_gpu_check_is_written_before_and_after_a_run(self):
+        for n, env in (("1", {}), ("2", {"FAKE_GPU": "2"}), ("3", {"FAKE_GPU": "1", "REDLITE_ANY_GPU": "1"})):
+            with socket.socket() as s:   # a port of its own: the fake engine of the run before may still hold its port
+                s.bind(("127.0.0.1", 0))
+                port = str(s.getsockname()[1])
+            r = self.run_script("native", n, REDLITE_EVAL_PORT=port, **env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertTrue(list(self.out.glob(f"xhard_*_r{n}.json")), r.stdout + r.stderr)   # the evaluator ran
+            lines = next(self.out.glob(f"xhard_*_r{n}.gpu.jsonl")).read_text().splitlines()
+            self.assertEqual([json.loads(x)["args"] for x in lines], ["8 --json", "8 --json"], n)
 
     def test_a_port_that_already_answers_is_refused(self):
         server = QuickThreadingHTTPServer(("127.0.0.1", int(self.port)), OK)

@@ -1,6 +1,6 @@
 # Notices and attribution
 
-DwarfStar Red Lite is an independent, unofficial project. It is inspired by the
+Red Lite is an independent, unofficial project. It is inspired by the
 narrow, model-specific design and SSD-streaming philosophy of Salvatore
 Sanfilippo's DwarfStar/DS4 project. No DwarfStar source code is included in this
 repository.

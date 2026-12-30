@@ -2,6 +2,8 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,8 +92,8 @@ uint32_t rl_statecache_find(const rl_statecache *c, const rl_statekey *k, const 
     return best_n;
 }
 
-/* dev87: the file at path, checked against the key and its length, positioned at its payload */
-FILE *rl_statecache_open(const char *path, const rl_statekey *k, uint32_t n_ids, uint64_t between) {
+/* dev87: the file at path, checked against the key and its length, positioned after its header */
+static FILE *open_checked(const char *path, const rl_statekey *k, uint32_t n_ids, uint64_t between) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     rl_state_header h;
@@ -99,12 +101,32 @@ FILE *rl_statecache_open(const char *path, const rl_statekey *k, uint32_t n_ids,
     if (fread(&h, sizeof(h), 1, f) == 1 && h.n_ids == n_ids && header_ok(&h, k) && fstat(fileno(f), &st) == 0 &&
         S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
         (uint64_t)st.st_size == sizeof(h) + (uint64_t)n_ids * sizeof(uint32_t) + between + h.state_bytes &&
-        fseeko(f, (off_t)sizeof(h) + (off_t)n_ids * (off_t)sizeof(uint32_t), SEEK_SET) == 0) {
-        utimensat(AT_FDCWD, path, NULL, 0);   /* recency for the trim */
-        return f;
-    }
+        fseeko(f, (off_t)sizeof(h), SEEK_SET) == 0) return f;
     fclose(f);
     return NULL;
+}
+
+FILE *rl_statecache_open(const char *path, const rl_statekey *k, uint32_t n_ids, uint64_t between) {
+    FILE *f = open_checked(path, k, n_ids, between);
+    if (f && fseeko(f, (off_t)n_ids * (off_t)sizeof(uint32_t), SEEK_CUR) != 0) { fclose(f); f = NULL; }
+    if (f) utimensat(AT_FDCWD, path, NULL, 0);   /* recency for the trim */
+    return f;
+}
+
+/* dev88: the name holds only the model tag and the ids' hash, so a file under it can be another build's or another setting's */
+int rl_statecache_has(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, uint64_t between) {
+    char path[4096];
+    rl_statecache_path(c, k, ids, n, path, sizeof(path));
+    FILE *f = open_checked(path, k, n, between);
+    if (!f) return 0;
+    uint32_t buf[1024], at = 0;
+    while (at < n) {
+        const uint32_t m = n - at < 1024u ? n - at : 1024u;
+        if (fread(buf, sizeof(uint32_t), m, f) != m || memcmp(buf, ids + at, (size_t)m * sizeof(uint32_t)) != 0) break;
+        at += m;
+    }
+    fclose(f);
+    return at == n;
 }
 
 static uint64_t engine_bytes(void *e, uint32_t n) { return rl_engine_state_bytes((const rl_engine *)e, n); }
@@ -132,8 +154,19 @@ static int load_file(rl_engine *e, rl_engine_backend b, const rl_statekey *k, co
 }
 
 /* dev87: a temporary file with the header and the ids written; the caller writes the payload (state_bytes of it) and commits */
-FILE *rl_statecache_create(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, char *tmp, size_t tmp_cap,
+FILE *rl_statecache_create(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, uint64_t between, char *tmp, size_t tmp_cap,
                            char *path, size_t path_cap) {
+    /* dev88: the trim after a commit deletes files until the directory fits: one larger than the limit would go at once, after every other one */
+    const uint64_t size = sizeof(rl_state_header) + (uint64_t)n * sizeof(uint32_t) + between + k->bytes(k->ctx, n);
+    if (c->max_bytes && size > c->max_bytes) {
+        static int said;   /* once per process: the same prompts come back at every request */
+        if (!said) fprintf(stderr, "[state cache] checkpoint at %u tokens not stored: %.1f MiB, --state-max-mib is %.0f (said once)\n", n,
+                           (double)size / 1048576.0, (double)c->max_bytes / 1048576.0);
+        said = 1;
+        errno = EFBIG;
+        return NULL;
+    }
+    errno = 0;
     if (!rl_statecache_dir_ok(c->dir)) return NULL;
     rl_statecache_path(c, k, ids, n, path, path_cap);
     snprintf(tmp, tmp_cap, "%s.%d.tmp", path, (int)getpid());
@@ -170,7 +203,7 @@ int rl_statecache_commit(const rl_statecache *c, FILE *f, const char *tmp, const
 static int save_file(const rl_statecache *c, rl_engine *e, rl_engine_backend b, const rl_statekey *k, const uint32_t *ids, uint32_t n,
                      const float *logits, char *error, size_t cap) {
     char path[4096], tmp[4200];
-    FILE *f = rl_statecache_create(c, k, ids, n, tmp, sizeof(tmp), path, sizeof(path));
+    FILE *f = rl_statecache_create(c, k, ids, n, (uint64_t)k->vocab * sizeof(float), tmp, sizeof(tmp), path, sizeof(path));
     if (!f) { set_error(error, cap, "state file create failed (does --state-dir exist?)"); return 0; }
     const int ok = fwrite(logits, sizeof(float), k->vocab, f) == k->vocab && rl_engine_state_write(e, b, f, error, cap);
     if (!rl_statecache_commit(c, f, tmp, path, ok)) { if (error && cap && !error[0]) set_error(error, cap, "state file write failed"); return 0; }
@@ -184,9 +217,18 @@ static int by_mtime(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-/* delete least recently used .rlst files until the directory holds at most max_bytes of them */
+/* dev88: NAME.rlst.PID.tmp of a process that is gone: its write was killed. A name that does not parse is not one */
+static int dead_writer(const char *name) {
+    const char *p = strstr(name, ".rlst.");
+    if (!p || p[6] < '0' || p[6] > '9') return 0;
+    char *end;
+    const long pid = strtol(p + 6, &end, 10);
+    return strcmp(end, ".tmp") == 0 && pid > 0 && pid <= INT_MAX && kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+}
+
+/* remove what killed writers left, then the least recently used .rlst files until the directory holds at most max_bytes of them */
 void rl_statecache_trim(const rl_statecache *c) {
-    if (!c->max_bytes) return;
+    if (!rl_statecache_dir_ok(c->dir)) return;   /* the files of a directory that is not ours are not ours to delete */
     DIR *d = opendir(c->dir);
     if (!d) return;
     rl_state_entry *v = NULL;
@@ -195,9 +237,10 @@ void rl_statecache_trim(const rl_statecache *c) {
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         const size_t len = strlen(de->d_name);
-        if (len < 5 || len >= sizeof(v->name) || strcmp(de->d_name + len - 5, ".rlst") != 0) continue;
         char path[4096];
         snprintf(path, sizeof(path), "%s/%s", c->dir, de->d_name);
+        if (dead_writer(de->d_name)) unlink(path);
+        if (!c->max_bytes || len < 5 || len >= sizeof(v->name) || strcmp(de->d_name + len - 5, ".rlst") != 0) continue;
         struct stat st;
         if (stat(path, &st) != 0) continue;
         if (n == cap) {
@@ -212,7 +255,7 @@ void rl_statecache_trim(const rl_statecache *c) {
     }
     closedir(d);
     if (v) qsort(v, n, sizeof(*v), by_mtime);
-    for (size_t i = 0; i < n && total > c->max_bytes; ++i) {
+    for (size_t i = 0; i < n && total > c->max_bytes; ++i) {   /* n is 0 without a limit */
         char path[4096];
         snprintf(path, sizeof(path), "%s/%s", c->dir, v[i].name);
         if (unlink(path) == 0) total -= (uint64_t)v[i].size;

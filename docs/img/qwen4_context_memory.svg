@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="338" viewBox="0 0 870 338">
+<style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
+<rect class="bg" width="870" height="338"/>
+<text class="t" x="10" y="24">Memory of the native Qwen4 server at context 131072 (M4 Max 48 GiB)</text>
+<rect x="230" y="38" width="12" height="12" fill="#d64545"/><text class="l" x="247" y="48">whole context</text>
+<rect x="340" y="38" width="12" height="12" fill="#3b7dd8"/><text class="l" x="357" y="48">growing</text>
+<text class="l" x="222" y="98" text-anchor="end">21,579 tokens, one draft</text>
+<rect x="230" y="76" width="462.0" height="15" rx="2" fill="#d64545"/><text class="v" x="697.0" y="88">26.02</text>
+<rect x="230" y="94" width="377.3" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="612.3" y="106">21.25</text>
+<text class="l" x="222" y="144" text-anchor="end">128,421 tokens, one draft</text>
+<rect x="230" y="122" width="465.4" height="15" rx="2" fill="#d64545"/><text class="v" x="700.4" y="134">26.21</text>
+<rect x="230" y="140" width="470.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="705.0" y="152">26.47</text>
+<text class="l" x="222" y="190" text-anchor="end">128,421 tokens, no draft</text>
+<rect x="230" y="168" width="449.5" height="15" rx="2" fill="#d64545"/><text class="v" x="684.5" y="180">25.32</text>
+<rect x="230" y="186" width="455.3" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="690.3" y="198">25.64</text>
+<text class="n" x="10" y="253">GiB, highest process footprint. ISTA-DASLab IQ3_S, every expert resident, K/V in float32, 2026-12-25 and 26, macOS 27.3.1,</text>
+<text class="n" x="10" y="268">dev88 code after its memory fixes. Growing: the default since 2026-12-26. Whole context: RL_QWEN4_GROW=0. The short prompt is</text>
+<text class="n" x="10" y="283">a median of three runs. The long one with a draft: two runs with the whole context, the median of three growing (26.395 to</text>
+<text class="n" x="10" y="298">26.469); without a draft one run each. The long growing bars are from before the server made a prompt&#x27;s room in one grow</text>
+<text class="n" x="10" y="313">(C3); since then one run with a draft: 26.210. The footprint leaves out about 3 GiB (an estimate) of mapped dense weights.</text>
+<text class="n" x="10" y="328">Nothing measured on 24 GiB.</text>
+</svg>

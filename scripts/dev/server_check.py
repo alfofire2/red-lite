@@ -12,42 +12,97 @@
    message) is answered with usage.prompt_tokens_details.cached_tokens > 0 (the first turn's ids
    are reused, only the new suffix is prefilled); a second server started with --no-reuse
    answers the same second turn from a reset engine (cached_tokens == 0). The two greedy answers
-   must be identical, and the first-token latencies of both are printed
+   must be identical, and the first-token latencies of both are printed. That second server also has
+   --api-key-file (dev88: a temporary file with a random key): a chat request without the key must get
+   401, with it 200, and GET /health without it 200
 6. SIGINT: the server must exit 0 ("shut down cleanly")
 Prints "SERVER CHECK: YES" on success.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import json
 from pathlib import Path
 import re
+import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 PROMPT = "Why is the sky blue? Answer in one sentence."
 FOLLOW_UP = "Now explain it to a five-year-old, in two sentences."
 
 
-def post(port: int, body: dict) -> tuple[int, bytes]:
+def post(port: int, body: dict, headers: dict | None = None) -> tuple[int, bytes]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     conn.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(),
-                 headers={"Content-Type": "application/json"})
+                 headers={"Content-Type": "application/json", **(headers or {})})
     resp = conn.getresponse()
     data = resp.read()
     conn.close()
     return resp.status, data
 
 
-def stream_chat(port: int, body: dict) -> tuple[str, dict, float]:
-    """Streams one request; returns (content, final usage, seconds to the first content delta)."""
+@contextlib.contextmanager
+def random_key():
+    """dev88: the path of a temporary file with a random API key, and the header that carries the key (never print it)."""
+    key = secrets.token_urlsafe(24)
+    with tempfile.NamedTemporaryFile("w") as f:   # readable by this user only
+        f.write(key + "\n")
+        f.flush()
+        yield f.name, {"Authorization": f"Bearer {key}"}
+
+
+def leftover(state_dir) -> Path:
+    """dev88: plants what a killed checkpoint write leaves in a --state-dir: NAME.rlst.PID.tmp of a process that is gone."""
+    p = subprocess.Popen([sys.executable, "-c", ""])
+    p.wait()
+    f = Path(state_dir) / f"0011223344556677-8899aabbccddeeff.rlst.{p.pid}.tmp"
+    f.write_bytes(b"x")
+    return f
+
+
+def key_check(port: int, auth: dict) -> bool:
+    """dev88: the server started with --api-key-file asks for the key: the file it read reached the server core."""
+    body = {"messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 1}
+    without, with_key = post(port, body)[0], post(port, body, auth)[0]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    conn.request("GET", "/health")
+    health = conn.getresponse().status
+    conn.close()
+    print(f"API key: a chat without it {without}, with it {with_key}; /health without it {health}")
+    return (without, with_key, health) == (401, 200, 200)
+
+
+def count_check(port: int) -> bool:
+    """dev88: the server's token count against the usage of the same Anthropic body as a message."""
+    body = {"model": "m", "system": "Use the tools when they help.", "thinking": {"type": "disabled"},
+            "tools": [{"name": "get_weather", "description": "Current weather for a city.",
+                       "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}],
+            "messages": [{"role": "user", "content": "What is the weather in Rome? Perch\u00e9 il cielo \u00e8 blu?"}]}
+    got = []
+    for path, extra in (("/v1/messages/count_tokens", {}), ("/v1/messages", {"max_tokens": 1, "temperature": 0})):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        conn.request("POST", path, body=json.dumps({**body, **extra}).encode(), headers={"Content-Type": "application/json"})
+        got.append(json.loads(conn.getresponse().read()))
+        conn.close()
+    counted, usage = got[0].get("input_tokens"), got[1].get("usage", {})
+    used = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
+    print(f"count_tokens: {counted}; the same body as a message: input {used} {usage}")
+    return bool(counted) and counted == used
+
+
+def stream_chat(port: int, body: dict, payloads: list | None = None, headers: dict | None = None) -> tuple[str, dict, float]:
+    """Streams one request; returns (content, final usage, seconds to the first content delta). payloads, if given, gets
+    every event as sent, and an error event is then no exception."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     t0 = time.monotonic()
     conn.request("POST", "/v1/chat/completions", body=json.dumps({**body, "stream": True}).encode(),
-                 headers={"Content-Type": "application/json"})
+                 headers={"Content-Type": "application/json", **(headers or {})})
     resp = conn.getresponse()
     content, usage, ttft, buf = "", {}, -1.0, b""
     while True:
@@ -60,9 +115,13 @@ def stream_chat(port: int, body: dict) -> tuple[str, dict, float]:
             if not block.startswith(b"data: "):   # an SSE comment: the server's ping while it reads a long prompt
                 continue
             payload = block.decode("utf-8")[len("data: "):]
+            if payloads is not None:
+                payloads.append(payload)
             if payload == "[DONE]":
                 continue
             event = json.loads(payload)
+            if payloads is not None and "error" in event:
+                continue
             delta = event["choices"][0]["delta"].get("content", "")
             if delta and ttft < 0:
                 ttft = time.monotonic() - t0
@@ -105,25 +164,28 @@ def multi_turn(bin_dir: Path, model: str, cache_mib: str, port: int, max_tokens:
     reply, _, _ = stream_chat(port, {**base, "messages": first})
     second = first + [{"role": "assistant", "content": reply}, {"role": "user", "content": FOLLOW_UP}]
     warm, warm_usage, warm_ttft = stream_chat(port, {**base, "messages": second})
-    cold_srv, cold_port = start_server(bin_dir, model, cache_mib, "--no-reuse")
-    if not cold_srv:
-        return False
-    try:
-        cold, cold_usage, cold_ttft = stream_chat(cold_port, {**base, "messages": second})
-    finally:
-        cold_rc, cold_err = stop_server(cold_srv)
+    with random_key() as (key_file, auth):
+        cold_srv, cold_port = start_server(bin_dir, model, cache_mib, "--no-reuse", "--api-key-file", key_file)
+        if not cold_srv:
+            return False
+        try:
+            cold, cold_usage, cold_ttft = stream_chat(cold_port, {**base, "messages": second}, headers=auth)
+            keyed = key_check(cold_port, auth)
+        finally:
+            cold_rc, cold_err = stop_server(cold_srv)
     warm_cached = warm_usage.get("prompt_tokens_details", {}).get("cached_tokens", -1)
     cold_cached = cold_usage.get("prompt_tokens_details", {}).get("cached_tokens", -1)
     print(f"turn 2 warm: cached={warm_cached}/{warm_usage.get('prompt_tokens')} ttft={warm_ttft * 1000:.0f} ms content={warm!r}")
     print(f"turn 2 cold: cached={cold_cached}/{cold_usage.get('prompt_tokens')} ttft={cold_ttft * 1000:.0f} ms content={cold!r}")
     ok = warm_cached > 0 and cold_cached == 0 and warm == cold and bool(warm) and cold_rc == 0
     print(f"multi-turn reuse: {'identical greedy answer' if ok else 'MISMATCH'}")
-    return ok
+    return ok and keyed
 
 
 def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) -> bool:
     """dev43: a long prompt on a server with --state-dir, then the same request after a restart: the second
-    server restores the stored chunk-aligned prefix (cached_tokens > 0) and answers identically."""
+    server restores the stored chunk-aligned prefix (cached_tokens > 0) and answers identically. dev88: the second server,
+    and then redlite-generate on a short prompt that stores nothing, remove a killed write's file when they open the folder."""
     import tempfile
     fixture = (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "long_context_prompt.txt").read_text()
     body = {"messages": [{"role": "user", "content": fixture * 3 + "\nSummarize the text above in two sentences."}],
@@ -131,9 +193,11 @@ def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) ->
     with tempfile.TemporaryDirectory() as state_dir:
         answers = []
         for run in ("first", "restart"):
+            killed = leftover(state_dir) if run == "restart" else None
             srv, port = start_server(bin_dir, model, cache_mib, "--state-dir", state_dir, "--context", "8192")
             if not srv:
                 return False
+            server_cleans = killed is not None and not killed.exists()   # before any request: a stored checkpoint trims as well
             try:
                 content, usage, ttft = stream_chat(port, body)
             finally:
@@ -143,8 +207,14 @@ def state_restart(bin_dir: Path, model: str, cache_mib: str, max_tokens: int) ->
             answers.append((content, cached, rc))
         ok = (answers[0][1] == 0 and answers[1][1] >= 2048 and answers[0][0] == answers[1][0] and bool(answers[0][0])
               and answers[0][2] == 0 and answers[1][2] == 0)
+        killed = leftover(state_dir)
+        gen = subprocess.run([str(bin_dir / "redlite-generate"), model, "--prompt", PROMPT, "--max-tokens", "1", "--temperature", "0",
+                              "--cache-mib", cache_mib, "--state-dir", state_dir], capture_output=True)
+        generate_cleans = gen.returncode == 0 and not killed.exists()
+    print(f"a killed write's file removed at the start: redlite-server {'yes' if server_cleans else 'NO'}, redlite-generate "
+          f"{'yes' if generate_cleans else 'NO'} (exit {gen.returncode})")
     print(f"state restart: {'identical greedy answer' if ok else 'MISMATCH'}")
-    return ok
+    return ok and server_cleans and generate_cleans
 
 
 def parallel(bin_dir: Path, model: str, max_tokens: int) -> bool:
@@ -297,6 +367,7 @@ def main() -> int:
 
         ok = status == 200 and bool(done) and finish in ("stop", "length") and streamed == expected and plain == expected
         ok = multi_turn(bin_dir, args.model, args.cache_mib, port, args.max_tokens) and ok
+        ok = count_check(port) and ok
     finally:
         srv.send_signal(signal.SIGINT)
         try:

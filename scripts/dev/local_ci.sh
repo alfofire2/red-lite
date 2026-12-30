@@ -1,15 +1,31 @@
 #!/bin/bash
 # The model-free checks of the hosted CI (.github/workflows/ci.yml), run locally.
 # Same steps: ruff (fatal errors), compileall, make native and make sanitize with compiler warnings as failures,
-# make test. macOS or Linux. Prints "LOCAL CI: PASS" or the first failing step.
+# make test. macOS or Linux. Prints "LOCAL CI: PASS" or the first failing step. Not here: the SDK suite
+# (tests/test_native_server_sdk.py), which make test skips without the SDKs and the hosted Linux job runs in a step
+# of its own (scripts/dev/sdk_venv.sh).
+# local_ci.sh [STEP...] runs only the named steps (ruff, compileall, native, sanitize, test), in the order below:
+# the hosted macOS jobs take one long step each.
 set -uo pipefail
+ASKED=" $* "
+for a in "$@"; do
+  case "$a" in
+    ruff|compileall|native|sanitize|test) ;;
+    *) echo "local_ci.sh: unknown step '$a' (ruff, compileall, native, sanitize, test)" >&2; exit 2;;
+  esac
+done
 cd "$(dirname "$0")/../.."
 LOG="${TMPDIR:-/tmp}/redlite-local-ci"; mkdir -p "$LOG"
 # gcc on a CPU with AVX10.1 prints a cc1 note about -march=native on every file: not a warning of this code
 NOT_OURS='is aliased to 512 bit'
+# every line of a step's log starts with the time it was written (the hosted macOS job prints the long silences)
+stamp() { perl -MPOSIX -pe 'BEGIN { $| = 1 } print strftime("%H:%M:%S ", localtime)'; }
+RAN=""
 step() { # name command...
   local name="$1"; shift
-  if ! "$@" >"$LOG/$name.log" 2>&1; then echo "FAIL  $name (see $LOG/$name.log)"; exit 1; fi
+  [[ "$ASKED" == "  " || "$ASKED" == *" $name "* ]] || return 0
+  RAN="$RAN${RAN:+ }$name"
+  if ! "$@" 2>&1 | stamp >"$LOG/$name.log"; then echo "FAIL  $name (see $LOG/$name.log)"; exit 1; fi
   if [[ "$name" == native || "$name" == sanitize ]] && grep 'warning:' "$LOG/$name.log" | grep -v "$NOT_OURS" >/dev/null; then
     echo "FAIL  $name: compiler warnings"; grep -n 'warning:' "$LOG/$name.log" | grep -v "$NOT_OURS" | head; exit 1
   fi
@@ -20,4 +36,4 @@ step compileall python3 -m compileall -q redlite tests scripts
 step native make native
 step sanitize make sanitize
 step test make test
-echo "LOCAL CI: PASS"
+if [[ $# -gt 0 ]]; then echo "LOCAL CI: PASS ($RAN)"; else echo "LOCAL CI: PASS"; fi

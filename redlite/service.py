@@ -5,6 +5,7 @@ line. The text of `launchctl print` is not an interface (man launchctl): only tw
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ LOG_LIMIT = 10 * 1024 * 1024
 HEALTH_WAIT = 600
 AGENT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"   # launchd's own PATH has no Homebrew
 PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")     # under HOME, and /Volumes
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # for our own server: never through a proxy
 
 
 def plist_path() -> Path:
@@ -108,7 +110,7 @@ def health(host: str, port: int) -> str | None:
     if ":" in h:
         h = f"[{h}]"
     try:
-        with urllib.request.urlopen(f"http://{h}:{port}/health", timeout=3) as r:
+        with LOCAL.open(f"http://{h}:{port}/health", timeout=3) as r:
             body = r.read().decode(errors="replace")
     except (OSError, http.client.HTTPException):
         return None
@@ -143,16 +145,21 @@ def open_without_key(host: str, port: int) -> str | None:
             "redlite service uninstall stops it")
 
 
+class PortError(Exception):
+    """The address cannot be taken, and no other server is the reason: waiting does not help."""
+
+
 def port_busy(host: str, port: int) -> str | None:
-    """Connect, then bind. A connect misses a socket that is bound and not yet listening: redlite-qwen4-server will
-    hold its port so once dev88 B1 lands (today it binds only after the model is loaded, and nothing shows it before).
+    """Why the port is taken by another server, None when it is free; PortError when this user or this Mac cannot
+    listen there at all. Connect, then bind. A connect misses a socket that is bound and not yet listening, or that listens and
+    does not accept yet: redlite-qwen4-server holds its port while it loads the model.
     On macOS a bind of one of 127.0.0.1 and 0.0.0.0 misses a listener on the other (both set SO_REUSEADDR), and `::`
     misses both."""
     for h in (_reach(host), *(["127.0.0.1"] if host == "::" else [])):
         try:
             socket.create_connection((h, port), timeout=1).close()
             return f"{host}:{port} is in use: another server answers there (lsof -nP -iTCP:{port} -sTCP:LISTEN names it); stop it or pass another --port"
-        except OSError:
+        except (OSError, UnicodeError):
             pass
     for h in (host, *{"127.0.0.1": ["0.0.0.0"], "0.0.0.0": ["127.0.0.1"], "::": ["127.0.0.1", "0.0.0.0"]}.get(host, [])):
         try:
@@ -160,8 +167,13 @@ def port_busy(host: str, port: int) -> str | None:
             with socket.socket(family, kind) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # a port in TIME_WAIT is free
                 s.bind(where)
+        except UnicodeError:   # a label over 63 characters, for one: it never becomes a lookup
+            raise PortError(f"cannot listen on {host}:{port}: not a valid host name") from None
         except OSError as e:
-            return f"cannot listen on {host}:{port}: {e.strerror or e} (a server there may still be loading its model)"
+            line = f"cannot listen on {host}:{port}: {e.strerror or e}"
+            if e.errno != errno.EADDRINUSE:
+                raise PortError(line) from None
+            return line + " (a server there may still be loading its model)"
     return None
 
 
@@ -259,8 +271,9 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
     if host == "::1":
         return _fail("--host ::1: use 127.0.0.1, where redlite delegate looks for the service", 2)
     protected = [Path.home() / d for d in PROTECTED] + [Path("/Volumes")]
-    for path in cmd:
-        if path.startswith("/") and any(Path(path).is_relative_to(d) for d in protected):
+    protected += [Path(os.path.realpath(d)) for d in protected]
+    for path in cmd:   # as given and behind its links: macOS looks at the real place, the plist keeps the link
+        if path.startswith("/") and any(Path(p).is_relative_to(d) for p in (path, os.path.realpath(path)) for d in protected):
             print(f"[redlite] note: {path} is in a folder macOS protects: the service may wait for a permission prompt, "
                   "or fail, when it starts", file=sys.stderr)
     if host not in ("127.0.0.1", "0.0.0.0", "::"):
@@ -289,7 +302,10 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
 
         def free() -> bool:
             nonlocal busy
-            busy = port_busy(host, port)
+            try:
+                busy = port_busy(host, port)
+            except PortError as e:
+                busy = str(e)
             return busy is None
 
         if not _wait(free, 10):   # the job can leave launchd before its process has closed the port
@@ -364,6 +380,11 @@ def status() -> int:
     print(f"health: {body.strip() if body else 'not asked' if lost else 'no answer'}")
     print(f"log: {log_path()}")
     if body:
+        state = job_field("state") if running else "not loaded"
+        if state not in (None, "running"):   # before the key check: uninstall would not stop the other server
+            return _fail(f"something else answers on {where[0]}:{where[1]}: the service is not running (launchctl state: "
+                         f"{state}); " + ("redlite service logs shows why" if running else
+                                          "stop the other server, then redlite service restart"), 1)
         if key_configured(installed_command() or []) and (line := open_without_key(*where)):
             return _fail(line, 1)
         return 0

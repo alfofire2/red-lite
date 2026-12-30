@@ -1,5 +1,6 @@
 """dev88: redlite service with a fake launchctl and a temporary HOME: nothing here reaches the real launchd."""
 import contextlib
+import errno
 import http.server
 import io
 import os
@@ -14,7 +15,7 @@ import threading
 import unittest
 from unittest import mock
 
-from redlite import cli, runner, service
+from redlite import cli, runner, service, worker
 from quick_http import QuickHTTPServer
 
 GIB = 1024 ** 3
@@ -177,7 +178,7 @@ class ServiceTests(unittest.TestCase):
             for wanted in ("127.0.0.1", "0.0.0.0"):
                 with self.subTest(held=held, wanted=wanted), socket.socket() as other:
                     other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    other.bind((held, self.port))   # no listen: redlite-qwen4-server while it loads, once B1 binds first
+                    other.bind((held, self.port))   # no listen: redlite-qwen4-server while it loads
                     self.assertIn("cannot listen on", service.port_busy(wanted, self.port) or "")
 
     def test_a_key_file_or_loopback_without_one(self):
@@ -216,6 +217,22 @@ class ServiceTests(unittest.TestCase):
         self.serve[1] = str(model)
         self.assertIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
 
+    def test_a_link_into_a_protected_folder_is_a_warning_too(self):
+        real, link = self.d / "home" / "Downloads" / "m", self.d / "home" / "linkm"
+        real.mkdir(parents=True)
+        (real / "m.gguf").write_bytes(b"x")
+        link.symlink_to(real)
+        self.assertNotIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
+        self.serve[1] = str(link / "m.gguf")
+        p, text = self.dry_plist("--", *self.serve)
+        self.assertIn(f"{link / 'm.gguf'} is in a folder macOS protects", text)
+        self.assertIn(str(link / "m.gguf"), p["ProgramArguments"])
+        elsewhere = self.d / "elsewhere"   # Downloads itself is a link, and the model is named where it really is
+        (self.d / "home" / "Downloads").rename(elsewhere)
+        (self.d / "home" / "Downloads").symlink_to(elsewhere)
+        self.serve[1] = str(elsewhere / "m" / "m.gguf")
+        self.assertIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
+
     def fake_server(self, props, port=0, health=b'{"status":"ok"}'):
         seen = self.seen = []
 
@@ -241,6 +258,18 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(REAL_HEALTH("127.0.0.1", self.port))
         self.assertIsNone(REAL_HEALTH("127.0.0.1", self.fake_server(404, health=b"loading").server_port))
 
+    def test_the_local_probes_go_through_no_proxy(self):
+        port = self.fake_server(200).server_port
+        closed = f"http://127.0.0.1:{self.port}"
+        # urlopen keeps its first opener, and with it the proxies of that moment: an earlier test must not hide them
+        with mock.patch("urllib.request._opener", None), \
+                mock.patch.dict(os.environ, {"http_proxy": closed, "HTTP_PROXY": closed}):
+            for name in ("no_proxy", "NO_PROXY"):
+                os.environ.pop(name, None)
+            self.assertEqual((REAL_HEALTH("127.0.0.1", port), worker.server_ok(port),
+                              worker._get_json(f"http://127.0.0.1:{port}/health")),
+                             ('{"status":"ok"}', True, (200, {"status": "ok"})))
+
     def test_engine_arguments_hold_a_checked_key_file(self):
         (self.d / "empty").write_text("")
         for serve in (self.serve[:-2], self.serve):   # also after a good --api-key-file of serve itself
@@ -254,10 +283,9 @@ class ServiceTests(unittest.TestCase):
     def test_an_empty_key_file_stops_serve_and_install(self):
         (self.d / "key").write_text("")
         for serve in (self.serve, [*self.serve, "--native"]):
-            if "--native" not in serve:
-                rc, out, err = self.run_cli("install", "--dry-run", "--", *serve)
-                self.assertEqual((rc, out), (2, ""))
-                self.assertIn("empty first line", err)
+            rc, out, err = self.run_cli("install", "--dry-run", "--", *serve)
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("empty first line", err)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cli.main(["serve", *serve, "--dry-run"])
 
@@ -304,12 +332,36 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.run_cli("install", "--no-api-key", "--", *self.serve[:-2])[0], 0)
             self.assertEqual(self.run_cli("status")[0], 0)
 
-    def test_the_native_server_is_not_a_service_until_it_binds_first(self):
-        for flags in (["--dry-run"], []):
-            rc, out, err = self.run_cli("install", *flags, "--", *self.serve, "--native")
-            self.assertEqual((rc, out, self.plist.exists(), self.calls()), (2, "", False, []), flags)
-            for word in ("--native", "before it takes its port", "B1", "redlite serve --qwen4"):
-                self.assertIn(word, err)
+    def test_the_native_server_as_a_service(self):
+        serve = [*self.serve, "--native", "--state-dir", str(self.d / "state"), "--idle-unload", "900"]
+        args = self.dry_plist("--", *serve)[0]["ProgramArguments"]
+        self.assertTrue(args[0].startswith("/") and args[0].endswith("/redlite-qwen4-server"), args)
+        self.assertEqual(args[1], str(self.d / "models" / "m.gguf"))
+        for flag, value in (("--port", str(self.port)), ("--state-dir", str(self.d / "state")), ("--idle-unload", "900"),
+                            ("--api-key-file", str(self.d / "key"))):
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertEqual((self.calls(), self.plist.exists()), ([], False))
+        rc, _, err = self.run_cli("install", "--", *serve)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"], args)
+        self.assertEqual(service.installed_context(), 131072)   # what delegate tells pi
+
+    def test_an_address_nobody_can_take_is_not_a_busy_port(self):
+        for code in (errno.EACCES, errno.EADDRNOTAVAIL):
+            why = os.strerror(code)
+            with self.subTest(why=why), mock.patch.object(service.socket.socket, "bind", side_effect=OSError(code, why)):
+                with self.assertRaisesRegex(service.PortError, f"^cannot listen on 127.0.0.1:{self.port}: {why}$"):
+                    service.port_busy("127.0.0.1", self.port)
+                rc, _, err = self.run_cli("install", "--", *self.serve)
+                self.assertEqual((rc, self.plist.exists()), (2, False))
+                self.assertIn(why, err)
+        with mock.patch.object(service.socket.socket, "bind", side_effect=OSError(errno.EADDRINUSE, "in use")):
+            self.assertIn("may still be loading", service.port_busy("127.0.0.1", self.port))
+
+    def test_a_host_that_cannot_be_looked_up_is_a_port_error(self):
+        host = "x" * 70   # a label has at most 63 characters: Python raises UnicodeError, which is not an OSError
+        with self.assertRaisesRegex(service.PortError, f"^cannot listen on {host}:{self.port}: not a valid host name$"):
+            service.port_busy(host, self.port)
 
     def test_localhost_is_installed_as_127_0_0_1_and_ipv6_loopback_is_refused(self):
         p, text = self.dry_plist("--", *self.serve, "--host", "localhost")
@@ -351,6 +403,23 @@ class ServiceTests(unittest.TestCase):
         for text in ("x = {\n\tstate = running\n\truns = 1\n}\n", "nothing to parse\n"):
             (self.d / "print").write_text(text)
             self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0, text)
+
+    def test_status_does_not_take_another_server_for_the_service(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        with mock.patch.object(service, "props_status", return_value=200):   # the other server has no key
+            (self.d / "print").write_text("x = {\n\tstate = spawn scheduled\n\truns = 7\n}\n")
+            rc, _, err = self.run_cli("status")
+            self.assertEqual(rc, 1)
+            for words in (f"something else answers on 127.0.0.1:{self.port}", "is not running", "spawn scheduled",
+                          "redlite service logs"):
+                self.assertIn(words, err)
+            for words in ("answers without a key", "redlite service uninstall"):
+                self.assertNotIn(words, err)
+            (self.d / "print").write_text("x = {\n\tstate = running\n\truns = 1\n}\n")
+            self.assertIn("answers without a key", self.run_cli("status")[2])
+        for text in ("x = {\n\tstate = running\n\truns = 1\n}\n", "nothing to parse\n"):
+            (self.d / "print").write_text(text)
+            self.assertEqual(self.run_cli("status")[0], 0, text)
 
     def test_an_interrupted_or_unanswered_install_says_the_job_stays(self):
         for health, rc in ((mock.Mock(return_value=None), 1), (mock.Mock(side_effect=KeyboardInterrupt), 130)):
@@ -459,7 +528,11 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
         (self.d / "loaded").unlink()
         rc, _, err = self.run_cli("status")
-        self.assertEqual(rc, 0, err)
+        self.assertEqual(rc, 1)
+        self.assertIn("something else answers", err)
+        self.assertIn("launchctl state: not loaded", err)
+        self.assertIn("stop the other server, then redlite service restart", err)
+        self.assertNotIn("redlite service logs", err)   # launchd is not starting the job: the log need not say why
         self.calls()
         rc, out, _ = self.run_cli("restart", "--dry-run")
         self.assertEqual((rc, self.calls()), (0, []))

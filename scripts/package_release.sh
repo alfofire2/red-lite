@@ -10,6 +10,7 @@
 # Output (default DIR = dist/):
 #   redlite-<version>-macos-arm64.tar.gz          bin/redlite-generate, bin/redlite-server, bin/redlite-engine,
 #                                                 bin/redlite-qwen4, bin/redlite-qwen4-server (Qwen4-35B-A3B),
+#                                                 bin/redlite (the launcher's command, Python 3.10 or later),
 #                                                 python/redlite (the launcher), python/integrations/claude-code/
 #                                                 redlite-worker (the skill `redlite setup-claude-code` installs),
 #                                                 INSTALL.md, LICENSE, NOTICE.md, VERSION, BUILDINFO
@@ -25,7 +26,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUTDIR="$2"; shift 2;;
     --mcpu) MCPU="$2"; shift 2;;
     --no-build) BUILD=0; shift;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0;;
     *) echo "unknown option $1" >&2; exit 2;;
   esac
 done
@@ -57,13 +58,59 @@ done
 "$STAGE/bin/redlite-generate" --help >/dev/null
 "$STAGE/bin/redlite-server" --help >/dev/null
 "$STAGE/bin/redlite-qwen4-server" --help >/dev/null
-"$STAGE/bin/redlite-qwen4" selftest >/dev/null
+# build_qwen4.sh has just run this selftest on the same file: only binaries of an earlier build are tried again
+[[ "$BUILD" == 1 ]] || "$STAGE/bin/redlite-qwen4" selftest >/dev/null
+
+# I1: the `redlite` command of the tarball. It finds its files next to itself, so a symbolic link to it works.
+cat >"$STAGE/bin/redlite" <<'EOF'
+#!/bin/sh
+# Red Lite's launcher from the release tarball: ../python with the engines next to this file.
+set -eu
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self=$link;;
+    *) self=$(dirname -- "$self")/$link;;
+  esac
+done
+ROOT=$(CDPATH= cd -P -- "$(dirname -- "$self")/.." && pwd)
+export PATH="$ROOT/bin:$PATH"   # the engines of this version, not ones copied elsewhere
+# python3 last: /usr/bin/python3 can be the stub that offers to install developer tools
+for name in python3.14 python3.13 python3.12 python3.11 python3.10 python3.15 python3; do
+  for python in "$(command -v "$name" || true)" "$(PATH=${REDLITE_PYTHON_DIRS:-/opt/homebrew/bin}; command -v "$name" || true)"; do
+    if [ -n "$python" ] && "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+      export PYTHONPATH="$ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
+      # as bin/redlite of a checkout: -I and no -m, so nothing is imported from the current folder
+      exec "$python" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \
+        "$ROOT/python" "$@"
+    fi
+  done
+done
+echo "redlite needs Python 3.10 or later: brew install python" >&2
+exit 1
+EOF
+chmod 0755 "$STAGE/bin/redlite"
 
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$ROOT/VERSION" "$STAGE/"
 # dev57: the Python launcher (pure stdlib) travels with the binaries, for Homebrew and tarball users
-mkdir -p "$STAGE/python" && cp -R "$ROOT/redlite" "$STAGE/python/" && find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
-# the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package
-mkdir -p "$STAGE/python/integrations/claude-code" && cp -R "$ROOT/integrations/claude-code/redlite-worker" "$STAGE/python/integrations/claude-code/"
+# (the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package)
+SKILL=integrations/claude-code/redlite-worker
+mkdir -p "$STAGE/python/$(dirname "$SKILL")"
+if [[ -e "$ROOT/.git" ]]; then
+  # tracked files only, as they are in the working tree: an ignored one (.DS_Store, a log) must not be published
+  (cd "$ROOT" && git ls-files -z -- redlite "$SKILL" | tar --null -T - -cf -) | tar -xf - -C "$STAGE/python"
+else
+  # a source tree without git has no list of its files. No caller needs this today: release.sh and ci.yml run in a
+  # checkout, and Homebrew installs the finished tarball.
+  cp -R "$ROOT/redlite" "$STAGE/python/"
+  cp -R "$ROOT/$SKILL" "$STAGE/python/$(dirname "$SKILL")/"
+fi
+got="$("$STAGE/bin/redlite" --version)" || got=""
+[[ "$got" == "redlite $VERSION" ]] ||
+  { echo "the staged bin/redlite --version answered '$got', not 'redlite $VERSION'" >&2; exit 1; }
+# that run leaves them (-I ignores PYTHONDONTWRITEBYTECODE), and a tree without git can carry some
+find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 git -C "$ROOT" diff --quiet 2>/dev/null || COMMIT="$COMMIT+dirty"
 {
@@ -89,7 +136,6 @@ commit and the build machine.
 
     shasum -a 256 -c $NAME.tar.gz.sha256
     tar -xzf $NAME.tar.gz
-    sudo install -m 0755 $NAME/bin/redlite-* /usr/local/bin/     # or add $NAME/bin to PATH
 
 Binaries downloaded with a browser carry the quarantine attribute; clear it with
 \`xattr -dr com.apple.quarantine $NAME\` if macOS refuses to run them.
@@ -101,6 +147,11 @@ The model is not included. The reference file is Bartowski's
 https://huggingface.co/bartowski/Qwen_Qwen3-Next-80B-A3B-Instruct-GGUF (put it in \`models/\`).
 With the launcher, \`redlite download\` fetches the curated files into ~/.redlite/models (\`redlite models\` lists
 them); for Qwen4 on the native server: \`redlite download qwen4-ista-iq3s\` and \`redlite download qwen4-table\`.
+\`redlite download\` needs the Hugging Face CLI (\`hf\`: \`brew install hf\`, or \`python3 -m pip install -U
+huggingface_hub\`); \`redlite download NAME --dry-run\` prints the URLs and the folder for a download by hand.
+\`redlite chat\`, \`serve --native\` and \`serve --qwen4\` refuse a model file of the catalog that is smaller than the
+catalog says (a copy that was cut); MTP heads are not checked, a cut of a few MB may pass, and
+\`REDLITE_SKIP_SIZE_CHECK=1\` skips the check.
 
 ## Run
 
@@ -111,15 +162,16 @@ them); for Qwen4 on the native server: \`redlite download qwen4-ista-iq3s\` and 
 
 \`redlite-generate --help\`, \`redlite-server --help\` and \`redlite-qwen4-server --help\` list every option. The
 Python launcher (\`redlite chat\`, \`redlite serve --native\`, \`redlite serve --qwen4 --native\`, \`redlite delegate\`,
-\`redlite setup-claude-code\`; Python 3.10 or later) is in \`python/\`; with the binaries on PATH:
-
-    PYTHONPATH=$NAME/python python3 -m redlite.cli chat     # models in ~/.redlite/models (REDLITE_MODELS)
-
-or, from the folder that holds $NAME (put both lines in ~/.zshrc with the full path to keep them):
+\`redlite setup-claude-code\`; Python 3.10 or later) is the \`redlite\` command in \`bin/\`, with its code in
+\`python/\`; it keeps its models in ~/.redlite/models (\`REDLITE_MODELS\` changes it). From the folder that holds
+$NAME:
 
     export PATH="\$PWD/$NAME/bin:\$PATH"
-    alias redlite="PYTHONPATH=\$PWD/$NAME/python python3 -m redlite.cli"
     redlite doctor
+
+To keep it, put the \`export\` line in your shell's profile (~/.zshrc) with the folder's full path in place of
+\$PWD, for example \`export PATH="\$HOME/.../$NAME/bin:\$PATH"\`. A symbolic link to \`bin/redlite\` works, a
+copy does not, because the script looks for the files next to it.
 
 \`redlite serve --qwen4\` without \`--native\` runs llama.cpp, which is not included: build llama-server at the
 commit \`scripts/bootstrap_qwen4.sh\` of the source repository pins and set \`REDLITE_QWEN4_LLAMA_SERVER\` to its
@@ -127,11 +179,34 @@ path, or serve with \`--native\`. A server \`redlite delegate\` starts by itself
 given \`--native\` (or \`REDLITE_DELEGATE_NATIVE=1\`): \`redlite delegate --native --build ista-iq3s --cwd DIR "TASK"\`.
 \`redlite doctor\` lists what it finds.
 
-Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
+## Update and remove
+
+Update: unpack the new tarball and point the PATH line at it. Then, only if you use them:
+\`redlite setup-claude-code\` (the Claude Code skill is a copy) and \`redlite service restart\`.
+
+Remove, in this order, because the first two steps need the \`redlite\` command:
+
+1. \`redlite service uninstall\`, the login service.
+2. \`redlite gpu-limit --off\`, only if you ran \`redlite gpu-limit\` (it asks for your password).
+3. The folder ~/.claude/skills/redlite-worker (with \`--project\`: the one under that project's .claude/).
+4. The provider \`redlite-qwen4\` or \`redlite\` in pi's models.json (~/.pi/agent/models.json).
+5. This folder and its PATH line.
+6. The models, tens of GB: ~/.redlite/models, or the folder in \`REDLITE_MODELS\`.
+7. ~/.cache/redlite and ~/Library/Logs/redlite, and any \`--state-dir\` folder you made.
+
+When this folder is already gone, what is left of the first two steps (the GPU limit itself goes at the next
+restart):
+
+    sudo launchctl bootout system/com.redlite.gpulimit
+    sudo rm /Library/LaunchDaemons/com.redlite.gpulimit.plist
+    launchctl bootout gui/\$(id -u)/com.redlite.server
+    rm ~/Library/LaunchAgents/com.redlite.server.plist
+
+Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
 The formula has no bottle, so Homebrew wants Command Line Tools that support your macOS: if it says they are too old,
 update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF
 
-tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
+COPYFILE_DISABLE=1 tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
 (cd "$OUTDIR" && shasum -a 256 "$NAME.tar.gz" >"$NAME.tar.gz.sha256" && shasum -a 256 -c "$NAME.tar.gz.sha256")
 echo "Packaged $OUTDIR/$NAME.tar.gz ($(du -h "$OUTDIR/$NAME.tar.gz" | cut -f1))"

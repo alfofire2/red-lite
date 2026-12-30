@@ -39,6 +39,9 @@ stop sequence and everything after it is dropped, generation ends with
 an incomplete UTF-8 character) and flushed if generation ends otherwise. 0.3.0 rejected
 `stop` with a 400.
 
+Since dev88 (2026-12-26), of several stop sequences the one that is complete first ends the text, and of two that are
+complete at the same byte the one that began earlier (`docs/REDLITE_DEV88_FUZZ.md`).
+
 ### FIFO request queue
 
 The accepting thread now only reads and parses requests. `/health` and `/v1/models` are
@@ -48,6 +51,19 @@ single-sequence), in arrival order. `--queue N` (default 16) requests may wait b
 running one; more get `503 server busy`. A queued client that closed its connection is
 skipped. On SIGINT the running generation stops through its sink as before and waiting
 requests get `503 server is shutting down`.
+
+Since dev88 (2026-12-26) the running request gets the same 503, or an `error` event when its stream has started, and
+no longer a cut answer labelled `stop` (`docs/REDLITE_DEV88_CLIENTS.md`, A7).
+
+### Start
+
+Since dev88 (2026-12-27) `redlite-server` takes its port before it loads the model, as `redlite-qwen4-server` does: a
+busy port, a host that cannot be resolved or an empty `--host` ends it at once with `server failed: ...` and exit code
+1. A `--state-dir` that is not a directory of yours which group and others cannot write ends it with exit code 1
+too, with a line that begins `--state-dir`; until then that was a warning after the load, and the server ran
+without storing anything. `/health` answers once the model is loaded.
+`redlite serve --native` looks at the port before it starts the server, as `redlite serve --qwen4` does (exit code 2).
+A refused option value is named, and `--batch` is at most 32768 / top-k (3276 for Qwen3-Next).
 
 ## Tests
 

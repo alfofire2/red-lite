@@ -1,6 +1,6 @@
 # Roadmap
 
-State of 2026-12-24 (release 0.11.0). It replaces the page written at 0.9.1 (2026-10-03, updated 2026-10-06). Every
+State of 2026-12-29 (release 0.12.0). It replaces the page written at 0.9.1 (2026-10-03, updated 2026-10-06). Every
 number here names its machine and comes from the page it links: [CHANGELOG](../CHANGELOG.md), [FINDINGS](FINDINGS.md), the
 Qwen4 plan [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) and its test plan
 [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md). Estimates are not results.
@@ -29,7 +29,7 @@ Earlier releases: the CHANGELOG. Speeds by release against llama.cpp and MLX: FI
 Qwen4-35B-A3B (dev86, merged on 2026-12-20). Everything below was measured on the M4 Max 48 GiB only.
 
 - **Through the launcher:** `redlite serve --qwen4` runs a pinned llama.cpp with thinking, MTP and a 262,144-token
-  context; `redlite download qwen4*`, `redlite setup-pi --qwen4`, `--idle-unload`.
+  context; `redlite download qwen4*`, `redlite setup-pi --qwen4`, `--idle-unload` (since dev88 on the native server too).
 - **As a sub-agent:** `redlite delegate` hands one coding task to the local model through pi (loop guard, tool-call
   timeout, retries, `--review`); `redlite setup-claude-code` installs the skill with which Claude Code plans and
   reviews while Qwen4 writes ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)).
@@ -77,21 +77,55 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
   without drafts and with one (about 2 % apart; with one draft 5 % behind on English prose and 8 % on Italian),
   behind with two (98 against 111 tok/s); the xhard agent suite 8 and 8 of 10 tasks native with one draft, 7 and 8
   llama.cpp. Later native runs with two drafts behind the gate gave 8, 10 and, on the final code, 6 of 10: one sampled
-  run is worth about two tasks.
+  run is worth about two tasks. Five runs per engine at one commit of dev88 gave a mean of 8.4 of 10 for both
+  ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md), E5).
+
+## Released in 0.12.0 (2026-12-29)
+
+The server in daily use (dev88 and the first part of dev89), measured on the M4 Max 48 GiB with macOS 27.3.1, Qwen4
+with ISTA-DASLab's IQ3_S. The project is called Red Lite from this release on. llama.cpp stays the default engine
+of `redlite serve --qwen4`.
+
+- **Memory that follows the conversation:** a 21,579-token prompt with one draft peaks at 21.25 GiB, against 26.02 with
+  the whole context at the start, with the same output
+  ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md)).
+- **`--idle-unload` in the native Qwen4 server** and a login service; the service was never installed on a Mac
+  ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)).
+- **Tool calls:** calls followed by text arrive, and typed arguments behind `$ref` or `anyOf` keep their type; when a
+  call may have been cut, none of that answer is sent ([REDLITE_DEV89_CLIENTS.md](REDLITE_DEV89_CLIENTS.md)).
+- **A server core reviewed and fuzzed:** no request from a foreign web page without an API key, one slow client
+  no longer holds up the others ([REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md),
+  [REDLITE_DEV88_FUZZ.md](REDLITE_DEV88_FUZZ.md)).
+- **Installing:** a `redlite` command in the tarball, free space checked before a download, a cut model file refused.
 
 ## Next
 
 1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
-   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
-2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check; a state that
-   grows with the used context is a memory candidate, not built.
+   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)). In dev88 the experts of a pass's
+   rows side by side took about 1 ms off a three-token pass with the same bits, but +2.58 % and +1.58 % on requests
+   did not clear the bar twice, so it was not merged ([REDLITE_DEV88_VERIFY.md](REDLITE_DEV88_VERIFY.md)).
+2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check. A state that
+   grows with the used context is the default since 2026-12-26 (dev88): 4.77 GiB less at 21,579 tokens. A full
+   context reached in steps peaked 0.2 to 0.3 GiB higher for a moment; one large prompt, which now grows the state
+   once, peaked level (one run; [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
+   The default context stays 131072: a larger one for the native Qwen4 server is the owner's question. One run of one
+   long prompt at 196608 (M4 Max 48 GiB, 2026-12-26, float32, `--mtp`, 193,864 tokens): 29.52 GiB of footprint,
+   33.8 GiB wired, no swap growth, 305 s to read the prompt, 79 tok/s in the second turn. One conversation that grew
+   to 196608 by steps (the night to 2026-12-27) fit the memory budget too: 30.9 GiB allocated of 33.6 ("The budget").
+   One run of each recommends nothing.
 3. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
 4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.
-5. **The Anthropic endpoint with an SDK client** (one Claude Code task ran through it), images and token counting.
+5. **Ctrl-C while a write is blocked** on a client that stopped reading: the server waits up to the 30 s write timeout
+   (29.1 s measured on the fake server), so launchd would kill it after its own exit timeout.
+6. **The Anthropic endpoint with an agent client** (two Claude Code tasks ran through it, one of them with five
+   compactions; [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)) and images.
 
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).
+
+The work planned after dev88 is in [REDLITE_DEV89_PLAN.md](REDLITE_DEV89_PLAN.md) (2026-12-27): 70 work packages in
+eight tracks, written from a read-only study of the whole project. A plan, not a result.
 
 ## Cannot be done for now
 

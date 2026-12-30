@@ -54,9 +54,11 @@ if [[ "$CMD" == publish ]]; then
 fi
 cd "$(dirname "$0")/.."
 
+MACOS_JOBS="native sanitize test"   # the jobs "macOS / NAME" of ci.yml: all of them must have succeeded
 NAME="redlite-$V-macos-arm64"
 TARBALL="dist/$NAME.tar.gz"
 TAGGED=""     # commit of the tag vX.Y.Z, set by checks
+PROVEN=""     # commit the checks were made on, set by checks
 UNPACK=""
 DOWNLOAD=""
 UNPROVEN=""   # set while the tarball this run built has not passed its assertions
@@ -69,8 +71,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# the conclusions of the jobs called exactly "macOS / $1", from the caller's $jobs
+macos_job() {
+  sed -n "s/^\([^:]*\): macOS \/ $1\$/\1/p" <<<"$jobs" | sort -u
+}
+
 checks() {
-  local branch status head short a b c ids id names passed
+  local branch status head short a b c ids id some jobs macos found readmes other name
 
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == main ]] || die "not on main (on $branch)"
@@ -84,6 +91,7 @@ checks() {
 
   git fetch --quiet --tags origin || die "cannot fetch from origin"
   head="$(git rev-parse HEAD)"
+  PROVEN="$head"
   short="$(git rev-parse --short HEAD)"
   [[ "$head" == "$(git rev-parse origin/main)" ]] ||
     die "HEAD ($short) is not origin/main ($(git rev-parse --short origin/main)): pull or push first, as its own command"
@@ -95,6 +103,14 @@ checks() {
     die "versions disagree: asked $V, VERSION $a, pyproject.toml $b, redlite/__init__.py $c"
 
   grep -qE "^## ${V//./\\.}( |$)" CHANGELOG.md || die "CHANGELOG.md has no \"## $V\" heading"
+
+  # the install commands name the tarball by version: after a bump they would fetch the previous release
+  readmes=(README.md)
+  [[ ! -f docs/INSTALL.md ]] || readmes+=(docs/INSTALL.md)
+  found="$(grep -noE 'redlite-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64' "${readmes[@]}" /dev/null)" || found=""   # FILE:LINE:NAME
+  other="$(awk -F: -v name="$NAME" 'NF && $3 != name { print $1 ":" $2 " names " $3; exit }' <<<"$found")"
+  [[ -z "$other" ]] || die "$other, not $V"
+  [[ -n "$found" ]] || die "no install command names $NAME"
 
   TAGGED="$(git rev-parse -q --verify "v$V^{commit}")" || TAGGED=""
   [[ -z "$TAGGED" || "$TAGGED" == "$head" ]] ||
@@ -110,23 +126,38 @@ checks() {
   ids="$(gh run list --workflow ci.yml --commit "$head" --json databaseId |
     python3 -c 'import json, sys; print(*[r["databaseId"] for r in json.load(sys.stdin)])')" ||
     die "cannot read the CI runs with gh"
-  passed=""
+  jobs=""   # one line per job, "conclusion: name"; gh gives no conclusion for a job that has not finished
   for id in $ids; do
-    names="$(gh run view "$id" --json jobs |
-      python3 -c 'import json, sys; print(*[j["name"] for j in json.load(sys.stdin)["jobs"] if j["conclusion"] == "success"], sep="\n")')" ||
+    some="$(gh run view "$id" --json jobs |
+      python3 -c 'import json, sys; print(*[(j["conclusion"] or "still running") + ": " + j["name"] for j in json.load(sys.stdin)["jobs"]], sep="\n")')" ||
       die "cannot read the CI runs with gh"
-    passed="$passed$names"$'\n'
+    jobs="$jobs$some"$'\n'
   done
-  grep -q '^Linux / ' <<<"$passed" || die "no successful Linux CI job for $short"
-  if ! grep -q '^macOS / ' <<<"$passed"; then
+  grep -q '^success: Linux / ' <<<"$jobs" || die "no successful Linux CI job for $short"
+  # the flag is for a job that gave no result, not for one that ran and failed: every name for that first
+  for name in $MACOS_JOBS; do
+    macos="$(macos_job "$name")"
+    if grep -qx failure <<<"$macos" && ! grep -qx success <<<"$macos"; then
+      die "the macOS CI job for $short failed (macOS / $name); --allow-no-macos-ci does not waive that"
+    fi
+  done
+  for name in $MACOS_JOBS; do
+    macos="$(macos_job "$name")"
+    if grep -qx success <<<"$macos"; then continue; fi
+    found="$(paste -s -d, - <<<"${macos:-none}")"
     [[ "$ALLOW_NO_MACOS" == 1 ]] ||
-      die "no successful macOS CI job for $short; rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
-    echo "release.sh: NOTE: no successful macOS CI job for $short, going on because of --allow-no-macos-ci"
-  fi
+      die "no successful macOS CI job for $short, macOS / $name (found: $found); wait for a running one, rerun a dropped one (gh run rerun RUN_ID --failed) or pass --allow-no-macos-ci"
+    echo "release.sh: NOTE: no successful macOS CI job for $short, macOS / $name (found: $found), going on because of --allow-no-macos-ci"
+  done
 }
 
 assert_tarball() {
   local info got short b m
+
+  # a build takes minutes: a pull or a commit meanwhile would mix two commits under the name of the second
+  short="$(git rev-parse --short "$PROVEN")"
+  [[ "$(git rev-parse HEAD)" == "$PROVEN" ]] ||
+    die "HEAD moved to $(git rev-parse --short HEAD), the checks were made on $short; run it again"
 
   (cd dist && shasum -a 256 -c "$NAME.tar.gz.sha256") >/dev/null 2>&1 ||
     die "$TARBALL.sha256 does not match the tarball; move both away and run build again"
@@ -137,8 +168,9 @@ assert_tarball() {
   got="$(awk '$1=="version"{print $2}' "$info")" || got=""
   [[ "$got" == "$V" ]] || die "BUILDINFO says version $got, expected $V"
   got="$(awk '$1=="commit"{print $2}' "$info")" || got=""
-  short="$(git rev-parse --short HEAD)"
-  [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, HEAD is $short"
+  [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, the checks were made on $short"
+
+  [[ -f "$UNPACK/$NAME/bin/redlite" && -x "$UNPACK/$NAME/bin/redlite" ]] || die "the tarball has no executable bin/redlite"
 
   # what the linker did: BUILDINFO's minos line only repeats the variable
   for b in redlite-generate redlite-server redlite-engine redlite-qwen4 redlite-qwen4-server; do
@@ -163,7 +195,7 @@ publish() {
     tmp="$DOWNLOAD"
   fi
   if [[ -z "$TAGGED" ]]; then
-    run git tag -a "v$V" -m "Red Lite $V" HEAD
+    run git tag -a "v$V" -m "Red Lite $V" "$PROVEN"
   fi
   run git push origin "v$V"
   run gh release create "v$V" "$TARBALL" "$TARBALL.sha256" --title "Red Lite $V" --notes-file "$NOTES" --verify-tag

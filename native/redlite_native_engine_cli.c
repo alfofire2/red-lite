@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "kernel-selftest") == 0) {
-        char report[1024] = {0}, err[512] = {0};
+        char report[2048] = {0}, err[512] = {0};
         if (!rl_metal_kernel_selftest(report, sizeof(report), err, sizeof(err))) { fprintf(stderr, "kernel self-test FAILED: %s\n", err); return 1; }
         printf("%s\nENGINE KERNEL SELFTEST: OK\n", report);
         return 0;

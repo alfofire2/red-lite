@@ -224,11 +224,73 @@ them.
   - Sixteen value loads in flight took 4.94 against 4.74 ms with eight.
   - Eight value loads in flight were kept (`REDLITE_DEV80_24GB_LONG_CONTEXT.md`, section 5).
 
+- **The DFlash2 drafter for Qwen4 instead of its MTP block (dev89): slower where it matters.** RadixArk's
+  `Qwen4-35B-A3B-Dflash2` (0.79 GB) proposes up to seven tokens at once; the llama.cpp of the Qwen4 pin runs it
+  (`--spec-type draft-dflash2`). M4 Max 48 GiB, macOS 27.3.1, 2026-12-29, ISTA IQ3_S, llama-server, eight kinds of
+  request, greedy, one run each. Over no speculation the geometric mean is +31.5 % with the MTP block at two drafts
+  and +9.0, +13.3, +13.4 and +5.2 % with DFlash2 at 2, 3, 5 and 7 drafts. At five it wins on code (109.8 against
+  107.1 tok/s) and on a logic puzzle (111.9 against 102.6); it loses on Italian (54.8 against 71.8) and on an agent
+  turn with two files read (53.2 against 108.4), where it keeps 1.57 tokens per pass and the MTP block 2.76. At the
+  same two drafts the MTP block keeps more on all eight. Stopping an unsure draft (`--spec-draft-p-min` 0.4 or 0.7,
+  seven drafts) stays 16 % below the MTP block. The low acceptance does not come from the 3-bit target: UD-Q4_K_XL
+  gives 1.47 to 1.97 on the agent turn, IQ3_S 1.56 to 1.81. Three math problems with thinking gave 3.9 to 4.3 tokens
+  per pass; the drafter's card says 5.8 on GSM8K, with other prompts, on SGLang, and an error in our conversion to
+  GGUF (all 81 tensors read back equal) or in llama.cpp's graph is not excluded. No native implementation
+  (`benchmarks/m4max-dev89-qwen4-dflash2.json`).
+
 ## Correctness traps (found, fixed or guarded)
 
+- **macOS tools print numbers in the user's locale (dev89, trap).** `sysctl vm.swapusage` writes `2116,50M` under a
+  decimal-comma locale (also `vm.loadavg`, `ps -o %cpu`, and macOS's `awk`, which prints `1,50` and reads "2.5" as 2).
+  The launcher's parser had been made permissive (`ed2f720`: the unit optional, no unit = bytes) and read 2116 bytes
+  instead of failing; five minutes after that commit the M4 Pro sweep of 2026-09-02 began, and was published as "zero
+  swap growth"; read again as MiB, its record gives about 16.6 GiB in use (an inference,
+  `docs/FIELD_VALIDATION_M4PRO_24GB.md`). Start such a tool with `LC_ALL=C`,
+  and do not let a missing unit mean bytes in silence.
+
+- **A test that replaced a command by its real name started a real download (dev89, trap).** The disk space tests of
+  `redlite download` replaced the function that finds `hf` by `["hf", "download"]` and guarded only the one call that
+  starts it. A reviewer's mutation run put `subprocess.call(cmd)` back, on a PATH with the real `hf`: it began the
+  19.3 GB file F2 and ran for about five minutes before it was stopped (2026-12-27). `hf` removed its partial file and
+  nothing was left on disk; how much was transferred is not known. A stand-in for a command names a path that cannot
+  exist (`/nonexistent/hf`), and such a mutation runs on a PATH without the real one.
+
+- **A catalog size 0.011 GB off would have refused a good file (dev89, trap).** The check for cut model files compared
+  a file with the catalog's rounded size, 0.01 GB of tolerance either way, and had no way past it. The catalog said
+  48.40 GB for Q4_K_M, the file has 48,410,988,384 bytes: refused, and downloading it again would have led to the same
+  refusal. Found before the merge by reading the size of all 22 catalog entries from the hub's headers; the other 21
+  are within 0.005 GB. Now only a smaller file is refused, and `REDLITE_SKIP_SIZE_CHECK=1` skips the check.
+
+- **`subprocess.call` around a program that cleans up after Ctrl-C kills it (dev89, trap).** After a KeyboardInterrupt
+  Python waits 0.25 s for the child, then kills it: a fake `hf` that needs a second to remove its partial file left it
+  behind. `runner.call_native_foreground` waits for the child.
+
+- **A hop limit alone does not bound a walk over `$ref` (dev89, trap).** A tool schema's definition with 64 branches
+  that point to itself is 64^16 visits within 16 hops, and 100,000 references to one `enum` of 100,000 values are
+  10^10 steps within 2. The walk in `schema_text` (`native/redlite_native_server.c`) therefore also has a budget of
+  2^20 members per parameter; past it the value stays a string
+  (`test_a_wide_circular_schema_does_not_hold_the_server`).
+
+- **A memory budget that counts old and new buffers together (dev88): replaced.** It was expected to let 196608
+  float32 positions fill up. One large prompt did; a conversation that grew 16384 positions at a time was refused at
+  147456, and `--kv f16 --context 262144` at 245760, with 27.3 GiB of 33.6 allocated (walks of grows on the M4 Max 48
+  GiB, 2026-12-26). A grow now counts the bytes it adds and twice the longest buffer it replaces, and both fill up
+  (`docs/REDLITE_DEV88_MEMORY.md`, "The budget").
+
 - **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
-  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checks `--state-dir` only after
-  the load. `redlite service install` refuses `--native` until the bind comes first (B1).
+  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checked `--state-dir` only after
+  the load. `redlite service install` refused `--native` until both came before the load (B1).
+
+- **Closing a Qwen4 model did not give its memory back (dev88).** The first real-model run of `--idle-unload` (M4 Max
+  48 GiB, macOS 27.3.1, 2026-12-25, ISTA IQ3_S, context 131072) left 6.70, 19.56 and 26.05 GiB after three unloads; with
+  both causes fixed, 0.22 GiB after each. (1) macOS malloc keeps freed large blocks, and a later `calloc` clears them, so an
+  untouched `calloc` is free only the first time in a process: use `mmap` for large lazy zero pages. (2)
+  `buffer.contents` in ARC code on a thread without an autorelease pool retains the buffer until the thread ends: use
+  `q4m_host`. A test that opens a model once sees neither; an earlier check that had used large blocks hid (1), so the
+  footprint check of `redlite-qwen4-metal-test` runs first (`docs/REDLITE_DEV88_SERVICE.md`, B1).
+
+- **A bound on the footprint fails under AddressSanitizer (dev88, trap).** ASan itself keeps freed blocks, so the footprint
+  test above failed in `make sanitize` with nothing wrong in the product; there it runs its cycles without the bound.
 
 - **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
   Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.
@@ -544,6 +606,27 @@ them.
 - **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
   Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
   discover and is not affected.
+- Keeping the stream alive during a tool call by calling `sse_ping` from the capture branch alone is wrong: text writes
+  did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
+  (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
+  Every byte sent now updates it, in `sse_send`.
+- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
+  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
+  open; `zsh -f -i`, 2026-12-25).
+- **A test that expects no ping assumes a fast machine (dev88, trap).**
+  `test_no_ping_when_text_went_out_less_than_ping_ms_ago` let a tool call of about 0.6 s be written under a ping
+  interval of 2 s. On GitHub's macOS runner the server tests of `make sanitize` took 225 s (about 60 s on the M4 Max),
+  the call took over 2 s and one ping went out (2026-12-25). The interval is now ten times the call. A test whose
+  pass depends on something finishing within a time needs that margin there; tests that expect at least N pings get
+  more of them on a slow machine and are safe.
+- **A client that stops reading costs two write timeouts on Linux, one on macOS (dev88, trap).** The server drops such
+  a client when a `send` with `SO_SNDTIMEO` gives up. Linux returns the part of the bytes that went out when the
+  timeout runs out, so `send_all` sends the rest and waits a whole timeout again; macOS waits before it sends any byte
+  of a small event and fails once. `test_a_client_that_stops_reading_is_dropped` (`--write-timeout 3`) allowed 5.5 s
+  and took 6.6 s on GitHub's Linux runner with the ASan build (2026-12-25, the branch's first run there: every earlier
+  run was on the M4 Max). The test now allows two timeouts; the servers run on macOS only, so the code is unchanged.
+  A send that sees the stop flag and counts its own idle time would end both this and the Ctrl-C wait of
+  `docs/ROADMAP.md`.
 - **A test's `http.server.HTTPServer` binds slowly on GitHub's macOS runner (dev88, trap).** `HTTPServer.server_bind()`
   calls `socket.getfqdn()` on the address it binds, a reverse lookup of 127.0.0.1 that takes 9 ms on the development
   Mac (M4 Max). On GitHub's macOS runner the fake engine of `tests/test_xhard_run.py` was not answering within that
@@ -553,8 +636,223 @@ them.
   process of its own) the same 351 tests took 188 s on that runner and the deadline held (2026-12-25, run
   51778829570). Only the totals were measured there, not one lookup. Two pull requests had been merged on the Linux
   check alone: after a merge, read `main`'s run.
+- **A footprint difference from before a process's first command buffer (dev88, trap).** It holds 161 MiB that Metal
+  keeps after every buffer is released (M4 Max, macOS 27.3.1, 2026-12-25; the same at 256, 1024 and 2048 MiB). The
+  plan's "given back" test, at most 5 % of three 1024 MiB buffers (154 MiB), reads it as not given back.
+- **A count of log lines anchored at the start of the line (dev88, trap)** missed 5 of 8: standard output, buffered, and
+  standard error went to one file, so a line of the second started in the middle of one of the first (M4 Max,
+  2026-12-25).
+- **Speed measured on a GPU that macOS's thermal manager held back (dev88, trap; why the fans stayed off is not
+  found).** From 12:23 on 2026-12-25 every GPU job on the M4 Max 48 GiB (macOS 27.3.1) ran at a third to a half of its
+  speed: plain Qwen4 decode 20 to 45 tok/s against about 74, a token's command buffer 44.7 ms of GPU time against
+  about 12, GPU power 3.4 to 7.6 W against 38 to 40. A whole afternoon of timings (chain C's speed pairs, the
+  real-client times) was taken before anyone read the GPU's state, and eleven hours passed before the mechanism was
+  read off the system's own counters. IOReport's group "GPU Stats", during a load: the GPU sat in P1 and P2 of 15
+  states while its boost controller asked for P10; the power zone was `SLOWCLTM` (the slow loop of the thermal
+  manager), the peak-power target stayed at 100 % and every throttle counter at 0. The kernel logs a thermal power
+  budget (`setDetailedThermalPowerBudget`): 10 to 14 W, once a second, all that afternoon; under the same load the
+  evening before it went 76, 88, 102, 255 W in steps and back, which reads like the fans coming up. Both fans read 0
+  rpm with a target of 0 in every sample of the night, also under thirteen busy threads for 90 s (the cores stayed
+  near 70 C) and through six minutes of a fixed GPU job that took the airflow sensors from 28 to 49 C and the GPU to
+  72 C. Room 21 C. The CPU was not shown to be held back: read the next night on the rested machine (IOReport, "CPU
+  Stats"), one busy thread reached the top state (V19P0) and ten sat at V13 to V14 of 20, which may be the normal
+  level with every core busy; there is no baseline from a healthy day. What rest does: with the machine idle (1.2 to
+  1.9 W) the budget stopped moving after five minutes, at 18 W, and the sensors fell from 45 to 27 C in 35 minutes; a
+  load then ran at P15 for 0.3 s and was taken to about P7 (16.75 ms per fixed job against 23 to 35 when hot), and
+  after two to three minutes lower: so not even a short measurement is clean. It began at 12:23:15 (the thermal
+  daemon's first level change in the log) while a heavy GPU job ran in a wake that a notification, not the owner, had
+  caused: the Mac had idle-slept at 04:04, because nothing held a sleep assertion between jobs, and went through 48
+  sleeps and 43 dark wakes by 12:30. Fourteen seconds later the system went back to a dark wake with the job still
+  running, slept, and was woken by the owner at 12:27:19; the state survived that. The assertion each job held did not
+  help: `caffeinate -s` counts only on AC power, and this Mac's charger drops to battery for seconds many times an
+  hour. Whether the fans turned in that notification wake is not known. A restart cleared it (2026-12-26, 10:03, after
+  almost 22 hours; a night of rest had not): thirteen minutes later the same fixed job ran at P15 for all of its 30 s,
+  11.59 ms each against 16.34 two hours before, with no power zone and the fans asked to turn (targets 1350 and 1458
+  rpm). Not found: why the fans were not asked to turn in that state, and whether a sleep and wake by the owner would
+  have cleared it too. Ruled out by test: page cache and memory pressure, display on or off, task policy, Screen
+  Sharing, the lid, low power mode, the 100 W adapter, the peak-power manager. What stays: `scripts/dev/gpu_clamp.sh`
+  reads those counters during a fixed GPU job of ten seconds (held back: more than one state below what the boost
+  controller asked) and `bench_m4.sh` and `xhard_run.sh` run it first; a speed that is off by more than a tenth is
+  checked against the GPU's state before the code; one sleep assertion (`caffeinate -is`; `-i` holds on battery too)
+  is held from the start of a session of jobs, before the first idle sleep. An earlier line of this file ("that run's
+  GPU was slow", dev87) and the `--cool 90` of `bench_m4.sh` (dense GPU time times three after four runs, 2026-09-30)
+  are probably the same manager at work.
+- **A job limit four minutes above the job's own time (dev88, trap).** The hosted macOS job runs
+  `scripts/dev/local_ci.sh` and, on `main`, packages the release. On GitHub's `macos-latest` runner the script took 56
+  minutes at 55ebca0 (`make native` 30, `make sanitize` 19, `make test` 7; run 51897883563, 2026-12-26) and the whole
+  job 50 to 58 minutes in three runs of that day, under a limit of 60. Three more, of two pull requests without native
+  changes, were cancelled at the limit in the middle of the script (run 51898104845 twice, run 51898341926). GitHub
+  shows such a job as cancelled, the word it uses for a job no runner took, and the script that waited for them
+  reran one without looking at which step had stopped. The limit is 90 minutes now. Where the time goes was
+  measured two pull requests later (122, the same day): the Qwen4 Metal test runs its suite of about 25 checks
+  eight times (three runs in `make native` and one under the sanitizers, each in two K/V precisions), and a suite
+  takes about five minutes on GitHub's GPU against 16 s on the M4 Max, spread over all its checks. On a pull
+  request the hosted job now does only the default run (`REDLITE_QWEN4_METAL_RUNS=default`); a push to `main` and
+  every local build still do all three.
+- **A silence in a piped log belongs to the whole buffer, not to the line after it (2026-12-26).** With every line of
+  `local_ci.sh` stamped, the hosted macOS job showed eight silences of 281 to 333 s, each before "redlite-qwen4 Metal
+  block choice test: OK", and that check was taken for the slow one. The test wrote to a pipe through stdio's buffer:
+  every line of a suite came out together at its end, and the first one got the suite's whole time. On the M4 Max,
+  through a pseudo-terminal, a suite takes 16.3 s in some 25 checks: block choice 0.1 s, long context 2.6 s, none of
+  the others above 1.7 s. The test now sets stdout to line buffering. Which checks are slow on the hosted runner's
+  paravirtual GPU is still not known: its next run says so. `redlite-engine kernel-selftest` still prints its report
+  in one piece at the end, so the silence before "rows/rows2 vs CPU row dot" is that whole self-test.
+- **`RL_QWEN4_LONG_TEST=4100` fails, and nothing is wrong (2026-12-26).** From 4096 on the test expects block scores
+  sized for 16384 positions, and a context of 4180 caps them (8,568,832 bytes). 2100 and 16500 pass. Not changed.
+- **A random marker reached too few places to test anything (dev88, trap).** The server fuzz checks that request
+  text is never control text by a marker in its dictionary. With a tool result marked as control on purpose and the
+  marker left to chance, the default run of 2,000 iterations found it with one of five seeds (M4 Max, 2026-12-26). It
+  now puts the marker in every string of every seed first, and finds it always.
+- **`data[rng()] ^= 1 << rng()` is not deterministic (dev88, trap).** C does not order the two calls, so two
+  compilers may flip different bits from one seed. Draw the numbers in separate statements in a fuzz. (Seen in
+  review, before a run differed.)
+- **A test client that half-closes gets no answer (dev88, trap).** A client that sends its request and then shuts
+  down its sending side looks to the native servers like one that left, and its generation is dropped: with a client
+  that always did it, the very first request of the fuzz got no answer (2026-12-26). It now does it only when its
+  request is cut short.
+- **A fuzz of a local server fills the machine with closed connections (dev88, trap).** Twelve runs of about 5,000
+  requests left 39,000 entries in TIME_WAIT, half a minute each, many of them on ports every program on the Mac
+  shares. The client now closes with `SO_LINGER` 0 after it has read the end of the answer: 17 were left after
+  20,000 cases (M4 Max, 2026-12-26).
+- **The GPU job lock was lost twice in a day (dev88; the cause of the first loss is not established).** On the Apple
+  M4 Max 48 GiB (macOS 27.3.1) on 2026-12-26 a job ran while the owner file of `scripts/dev/gpu_job.sh` named another
+  one (one job's owner line at 14:36:05, another's at 14:36:23), and at 14:53 a job ran with no lock directory at all.
+  The script kept no record, so what took the first lock away cannot be said. An agent had also repaired the lock by
+  hand, which the lock's rules now forbid. Three weaknesses could be shown in the script. A signal went only to the
+  job's first process: when that was a shell its children lived on while the lock was released (`bash -c 'sleep 41;
+  echo never' &` and `kill -TERM $!`: the bash is gone, its sleep survives with parent 1). The exit of a job removed
+  the lock directory whoever held it by then, so one loss became two. The check for a dead owner read the owner and
+  removed the directory in two steps, and the lock could change hands between them (found by reading; the first two
+  were reproduced). Now the job is a process group of its own and the lock stays until that group is empty; the holder
+  is a file whose name carries its pid, and whoever cannot remove that file removes nothing; every take, release,
+  take-over and loss is a line in `gpu.lock.log`. Checked on that Mac the same day with short shell jobs: three storms
+  of 60 scripts with ten of them killed, no two jobs at once and the lock free at the end. A review the same
+  day still found two ways to run two jobs at once. The script wrote the job's group into the lock after starting the
+  job: killed in between, it left a job nobody could see (24 of 146 kills in the first 4 ms); now the job renames the
+  lock's file itself before it starts, and does not start when it cannot. And two scripts that clear a lock without a
+  holder at nearly the same moment could end up in one directory, after a stall of half a second and not of 45 s as
+  this page said (shown with a slowed `mkdir`); now a script that finds another one's file next to its own steps back.
+  The same 150 kills on the new script left no unseen job, and six more storms of 50 to 60 scripts no overlap.
+  A second review, the same day on the same Mac, found three more faults. The check for a restart of the Mac, added
+  after the first review, made a waiting script take a live job's lock when the disk was full: bash 3.2 keeps the text
+  of a failed `echo` in its buffer, and the next `$(cat file)` returned it with the boot id, which then looked like
+  another one (two jobs at once, 2 of 2 on a full 4 MB disk image). Now every write is done in a subshell, and only
+  text shaped like an id counts as another boot. A script that could create its own file but not write to it waited
+  for itself; now it removes the file. And a TERM in the first milliseconds around the start of the job was lost in 9
+  of 150 tries, so the job ran to its end with the lock held; now the script looks twice a second instead of blocking
+  in `wait`, and passes the signal on once the job has renamed the lock's file (160 of 160 stopped).
+  A third review passed with small findings, fixed too: a lock path that ended in a slash put the log inside the lock
+  directory, which then never went away, and a stopped job now gets a CONT with its TERM. The new script also respects
+  a lock made by the old one while that script lives, because both versions ran side by side on the day of the change.
+  Still open: a process that a job moves to a session of its own is not seen.
+- **The GPU job lock was not first come, first served (dev88).** A script that found the lock held looked again
+  every 15 seconds, and whoever looked first after a release had it. A sequence of short jobs that asked again within
+  milliseconds of its own release therefore always won. On the Apple M4 Max 48 GiB (macOS 27.3.1), from 23:54 on
+  2026-12-26 to 01:25 the next morning, one agent's sequence of builds and checks took the lock 20 times in a row
+  over 91 minutes while three, then five, other jobs waited: one of them since 22:34, and an agent run of ten tasks
+  that was meant to use the night. When the sequence ended the lock went to a job that had waited since 23:40, not
+  to the oldest, which was still waiting after 3 hours 16 minutes. Now every waiting script has a file in
+  `gpu.lock.queue` and only the oldest may try; a script that asks again goes to the back. A sequence that must not
+  be interrupted (two timings to compare) is one job: `gpu_job.sh bash sequence.sh`. Tested without a GPU
+  (`tests/test_gpu_job.py`): the order of arrival, a script that asks three times in a row, a waiting script that was
+  killed and one that is stopped. The scripts that already waited that night kept the old rule until they ended.
+  A review of the first version of the queue, the same night, found two faults of its own. A waiting script whose
+  queue file was lost (a removed directory, a full disk) went behind every later script for as long as they kept
+  coming: `new1 ... new8 OLDER` in a stream of one job per second. And a script behind a stopped one counted its
+  looks at the free lock as looks at a lock without a holder, and at the fourth removed whatever directory was there:
+  with a script from before dev88, which keeps no file of its own in the lock, two jobs ran at once in 1 of 54
+  trials (12 of 18 with a `pmset` slowed by half a second). Now a lost file is written again under the same name,
+  a script that cannot write one tries whenever it looks, and only a lock directory that exists is counted. Seven
+  changed copies of the script (no turn check, order by pid, no refresh, no rewrite, the old counter, no five-minute
+  rule, one slash) each fail the test meant for them. Known and left: the order and the five minutes follow the
+  wall clock.
+- **A dead script kept its place in the GPU job queue, on Linux (dev89).** A `gpu_job.sh` that was killed while it
+  waited, and that its parent had not reaped yet, still has a name in Linux's `ps` (`[gpu_job.sh] <defunct>`; macOS
+  prints only `<defunct>`), so the scripts behind it waited, for up to 5 minutes. It fits the hosted run 52430085217
+  of 2026-12-29, where `test_storm` timed out after 120 s; on that run itself it was not observed. A zombie no
+  longer counts as a waiting script. The test gives the script a `ps` that answers as Linux's: it times out without
+  the fix.
+- **Seven traps met in the second and third review rounds and in their fixes (dev88).** (1) `python3 -m redlite.cli`
+  puts the current folder first on `sys.path`: started inside a project that has its own `random.py` or `calendar.py`,
+  the launcher imported it, and ran it or stopped on it. `python3 -I -c`, with the root as an argument, imports
+  nothing from there. (2) `str.splitlines()` also splits at U+2028, U+2029 and U+0085, which a JSON string may hold
+  unescaped: `redlite delegate` cut pi's events at them, dropped both halves as unparsable, and with them the event
+  that said an answer was cut at the output limit, so the run was reported as done. Split at `"\n"`. (3) `urllib`'s
+  default opener asks the proxy of the environment, and on macOS the one of System Settings, also for 127.0.0.1: with
+  `http_proxy` set, `redlite service install` would wait its 600 s for a server that is up (seen with a fake
+  `launchctl` and the wait cut to 5 s). And `urlopen` keeps its opener for the life of the process: a test that set
+  the proxy variables after an earlier `urlopen` passed without the fix, until it cleared the kept opener. (4) A test
+  helper that stops its server and does not look at the exit status hides a crash or a sanitizer report of the
+  shutdown path: of the protocol tests only the few about shutdown looked. The helper now fails the test; the
+  sanitized run showed nothing that had been hidden. (5) A helper that looks for a sanitizer report by its words must
+  skip the server's own log lines, which can quote a client: its first version failed the test of a healthy server
+  whose log quoted a client's `ERROR: AddressSanitizer`. (6) A shell script is a poor stand-in
+  for a server that has to act on SIGINT. A job that a script starts with `&` inherits an ignored SIGINT, which a
+  shell cannot trap: five tests of the helper, whose stand-in server was a shell script with a trap, failed in such
+  a job and passed in the foreground. And bash 3.2, which is `/bin/sh` on macOS, now and then does not run the trap
+  when the signal reaches the shell alone: on a hosted macOS runner (3 cores, bash 3.2.57) 2 of 1100 such signals
+  were missed, with dash none of 800, and on the M4 Max none of about 1300. One of the five tests failed in the
+  first hosted macOS run of the pull request, after it had passed in the same job's sanitized run: two errors of
+  the helper where one was expected. The job's log does not show their text, so that a missed signal was the
+  cause is an inference from these counts. The stand-in is now a Python script that sets its own handler, so no
+  shell trap is involved (600 stops on the same runner, none missed; at a miss rate that low the count alone
+  would prove little). (7) On Python 3.12.3,
+  after a signal handler raises inside `Thread.join()`, `is_alive()` returns False while the thread still runs (3.14.8
+  says True; six lines show it): a `finally` that asked `is_alive()` after such a join skipped its cleanup, and a
+  process pi had left behind outlived the Ctrl-C. `delegate` keeps a flag of its own.
+- **A test that waits 50 ms for a process of its own round (dev89, trap).** `main`'s hosted macOS job failed on
+  2026-12-28 (run 52318490172) in a check of `scripts/dev/gpu_job.sh`: the lock seemed to name another job than the one
+  that ran. The lock was right. The test read the job's process id 50 ms after it had killed the script; on the loaded
+  runner a job of the round before wrote its own later and was taken for this round's. A `caffeinate` that sleeps up to
+  80 ms showed the same failure at once. Each job now writes which lock it holds with its id.
+- **Sending the whole tool calls in front of a broken one (dev89 K2, replaced before it reached `main`).** The server
+  core turned a turn into text when anything but whole calls was in it. The plan's cure was to send the whole calls
+  and give the rest to the client as content. A security review of that commit and the last review of its fixes found
+  outputs where it ran what the model had not asked for. On the echo backend (XML format, M4 Max, without a model): a
+  `write` whose content is `Example:`, a whole `bash` call with `ls`, then `The end.`, came out as `write` with the
+  content `Example:` and the quoted call up to `ls`, plus the content `The end.` and three closing tags; a second
+  quoted call, `rm x`, came out as a call of its own. And a call with the argument `x` that had lost `</function>` and
+  `</tool_call>` came out with the whole next call behind the `x` in its argument. Nothing in the format escapes a
+  marker inside a value, so broken framing after a call is the only sign that the call may have been cut: a marker
+  after the last whole call now sends no call of the turn (`docs/REDLITE_DEV89_CLIENTS.md`, section K2, which also
+  names the cases that are still not caught).
+- **Test files side by side, and a port that was free a moment ago (dev89).** `tests/test_native_cli_options.py` takes a
+  free port, closes it and gives it to the launcher. With four test files at a time it failed once in ten runs: the
+  launcher exited 2, very likely because another process had the port by then (its message was not kept). It now runs
+  after the others, alone, and ten more runs passed (`docs/REDLITE_DEV89_CI.md`, J3).
 
 ## Not reached, blocked or not attempted
+
+- **A growing Qwen4 state as the default (dev88): two memory limits of a full context missed.** The state grows one
+  buffer at a time (`RL_QWEN4_GROW`, steps of 16384): with 128,421 tokens at context 131072 its footprint peaked at
+  26.468 GiB against a limit of 26.4, and without `--mtp` 0.323 GiB above the whole context at open against a limit of
+  0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow, and Metal gives a released
+  buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`). The integrator made it
+  the default on 2026-12-26 with that cost accepted. That day two more runs with `--mtp` peaked at 26.395 and
+  26.469 GiB, where the whole context took 26.208 (two runs): 0.19 to 0.26 GiB more over the three runs, and over the
+  limit in two of them. The growing runs grew seven times while the prompt was read. Since C3 (2026-12-26) one large
+  prompt grows the state once: one run with `--mtp` peaked at 26.210 GiB. A conversation that grows by steps still
+  holds old and new buffers together for a moment.
+
+- **A memory budget that sees the prefill scratch (dev88): not attempted, accepted as documented.** The budget of a
+  growing Qwen4 state does not count the scratch of a prompt chunk, which the first long prompt allocates after the
+  room was made. So a prompt that fills a float32 context of 262144 as a server's first request can pass the budget of
+  33.6 GiB: 32.3 GiB were allocated in a walk that made the room and read no prompt, about 34 with the scratch
+  (computed, not run; M4 Max 48 GiB, night to 2026-12-27). It takes an explicit `--context 262144` without `--kv f16`,
+  and the launcher warns about that context (`docs/REDLITE_DEV88_MEMORY.md`, "What it does not see").
+
+- **The experts of a Qwen4 MTP verify pass side by side, as the default (dev88): the bar on requests was passed in one
+  series of two.** On a concurrent encoder the expert dispatches of a pass's rows overlap; bit-identical. A
+  three-token pass was 0.85 to 1.44 ms shorter in six series of five runs (D2's three: 24.34 ms against 25.41, 23.81
+  against 25.18, 24.02 against 25.45). Eight requests on the native server gave +2.58 % and +1.58 % (geometric means
+  of two series, prose and Italian under 1 %) against a bar of more than +2.0 %. This bench cannot tell on which side
+  of that bar the true gain lies. Not merged: the code is the branch `dev88/verify-conc`, commit `470a710` (M4 Max 48
+  GiB, ISTA IQ3_S, 2026-12-26 and 27; `docs/REDLITE_DEV88_VERIFY.md`).
+- **A concurrent encoder with a barrier after every dispatch made that pass slower (dev88).** It was the control
+  of the entry above, on the same branch: a three-token Qwen4 verify pass took 26.40 ms against 25.11, medians of ten
+  runs. The cost is 0.4 to 1.3 ms per pass and unsteady (the reviewer's repeat on the same day gave +0.42 ms); its
+  cause was not looked for. With the experts side by side the same encoder took 24.10 ms (M4 Max 48 GiB, ISTA IQ3_S,
+  2026-12-26).
 
 - **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
   The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for

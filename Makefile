@@ -1,13 +1,13 @@
 .PHONY: doctor bootstrap test install redmetal native sanitize
 
 doctor:
-	PYTHONPATH=. python3 -m redlite.cli doctor
+	./bin/redlite doctor
 
 bootstrap:
 	./scripts/bootstrap_macos.sh
 
 test:
-	PYTHONPATH=. python3 -m unittest discover -s tests -v
+	PYTHONPATH=. python3 scripts/dev/run_tests.py
 
 install:
 	./scripts/install.sh
@@ -27,6 +27,7 @@ native:
 	bash ./scripts/build_attention.sh
 	bash ./scripts/build_attention_block.sh
 	bash ./scripts/build_decoder_stack.sh
+	bash ./scripts/build_statecache_test.sh
 	bash ./scripts/build_engine.sh
 	bash ./scripts/build_server.sh
 	bash ./scripts/build_qwen4.sh

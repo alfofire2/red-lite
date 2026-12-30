@@ -4,7 +4,7 @@
     python3 scripts/dev/brew_formula.py 0.5.5                  # hashes dist/redlite-0.5.5-macos-arm64.tar.gz
     python3 scripts/dev/brew_formula.py 0.5.5 --url-base file:///dir --out /tmp/redlite.rb   # local test
 
-The repository is its own tap: brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite, then
+The repository is its own tap: brew tap alfofire2/redlite https://github.com/alfofire2/red-lite, then
 brew trust --tap alfofire2/redlite (Homebrew 7 refuses formulae from untrusted taps) and brew install redlite.
 The formula installs the native binaries (Qwen3-Next and, from 0.10.0, Qwen4's redlite-qwen4 and
 redlite-qwen4-server), the stdlib-only `redlite` CLI and the redlite-worker skill from the tarball, plus `hf` for
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-REPO = "alfofire2/dwarfstar-red-lite"
+REPO = "alfofire2/red-lite"
 
 TEMPLATE = '''class Redlite < Formula
   desc "Native Metal runtime for Qwen3-Next-80B-A3B and Qwen4-35B-A3B on Apple Silicon Macs"
@@ -42,7 +42,9 @@ TEMPLATE = '''class Redlite < Formula
     libexec.install "python/integrations"   # the skill `redlite setup-claude-code` installs (read next to the package)
     (bin/"redlite").write <<~EOS
       #!/bin/sh
-      PYTHONPATH="#{{libexec}}" exec "#{{Formula["python@3.13"].opt_bin}}/python3.13" -m redlite.cli "$@"
+      PYTHONPATH="#{{libexec}}" exec "#{{Formula["python@3.13"].opt_bin}}/python3.13" -I -c \\
+        'import sys; sys.path.insert(0, sys.argv.pop(1)); from redlite.cli import main; sys.exit(main())' \\
+        "#{{libexec}}" "$@"
     EOS
   end
 
@@ -60,6 +62,8 @@ TEMPLATE = '''class Redlite < Formula
       of the repository's scripts/bootstrap_qwen4.sh and set REDLITE_QWEN4_LLAMA_SERVER to it. A server
       `redlite delegate` starts is the native one with `redlite delegate --native --build ista-iq3s ...`
       (or REDLITE_DELEGATE_NATIVE=1). `redlite doctor` lists the Qwen4 pieces it finds.
+      Before `brew uninstall redlite`, while the command is still there: `redlite service uninstall` and, if you
+      ran `redlite gpu-limit`, `redlite gpu-limit --off`.
     EOS
   end
 

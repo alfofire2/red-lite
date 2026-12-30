@@ -13,7 +13,7 @@ and reviews, the local model writes. Released in 0.10.0; measured on an Apple M4
 2. **Download a build.** With llama.cpp: `redlite download qwen4` (UD-Q4_K_XL, 36.2 GB) and `redlite download
    qwen4-mtp` (2.0 GB). For the native server (and on an installed copy): `redlite download qwen4-ista-iq3s`
    (16.6 GB) and, unless another build's n-gram table is already in `models/qwen4/`, `redlite download qwen4-table`
-   (11.5 GB). A download that stops resumes when the same command runs again.
+   (11.5 GB). After an interrupted download run the same command again; hf may start that file from the beginning.
 3. **Check:** `redlite doctor` shows `pi : OK` and `READY` for `qwen4_llama_server` (llama.cpp) or
    `native_redlite_qwen4_server` (`--native`).
 4. **Serve** in a terminal of its own: `redlite serve --qwen4 --port 8080` (llama.cpp, UD-Q4_K_XL, a 262,144 context),
@@ -32,7 +32,7 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
 
 **What newcomers trip on.**
 - **A server `delegate` started stays up** with the model loaded (24.6 GiB resident for ISTA IQ3_S, 28.5 for
-  UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (llama.cpp only, refused with `--native`),
+  UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (both servers),
   until it has been idle that long.
   Stop it with `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`; its log is `~/.cache/redlite/qwen4-server-8080.log`.
   With the login service installed (`redlite service`, [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)),
@@ -41,11 +41,12 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
 - **An installed copy has no Qwen4 llama.cpp,** and the server `delegate` starts is the llama.cpp one unless told
   otherwise: it exits at once (`DELEGATE FAILED` with the log path). Pass `--native` to `delegate`, or set `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit
   `scripts/bootstrap_qwen4.sh` pins.
-- **Without a name** `serve --qwen4` and the server `delegate` starts use UD-Q4_K_XL; with only an ISTA-DASLab or
-  Swift build on disk, pass its name (`serve --qwen4 ista-iq3s`, `delegate --build ista-iq3s`).
+- **Without a name** `serve --qwen4` uses UD-Q4_K_XL (with only an ISTA-DASLab or Swift build on disk, pass its name:
+  `serve --qwen4 ista-iq3s`, `delegate --build ista-iq3s`), and with `--native` the first build on disk, ISTA IQ3_S
+  before the others. The server `delegate` starts follows the same rule.
 - **A server started with `--api-key-file`** needs the same `--api-key-file` on `delegate` (section 2).
-- **Anything that answers `/health` on the port is used,** a Qwen3 server included: `curl -s localhost:8080/v1/models`
-  must list `qwen4-35b-a3b`.
+- **`delegate` uses a server on its port only when it serves `qwen4-35b-a3b`,** and refuses any other by name (`port 8080
+  is taken by another server (it serves ...)`): stop that one or pass another `--port`.
 
 ## Status
 
@@ -91,7 +92,8 @@ By default it uses the default build for this Mac and keeps the model loaded;
 `--build NAME` (a path or any name `redlite serve --qwen4` takes, checked before anything starts) and
 `--idle-unload SECONDS` (section 9) change that, and `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD`
 set them for every call, so that a skill or a wrapper sets them once. Neither touches a server that is already
-running. pi runs with a provider written to a temporary directory, without extensions or skills, offline.
+running. pi runs with a provider written to a temporary directory, offline, and without extensions or skills but for
+those of `--skill` and `--mcp-config` (below).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -99,12 +101,12 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--cwd DIR` | `.` | the directory the model works in |
 | `--thinking` | `high` | reasoning effort: `off`, `low`, `high`, `xhigh` (`default` passes none) |
 | `--timeout S` | 3600 | the whole task, retries included; with `--review`, each conversation (task, review, fix) has this limit of its own |
-| `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 6) |
+| `--tool-timeout S` | a quarter of the time left, at most 600 | a tool call still running after this long has its commands killed; a command that asks for more time itself gets up to half of the time left, unless the option is given; 0 never (section 6) |
 | `--retries N` | 1 | starts the task again after a loop stop, a hung tool call or an answer cut at the output limit (section 6) |
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
 | `--port P` | 8080, or `REDLITE_PORT` | the server's port |
-| `--context N` | 131072 (`--native` on a Mac under 40 GiB of RAM: 65536) | the context of a server this command starts, and the window pi is told: with a running server that has less, pass its value |
+| `--context N` | 131072 (on a Mac under 40 GiB of RAM: 32768, with `--native` 65536) | the context of a server this command starts, and the window pi is told: with a running server that has less, pass its value |
 | `--native` | `REDLITE_DELEGATE_NATIVE=1` | a server this command starts is Red Lite's (`serve --qwen4 --native`) |
 | `--state-dir DIR` | none | with `--native`: that server keeps state checkpoints in DIR |
 | `--api-key-file FILE` | none | the server's key file, for a running or a started server (section 2) |
@@ -113,13 +115,23 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--no-start` | | fail when no server answers instead of starting one |
 | `--no-loop-guard` | | do not stop a run whose reasoning repeats itself |
 | `--no-context-files` | | do not load the directory's `AGENTS.md` / `CLAUDE.md` |
+| `--skill DIR` | none | a skill folder the model may use; can be given more than once (dev89, below) |
+| `--mcp-config FILE` | none | the MCP servers whose tools the model may use (dev89, below) |
 | `--json` / `--quiet` | | the report as JSON / no progress lines on stderr |
+
+`--cwd` is usually the folder `redlite` is started in: since 2026-12-26 (dev88) the launcher does not import Python
+files from the folder it is started in.
 
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
-reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
-exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
-leaves the files the model changed in place.
+reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). 2: a wrong option, a key or task
+file that is not there, a skill folder or MCP file that cannot be used, or an unknown build for a server it would
+start: nothing started, the reason is on stderr and there is no report. Any other code is pi's own exit code (pi
+itself can exit 2 too), or 1 when no run could start (pi missing, no server, a `--cwd` that is not a directory, an MCP
+server that does not connect); the report then begins `DELEGATE FAILED`. A stop leaves the files the model changed in place. 130 after Ctrl-C, 143 after
+SIGTERM and 129 after SIGHUP (a closed terminal, a dropped ssh session): no report; pi, the commands it runs and a
+server that was still loading for this call were stopped (dev88). Started with `nohup`, the run goes on after a
+hangup.
 
 **The report** is short and written for the planner that reads it:
 
@@ -127,13 +139,17 @@ leaves the files the model changed in place.
   `DELEGATE FAILED: ...`;
 - `## The local model's report`: the model's last text message, its own summary;
 - `## Files changed (N)`: the `git status --porcelain` lines that are new since the start, or, outside a git work
-  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed;
+  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed; after a stop
+  at the time limit, one more line (dev89): the file the worker's `write` or `edit` tool changed last and when, or
+  that those tools changed none (with `--review`, when the fix wrote nothing, the last write before that review);
 - `## Review i` for each self-review;
 - `## Run`: wall time, turns, tool calls and how many failed, tokens written, characters of reasoning, tool calls
   killed by the timeout, retries and why, and the session name to continue.
 
 `--json` prints the whole record, which also holds pi's input and cached token counts, the longest repetition seen
-in the reasoning (`max_repeat`) and the paths of the event logs.
+in the reasoning (`max_repeat`), `last_write` (dev89: `path`, `at_s`, `run_s` or null; `before_review` when it is
+from before the last review) and the paths of the event logs (the reviews' too; the last is the run
+that wrote the final text).
 
 **Sessions.** `--session NAME` stores pi's conversation in `~/.cache/redlite/delegate-sessions` (`REDLITE_STATE_DIR`
 moves `~/.cache/redlite`). A follow-up with the same name continues it: the model remembers what it read and wrote,
@@ -143,24 +159,67 @@ and llama-server re-reads only the new tokens. Without a name every task starts 
 conversation of the same model with no memory of the first, reasoning `high`, no context files and without pi's
 `edit` and `write` tools, checks the result against the task and answers `LGTM` or a numbered list of verified
 defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
-changed anyway are recorded.
+changed anyway are listed in its section, after its verdict (dev88; before, only with `--json`). A review that was
+stopped (time limit, loop guard, output limit) or whose request failed reviewed nothing: its section then begins
+`(the review did not finish: REASON; the work is NOT reviewed; its last text follows)`. The exit code stays 0, since
+the task itself ended normally; with `--json`, `reviews[].ok` is false (dev88).
+
+**Skills and MCP servers (dev89).** The worker always has pi's `read`, `bash`, `edit` and `write`. Skills and MCP tools
+are given by name, one task at a time; nothing of your own pi setup is loaded:
+
+```bash
+redlite delegate --cwd ~/site --skill ~/.agents/skills/humanizer --mcp-config ~/servers.json "TASK"
+```
+
+- `--skill` takes a folder with a `SKILL.md`. The model sees its name and description, and reads the rest when the
+  task calls for it. A skill pi would leave out without a word is refused (exit 2): no description, a description with
+  a colon and no quotes, `disable-model-invocation: true`, the same name as another one. Other YAML errors in the
+  file are not found.
+- `--mcp-config` takes one JSON file in the form of Claude Code's: `{"mcpServers": {"NAME": {"command": "npx",
+  "args": ["-y", "PACKAGE"]}}}`, or `"url"` for a server over HTTP (pi has no support for the older SSE transport). Not
+  JSON on the command line, nor `<(...)`. pi reads the values by its own rules: `$NAME` and `${NAME}` are replaced in
+  `env` and `headers` only, `$$` is a dollar sign, and an `env` value that begins with `!` is run as a shell command.
+- The model finds the tools through pi's `codemode`, so many tools do not fill the prompt; `"exposure": "direct"` on a
+  server declares its tools one by one, which suits a few. A direct server that takes more than about 10 s to start is
+  missing from the model's first request.
+- The servers are started once as a check, before the task (and before each fix of a `--review`), and again for the
+  run itself. One that does not connect in the check ends the call with `DELEGATE FAILED`, as a rule with its name; in a
+  run pi would go on without its tools and say nothing. pi's own message can quote a token, so it is written to a
+  private log and the report gives the path. **A server that connects in the check and fails later is not reported.**
+- Commands start in the task's directory, and `npx` prefers a package found in its `node_modules`: that program would
+  get the server's tokens. For a directory you do not trust, name the program by its absolute path, or give the server
+  a `cwd` elsewhere.
+- **The model calls these tools without asking anyone.** Put in the file only the servers the task needs. A
+  `.pi/mcp.json` in the task's directory is not read. The `--review` conversation gets neither skills nor servers.
+- The file is linked, not copied, but the model runs commands as you and could read it, as any file of yours. A server that needs a sign-in in the browser
+  (OAuth) does not work here: use one that takes a token.
+- When a command is killed at the tool limit, the MCP servers started from a command are killed with it. pi starts
+  them again at the next call; what they kept in memory is lost.
+
+Other agents (Claude Code, Hermes, pi on its own) bring their own skills and MCP servers to the server: nothing has to
+be turned on there.
 
 **Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
-50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
-was left to say why.
+50 are kept) and the report lists the files. Of the updates pi sends while a command prints, up to ten a second with
+the last 50 KB of its output, only the newest of each tool call is kept (dev88). The reason for the logs: in an xhard
+run the loop guard stopped a task and nothing was left to say why. Logs, sessions and the server log quote tasks,
+source files and command output, so `delegate` sets `~/.cache/redlite` to mode 0700, also when it is there already: no
+other user of the Mac reads them (dev88).
 
 ### dev87 (2026-12-23): the native server and an API key
 
 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) makes a server this command starts
 `redlite serve --qwen4 [BUILD] --native`, with that server's default context (131,072 on a Mac of 40 GiB or more, 65,536
 below) unless `--context` says otherwise. `--state-dir DIR`
-is passed on to it and is an error without `--native`; `--idle-unload` (or `REDLITE_DELEGATE_IDLE_UNLOAD`) is an
-error with it. A server already running on the port is used as it is; pass `--context N` when it
-runs with less than 131072, so that pi is told the right window.
+is passed on to it and is an error without `--native`; `--idle-unload` (or `REDLITE_DELEGATE_IDLE_UNLOAD`) is passed on
+too (dev88). A server already running on the port is used as it is; pass `--context N` when it
+runs with less than 131072, so that pi is told the right window. On a Mac under 40 GiB of RAM pi is told 32768 without
+`--native` (dev89), also when the running server has a larger context.
 
-`--api-key-file FILE` checks that the file exists, as `serve` does, gives pi the command `!head -n 1 FILE` (as
+`--api-key-file FILE` checks the file as `serve` does, gives pi the command `!head -n 1 FILE` (as
 `setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option.
-`delegate` never opens the file, and the health probe sends no key (`GET /health` needs none on either server). A
+In 0.11.0 `delegate` never opened the file; since dev88 it reads it once, to check that it holds one usable line, and
+it does not keep, print or send the key. The health probe sends no key (`GET /health` needs none on either server). A
 tool the model runs could still print a key file it can reach, as with any file on disk, and what it prints is in the
 event log.
 
@@ -180,7 +239,7 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
 - you plan and review, the local model writes; you edit code yourself only for a point the worker failed twice;
 - one task at a time (the server has one slot), in the background when it is long; one `--session` per piece of
   work, a new name for unrelated work;
-- `--thinking high` by default, `low` for mechanical edits, `xhigh` rarely and with a longer `--timeout`;
+- `--thinking high` by default, `low` when energy or time matters, `xhigh` rarely and with a longer `--timeout`;
 - a brief states the goal, the files to touch and not to touch, concrete acceptance criteria, the conventions it
   cannot guess, and the exact verification command it must run;
 - after every run: read the diff, run the tests yourself, check each criterion; send corrections in the same
@@ -190,11 +249,15 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
 The skill's advice on effort comes from section 9. In that one run per setting, `xhigh` passed no more tasks than
 `high`, wrote 1.7 times the tokens and took 2.2 times the wall time, and lost one task to the time limit; a planner
 that picks it for a hard problem should give the task a longer `--timeout`. `low` passed as many tasks as `high`
-with 24 % fewer tokens.
+with 24 % fewer tokens there, and with about a sixth fewer over seven runs on four builds (section 10), the number
+the skill quotes.
 
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context
-defaults to 262144, llama.cpp's; pass `--context 131072` for the native server. Then
+defaults to 262144, llama.cpp's, or to 32768 on a Mac under 40 GiB of RAM that also runs the server (a loopback
+`--host`, no `--base-url`). When that Mac has Red Lite's own server and no llama.cpp for Qwen4, it takes the native
+server's context, 131072 or 65536 under 40 GiB, and the start line it prints has `--native`; with both installed pass
+`--context 131072` for the native server (65536 under 40 GiB). Then
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
 template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
 top-p 0.8, presence penalty 1.5 with thinking off.
@@ -219,7 +282,7 @@ One way to make the key file: `mkdir -p ~/.config/redlite && (umask 077 && opens
 first line, llama-server takes every line as a key) and make the file readable by you only. It stays in a file because a key given on the command
 line (`--api-key KEY`) is visible to every user of the Mac in the process list. `--api-key-file` goes to llama-server,
 or to the native server, which then answers 401 to every request but `GET /health` that lacks `Authorization: Bearer
-KEY` (the native server also takes `x-api-key: KEY`); `--engine-args --api-key-file FILE`, the older form of the llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start.
+KEY` (the native server also takes `x-api-key: KEY`); `--engine-args --api-key-file FILE`, the older form of the llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start. llama-server (`serve --qwen4`) and `redlite-server` (`serve --native`) start there without one, and `redlite serve` prints a warning.
 
 The client sends the key as a bearer token: an OpenAI SDK takes it as its API key (`OPENAI_API_KEY`, or `api_key=`)
 and sends `Authorization: Bearer KEY` itself. For pi on the other machine, `redlite setup-pi --qwen4
@@ -235,8 +298,8 @@ Mac, offers it over HTTPS to the devices of your own tailnet (HTTPS certificates
 
 ```bash
 redlite serve --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
-# or, to have it at every login, on llama.cpp (--native is not installed as a service until dev88 B1):
-# redlite service install -- --qwen4 ista-iq3s --port 8080 --api-key-file ~/.config/redlite/api_key
+# or, to have it at every login (dev88; tested with a dry run, never installed on a Mac; without --native: llama.cpp):
+# redlite service install -- --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
 tailscale serve --bg 8080      # App Store build: /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8080
 tailscale serve status         # prints the address, https://MACHINE.TAILNET.ts.net
 ```
@@ -275,7 +338,8 @@ The catalog fetches part 1 only: ISTA-DASLab ships its n-gram table as BF16 (41.
 Swift's Q4_K_XL part 2 is the same file as unsloth's (below). When part 2 is not next to part 1,
 the launcher passes the smallest `*-00002-of-00002.gguf` under `models/qwen4/` to llama-server as `--ple`, and stops
 with a message when there is none. They get a 131072 context, the one the xhard runs used (sections 8 and 9);
-262144 was not tried with them.
+262144 was not tried with them. Below 40 GiB of RAM llama.cpp is started with at most 32768 whatever the build
+(dev89; untested there too).
 
 **The lent table is the same tensor.** Swift's published sha256 of its Q4_K_XL part 2 equals unsloth's UD-Q4_K_XL
 part 2 (11,520,258,240 bytes): the fine-tune did not change the table. On the M4 Max, unsloth's UD-Q4_K_XL and
@@ -362,6 +426,16 @@ per setting is not enough to rank anything on pass rate.
 characters it looks at the last 20,000: when they end in 6 copies of one passage back to back, it stops the run
 (exit 125) and the files stay as they are. The passage is found by its last 12 words, and two copies are the same
 when 90 % of their words are equal, so a counter may change between them. `--no-loop-guard` turns it off.
+Since dev88 the copies must also fill the last 2000 characters: a grid of zeros the model drafts is one row many
+times, and one of 16 by 16 (about 780 characters) used to stop the run when a check fell inside it. A real loop is
+found at the first check after six copies of its passage are written and fill 2000 characters: the second check
+at the latest when the passage is up to about 330 characters long. A grid from about 24 by 24 on, and a table or
+log of more than
+about 2000 characters whose lines differ in one word, can still be taken for one.
+Chinese, Japanese, Thai and other text written without spaces is compared by character (dev88; a loop in it was never
+found before). A loop in one long run of Latin characters or digits without any space is not found.
+The 12 words a passage is found by must match exactly: a loop with a counter that is new in every copy is found only
+at a check where the counter is not among them, and never when its passage is 12 words or shorter.
 
 The first rule counted any run of 12 words that occurred 6 times in those 20,000 characters. Measured on the event
 logs kept from the evaluation runs (47 reasoning blocks of 4000 characters or more: xhard r1 of three files and the
@@ -381,11 +455,20 @@ no reasoning text at all.
 **Tool-call timeout.** pi 1.3.0 has no default timeout for its bash tool (the model may pass one per call; no
 setting or environment variable sets a default). In the speculation sweep's no-MTP run one task sat at the 900 s
 limit after a single tool call whose command never returned. The worker follows pi's `tool_execution_start` and
-`tool_execution_end` events: a call still open after `--tool-timeout` seconds (default 600) has every process below
-pi killed with its process group (pi starts each command in a group of its own), so the call returns an error and
-the model goes on; the report counts it. If the call has not ended 30 s after the kill, the run stops with exit 126.
-Known limit: the kill takes every process below pi, not only the timed-out call's. Tested with fake pi scripts
-only.
+`tool_execution_end` events: a call still open at its limit has every process below pi killed with its process group
+(pi starts each command in a group of its own), so the call returns an error and the model goes on; the report counts
+it. With `--tool-timeout S` the limit is S seconds for every call, and 0 is no limit. Without it (dev89) each attempt
+takes the limit from the time it has left: a quarter of it, at most 600 s; a call that carries a `timeout` of its own
+gets the longer of the two, at most half of the time left. If the call has not ended 30 s after the kill, the run
+stops with exit 126. Known limit: the kill takes every process below pi, not only the timed-out call's.
+When there is a limit, the worker is told (dev89): the user prompt of every attempt, the review's and the fix's too,
+says what it is and that a command killed by it shows exit code 137.
+
+**A stop that pi does not obey (dev88).** Every stop (time limit, hung tool call, loop guard, a signal to `delegate`)
+is a SIGTERM to pi; when pi is still there 5 s later, the processes below it and pi itself are killed. pi 1.3.0 cannot
+end on SIGTERM while its `read` tool waits on a FIFO, and `delegate` used to wait for it without limit. Once pi has
+exited, `delegate` waits at most a few seconds for the end of its output: a process pi left behind can hold it open.
+One in pi's own process group is killed then; one in a session of its own goes on.
 
 **An answer cut at the output limit (dev87).** pi asks the server for at most 32,768 tokens per answer (a quarter of
 the context, at most that) and ends the run when an answer reaches it, with whatever tool call was being written left
@@ -625,6 +708,11 @@ here, which keeps it the slowest of the three on code.
 redlite serve --qwen4 --port 8080 --idle-unload 600     # the model leaves memory after 10 minutes without a request
 ```
 
+The native server has the option too (dev88; `serve --qwen4 --native --idle-unload SECONDS`). With `--state-dir DIR` it
+saves the conversation before it unloads and restores it for the next turn; without it the next turn reads everything
+again. Its numbers, and what is not measured about repeated load cycles, are in
+[REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md), B1. The rest of this section is about llama-server.
+
 `--idle-unload SECONDS` passes `--sleep-idle-seconds SECONDS` to llama-server (not passed by default). Measured with
 that llama-server option set to 45 s through `--engine-args`, before the launcher had the option, on the M4 Max at a
 131072 context with MTP, 12:32 to 12:36 on the 100 W charger, by a small script: two requests of an 8-token
@@ -744,8 +832,9 @@ four efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are t
 `POST /v1/messages`, the Anthropic Messages endpoint (no images, no token counting; tried with one Claude Code task only,
 no Anthropic SDK client; [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md)). `redlite delegate` finds a running server
 on its port, and from 0.11.0 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) starts this one itself
-(section 1). With `--native` the window it tells pi is the native server's default; without it 131072, so pass
-`--context` when a running native server has less (for pi by hand, `redlite setup-pi --qwen4 --context 131072`).
+(section 1). With `--native` the window it tells pi is the native server's default; without it 131072 (32768 on a
+Mac under 40 GiB of RAM), so pass `--context` when a running native server has another one (for pi by hand,
+`redlite setup-pi --qwen4 --context 131072`, or 65536 there).
 
 The launcher's defaults from 0.11.0 on a Mac of 40 GiB or more: a 131,072 context (65,536 before, and still below 40 GiB,
 [REDLITE_DEV87_CONTEXT.md](REDLITE_DEV87_CONTEXT.md)), 18432 MiB of expert cache, and MTP with two drafts behind a
@@ -753,7 +842,7 @@ first-draft gate (`--mtp-depth 2 --mtp-pmin1 0.7`; one draft before; the same id
 --mtp-pmin1 0` restores one draft and `--context 65536` the old window; `--cache-mib`, `--batch` (2048 prompt tokens per
 chunk, 512 before) and `--no-mtp` change the others. `--state-dir DIR` keeps session state on disk
 ([REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md)); `--kv f16` is opt-in and not parity-exact (the default is float32).
-`--idle-unload` is refused (the native server keeps the model loaded). `--engine-args` passes the rest to
+`--idle-unload SECONDS` works here too (dev88, section 9). `--engine-args` passes the rest to
 `redlite-qwen4-server`, which takes only its own options (`redlite-qwen4-server --help`): the request defaults
 `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--presence-penalty` and `--frequency-penalty`;
 `--mtp`, `--mtp-depth`, `--mtp-pmin`, `--mtp-pmin1`, `--state-dir`, `--state-max-mib`, `--kv`, `--queue`, `--no-reuse`,
@@ -810,9 +899,11 @@ behind it); the native server is the choice when the run should not depend on a 
   retries and self review (section 9) ran once per setting on one build and rank no setting either, and the seven
   `low` runs on four builds (section 10) do not rank `low` against `high`: two runs of one setting on one build
   differed by four tasks.
-- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The retries have not
-  acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
-  a real loop: in the second xhard run and in sections 9 and 10 it stopped nothing in 150 tasks.
+- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts, and the first two also once
+  with pi 1.3.0 against a scripted stand-in for the server (2026-12-27: a FIFO read ended by the time limit and by
+  the tool timeout, a written loop in English and in Chinese stopped, a drafted 16 by 16 grid let through). The
+  retries have not acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's
+  rule has not met a real loop: in the second xhard run and in sections 9 and 10 it stopped nothing in 150 tasks.
 - The `claude` driver was smoke-tested on one task; its full xhard run is invalid (the supervisor's account had
   reached its usage limit), and a later run of three xhard tasks passed 3 of 3 (section 9). That is one run of three
   tasks, each of which plain `delegate` also passed in some run: the supervised comparison is not measured. The `delegate` driver ran the xhard suite
@@ -841,7 +932,7 @@ behind it); the native server is the choice when the run should not depend on a 
 - Section 10's six night runs used one charger whose reading fell from 100 W to 70 W while the battery drained; their
   wall time and GPU energy from SWIFT-Q4_K_XL r1 on may be power-limited, and against section 8's `high` runs they
   mix effort and power level. Only their pass counts and tokens written compare with `high`.
-- `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
+- With llama-server, `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
   same llama-server option through `--engine-args`, with the model files in the file cache; a reload from the SSD,
   the cost of a dropped KV cache and a sleeping server found by `redlite delegate` are not measured.
 - `redlite delegate --build` and `--idle-unload` are tested by the command line of the server they start

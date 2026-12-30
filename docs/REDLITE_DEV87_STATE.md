@@ -1,6 +1,7 @@
 # Red Lite dev87: the Qwen4 session state on disk
 
-Status: **checked** on the Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-22, ISTA IQ3_S. Not released.
+Status: **checked** on the Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-22, ISTA IQ3_S; released in 0.11.0. The dev88
+changes below (2026-12-27, macOS 27.3.1) are not released.
 
 `redlite-qwen4-server` keeps one live state. A prompt that extends it, or the last prompt (the mark), is cheap; a second
 conversation or a restart re-read the whole prompt, and an agent client sends about 13,000 tokens of system prompt and
@@ -32,24 +33,40 @@ reset), a flipped payload byte (hash), a header of another model and the other M
 ## The file
 
 The store is `redlite_native_statecache.c` of dev43, now with a generic part (`rl_statekey`, `rl_statecache_find` /
-`_open` / `_create` / `_commit` / `_trim`) that the Qwen3 engine path uses too: `DIR/<model tag>-<ids hash>.rlst`, header
-(magic `RLSTQ4V1`, model tag, build tag, chunk, ids, vocabulary, extra word = `hc * hidden` under `--mtp`, payload bytes),
-the ids, the state stream, the host floats. The model tag hashes the two file sizes (model and n-gram table) and the
-shape; the build tag changes with every build of the server; the chunk is `--batch`. A file that does not match, or whose
-length is not the header's, is ignored; one that fails to load is deleted. Every size is checked against the header and
-the file length before it is used. `--state-max-mib` (default 8192) trims the directory, least recently used first.
+`_open` / `_create` / `_commit` / `_trim`) that the Qwen3 engine path uses too: `DIR/<model tag>-<ids hash>.rlst`,
+header (magic `RLSTQ4V1`, model tag, build tag, chunk, ids, vocabulary, extra word = `hc * hidden` under `--mtp`,
+payload bytes), the ids, the state stream, the host floats. The model tag hashes the two file sizes (model and n-gram
+table) and the shape; the build tag changes with every build of the server; the chunk is `--batch`. A file that does
+not match, or whose length is not the header's, is not restored; one that fails to load is deleted. Every size is
+checked against the header and the file length before it is used. `--state-max-mib` (default 8192) trims the
+directory, least recently used first.
+
+Three rules changed in dev88 (findings Q0 to Q2 and Q4 of [REDLITE_DEV88_REVIEW.md](REDLITE_DEV88_REVIEW.md)):
+
+- **An old file under a checkpoint's name is replaced.** The name holds only the model tag and the hash of the ids, so
+  after an upgrade, or with another `--batch` or `--mtp`, the old file has the name of the new checkpoint. It used to
+  count as stored: that prompt was neither restored nor stored again until the size limit removed the file. Now
+  `rl_statecache_has` reads the header, the length and the ids, and only a file where all three fit counts as stored.
+  The state itself is not read there: a damaged one is found, and the file deleted, when it is restored. The build
+  tag, the chunk and `--mtp` are still not in the name, so two servers with different settings on one folder replace
+  each other's files for the same prompt: give each its own folder.
+- **The table's size is in the tag without `--ple` too.** For a build whose table is its own part 2, the server names
+  that file itself; before, part 1's size was hashed twice. The checkpoints of such a build have a new name once.
+- **A checkpoint above `--state-max-mib` is not written** and removes no other; the log says so once per process. What
+  a killed write left (`*.rlst.PID.tmp`) is removed when no process has that pid any more: when a server opens the
+  folder and after each checkpoint. The size limit is applied at the start of the server too.
 
 ## When
 
 - A request whose prompt neither extends the live state nor returns to the mark looks in the store for the longest prefix
   strictly shorter than the prompt (the last token's logits come from the prefill), loads it and prefills the rest.
-- That prefill stores two checkpoints (skipped when the file exists): at the largest position on the grid at or before
-  the **first user turn** (system prompt and tools: a new task with the same system prompt and tools hits it) and at the
-  largest position on the grid before the end. The grid is 512 tokens (the chunk, when `--batch` is smaller): since the
-  default chunk became 2048 ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)) the grid no longer is the chunk, so a system
-  prompt shorter than 2048 tokens keeps its checkpoint. A chunk ends at each checkpoint position, with or without
-  `--state-dir`, and only from a start on the grid (0 or a restored checkpoint): a restored run, the run that stored
-  and a cold run on a server without the store ingest the same chunks.
+- That prefill stores two checkpoints (one that is there and valid is not written again): at the largest position on
+  the grid at or before the **first user turn** (system prompt and tools: a new task with the same system prompt and
+  tools hits it) and at the largest position on the grid before the end. The grid is 512 tokens (the chunk, when
+  `--batch` is smaller): since the default chunk became 2048 ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)) the grid no
+  longer is the chunk, so a system prompt shorter than 2048 tokens keeps its checkpoint. A chunk ends at each
+  checkpoint position, with or without `--state-dir`, and only from a start on the grid (0 or a restored checkpoint):
+  a restored run, the run that stored and a cold run on a server without the store ingest the same chunks.
 - The first user turn is found in the ids: the first `<|im_start|>` followed by `user`. Control tokens come only from the
   template (message text, tool results and the system prompt are encoded as data since the data-spans change), so no
   second render and no search in the text is needed, and a "user" line inside the system prompt cannot match.
@@ -84,6 +101,15 @@ the restored state would not be the cold one; that needs a float16 cache first (
 - `qwen4_metal_check.sh MODEL` at `REDLITE_QWEN4_CACHE_MIB=18432`: every line OK (decode, four prefill sizes, greedy chat, MTP verify at depth 1 and 2, `--mtp` and `--mtp-depth 2` text).
 - `make test` (206 pass). The Qwen3 server's `--state-dir` path now runs on the shared store code: `server_check.py --state-restart` on the IQ2_XXS file, `SERVER STATE CHECK: YES` (4096 of 4212 tokens restored, identical answer).
 
+The dev88 changes, on the same Mac (macOS 27.3.1, 2026-12-27): `--state --mtp` again `QWEN4 STATE CHECK: YES`. The
+check now also gives B's end checkpoint another build tag and plants a killed write's file before the second server
+starts: the first is replaced when B is asked again, the second is gone when the server listens. The server from
+before the change fails those two lines only. By hand, on a folder the server from before the change had filled at
+`--batch 512`: that server at `--batch 1024` read a 2,817-token prompt cold twice and stored nothing; the new one at
+`--batch 1024` replaced the file at the first request (2,560 tokens) and restored it at the second.
+`redlite-statecache-offline-test` checks the first and the third rule without a model. Of the second, the name of part
+2 is tested in `redlite-qwen4-offline-test`; that its size enters the tag was read in the code, no test pins it.
+
 ## Privacy of the directory
 
 A checkpoint holds the ids of the prompt it was taken from (the conversation's text) and the state computed from them.
@@ -97,7 +123,10 @@ refuses to start; the Qwen3 server and `redlite-generate`, which share the store
 - Checkpoints are written only by a prefill that starts from nothing or from a restored checkpoint, as dev43; a long
   conversation that grows through the in-memory reuse stores nothing after its first prompt.
 - A file is valid for one build of the server (the build tag), one chunk size, one n-gram table and MTP on or off.
-- No checkpoint off the 512-token grid, none for a prompt shorter than 512 tokens, nothing at the end of an answer.
+- No checkpoint off the 512-token grid, none for a prompt shorter than 512 tokens, nothing at the end of an answer. Since
+  dev88 `--idle-unload` is the exception: at an unload the end of the conversation and the end of the last prompt are
+  stored wherever they are, and what is read after such a restore is not cut into a cold run's chunks
+  ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md), B1).
 - Not measured: 24 GiB Macs, depth 2 with `--state-dir` (the checkpoint is taken at prefill, before any draft), a store on
   a slow disk, the Qwen4 server under `redlite delegate`.
 - The size is the float32 cache's; see above for the one reduction proposed.

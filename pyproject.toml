@@ -3,11 +3,11 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dwarfstar-red-lite"
-version = "0.11.0"
+name = "red-lite"
+version = "0.12.0"
 description = "Apple-Silicon-first native runtime and validation tools for Qwen3-Next MoE inference"
 requires-python = ">=3.10"
-authors = [{name = "DwarfStar Red Lite contributors"}]
+authors = [{name = "Red Lite contributors"}]
 license = {text = "MIT"}
 readme = "README.md"
 

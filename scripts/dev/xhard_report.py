@@ -5,11 +5,14 @@
 
 Files are named xhard_NAME_EFFORT_DRIVER_rRUN.json; runs of one (NAME, EFFORT, DRIVER) share a row. Prints a
 summary table (tasks passed and hidden-test score per run, wall time, tokens written, GPU energy, stops) and a
-per-task table of scores, both as Markdown. dev88: when a record has a planner's usage (--driver claude) a third table
-gives it; a file with a FILE.limit beside it (a usage limit stopped that run) is left out.
+per-task table of scores, both as Markdown. dev89: the summary counts the tasks that ran into the time limit with a
+full score, and when two runs name their failed hidden cases a table says how often each one failed. dev88: when a
+record has a planner's usage (--driver claude) one more table gives it; a file with a FILE.limit beside it (a usage
+limit stopped that run) is left out.
 """
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 
@@ -19,12 +22,14 @@ def parse(path: Path):
 
 
 def summary(runs: dict) -> list[str]:
-    out = ["| file | effort | driver | passed per run | hidden tests | wall min | tokens written (K) | GPU kJ | stops |",
-           "|---|---|---|---|---:|---:|---:|---:|---|"]
+    out = ["| file | effort | driver | passed per run | full score, over time | hidden tests | wall min | tokens written (K) "
+           "| GPU kJ | stops |", "|---|---|---|---|---:|---:|---:|---:|---:|---|"]
     for (name, effort, driver), by_run in sorted(runs.items()):
-        passed, score, wall, toks, kj, stops = [], [], [], [], [], []
+        passed, late, score, wall, toks, kj, stops = [], [], [], [], [], [], []
         for _, tasks in sorted(by_run.items()):
             passed.append(f"{sum(bool(t['pass']) for t in tasks)}/{len(tasks)}")
+            late.append(str(sum(t.get("problems") == ["timed out"] and bool(t.get("score")) and t["score"][0] == t["score"][1]
+                                for t in tasks)))
             got, of = (sum(t["score"][i] for t in tasks if t.get("score")) for i in (0, 1))
             score.append(f"{100 * got / of:.1f} %" if of else "-")
             wall.append(f"{sum(t['wall_s'] for t in tasks) / 60:.0f}")
@@ -32,7 +37,7 @@ def summary(runs: dict) -> list[str]:
             kj.append(f"{sum(t.get('gpu_j') or 0 for t in tasks) / 1000:.0f}" if any("gpu_j" in t for t in tasks) else "-")
             stops += [f"{t['id']}: {t['stopped']}" for t in tasks if t.get("stopped")]
             stops += [f"{t['id']}: retried ({', '.join(t['retried'])})" for t in tasks if t.get("retried")]
-        cells = [name, effort, driver] + [", ".join(c) for c in (passed, score, wall, toks, kj)] + ["; ".join(stops) or "none"]
+        cells = [name, effort, driver] + [", ".join(c) for c in (passed, late, score, wall, toks, kj)] + ["; ".join(stops) or "none"]
         out.append("| " + " | ".join(cells) + " |")
     return out
 
@@ -50,6 +55,28 @@ def per_task(runs: dict) -> list[str]:
                 cell.append("-" if t is None else f"{t['score'][0]}/{t['score'][1]}" if t.get("score") else "pass" if t["pass"] else "FAIL")
             row.append(", ".join(cell))
         out.append(f"| {i} | " + " | ".join(row) + " |")
+    return out
+
+
+def failed_cases(runs: dict) -> list[str]:
+    """dev89: how often each hidden case failed; nothing until two runs name their failed cases."""
+    if sum(any("failed_cases" in t for t in tasks) for by_run in runs.values() for tasks in by_run.values()) < 2:
+        return []
+    keys = sorted(runs)
+    records = [[t for tasks in runs[k].values() for t in tasks] for k in keys]
+    fails: dict = {}   # (task, case) -> times it failed, per column
+    for column, mine in enumerate(records):
+        for t in mine:
+            for name, _ in t.get("failed_cases", []):
+                fails.setdefault((t["id"], name), [0] * len(keys))[column] += 1
+    held = [Counter(t["id"] for t in mine) for mine in records]
+    rows = sorted(fails.items(), key=lambda row: (-sum(row[1]), row[0]))
+    out = ["| task | case | " + " | ".join(f"{n} {e} {d}" for n, e, d in keys) + " |", "|---|---|" + "---|" * len(keys)]
+    for (task, name), counts in rows[:40]:
+        out.append(f"| {task} | {name} | " + " | ".join(f"{k}/{h[task]}" if h[task] else "-"
+                                                       for k, h in zip(counts, held)) + " |")
+    if len(rows) > 40:
+        out.append(f"... and {len(rows) - 40} more")
     return out
 
 
@@ -90,8 +117,8 @@ def main(argv: list[str]) -> int:
     if not runs:
         print(__doc__)
         return 2
-    third = planner(runs)
-    print("\n".join(summary(runs) + [""] + per_task(runs) + ([""] + third if third else [])))
+    tables = [summary(runs), per_task(runs), failed_cases(runs), planner(runs)]
+    print("\n\n".join("\n".join(t) for t in tables if t))
     return 0
 
 

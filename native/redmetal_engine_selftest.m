@@ -15,7 +15,8 @@
  *     logit tie, the residency lookup and the miss that raises the early-out flag;
  *   - the dev26 split-K decode attention (attn_gqa_split + attn_gqa_merge) and the single-threadgroup
  *     attn_gqa, against a double-precision CPU GQA with the sigmoid output gate, across block edges.
- * No GGUF is read.
+ *   - dev88: rl_engine_open on a synthetic one-layer GGUF refuses a prefill chunk above one expert plan.
+ * No model is read.
  */
 
 #import <Foundation/Foundation.h>
@@ -348,7 +349,10 @@ static int st_experts(uint32_t *cases, double *worst, char *error, size_t cap) {
         ok = f && fwrite(blob, 1u, (size_t)K * triplet, f) == (size_t)K * triplet;
         if (f) fclose(f);
         if (!ok) { snprintf(error, cap, "expert self-test: cannot write %s", path); free(blob); break; }
+        redmetal_open_times_clear();
+        const double t0 = rl_engine_now_ms();
         pool = redmetal_topk_pool_create(path, (uint64_t)K * slot, slot, 1u, tables.iq2_xs, RL_IQ2_XS_GRID_COUNT, tables.iq1_m, RL_IQ1_M_GRID_COUNT);
+        if (pool) redmetal_open_times_print(rl_engine_now_ms() - t0);
         uint32_t slots[K];
         uint64_t gb[K], db[K];
         for (uint32_t e = 0; ok && pool && e < K; ++e) {
@@ -558,7 +562,75 @@ int rl_metal_kernel_bench(char *report, size_t report_cap, char *error, size_t c
     }
 }
 
+/* dev88: the smallest file rl_engine_open takes: one attention layer, sixteen IQ2_XS experts, every weight zero */
+static void st_str(FILE *f, const char *v) { const uint64_t n = strlen(v); fwrite(&n, 8, 1, f); fwrite(v, 1, n, f); }
+static void st_kv(FILE *f, const char *key, uint32_t type, const void *v) { st_str(f, key); fwrite(&type, 4, 1, f); fwrite(v, 4, 1, f); }
+static int st_write_model(const char *path) {
+    enum { H = 256, F = 256, NE = 16, HEADS = 2, HD = 32, SH = 64, VOCAB = 4 };
+    static const struct { const char *key; uint32_t v; } kv[] = {
+        {"block_count", 1}, {"embedding_length", H}, {"attention.head_count", HEADS}, {"attention.head_count_kv", 1},
+        {"attention.key_length", HD}, {"attention.value_length", HD}, {"rope.dimension_count", HD}, {"expert_count", NE},
+        {"expert_used_count", 10}, {"expert_feed_forward_length", F}, {"expert_shared_feed_forward_length", SH},
+        {"ssm.conv_kernel", 4}, {"ssm.state_size", 32}, {"ssm.group_count", 1}, {"ssm.time_step_rank", 2}, {"ssm.inner_size", 64} };
+    static const struct { const char *name; uint32_t type; uint64_t d[3]; } t[] = {
+        {"token_embd.weight", 0, {H, VOCAB, 0}}, {"output_norm.weight", 0, {H, 0, 0}}, {"output.weight", 0, {H, VOCAB, 0}},
+        {"blk.0.attn_norm.weight", 0, {H, 0, 0}}, {"blk.0.post_attention_norm.weight", 0, {H, 0, 0}},
+        {"blk.0.attn_q.weight", 0, {H, 2 * HEADS * HD, 0}}, {"blk.0.attn_k.weight", 0, {H, HD, 0}}, {"blk.0.attn_v.weight", 0, {H, HD, 0}},
+        {"blk.0.attn_q_norm.weight", 0, {HD, 0, 0}}, {"blk.0.attn_k_norm.weight", 0, {HD, 0, 0}}, {"blk.0.attn_output.weight", 0, {HEADS * HD, H, 0}},
+        {"blk.0.ffn_gate_inp.weight", 0, {H, NE, 0}}, {"blk.0.ffn_gate_inp_shexp.weight", 0, {H, 0, 0}},
+        {"blk.0.ffn_gate_shexp.weight", 0, {H, SH, 0}}, {"blk.0.ffn_up_shexp.weight", 0, {H, SH, 0}}, {"blk.0.ffn_down_shexp.weight", 0, {SH, H, 0}},
+        {"blk.0.ffn_gate_exps.weight", 17, {H, F, NE}}, {"blk.0.ffn_up_exps.weight", 17, {H, F, NE}}, {"blk.0.ffn_down_exps.weight", 17, {F, H, NE}} };
+    const uint64_t nt = sizeof(t) / sizeof(t[0]), nkv = sizeof(kv) / sizeof(kv[0]), vocab = VOCAB;
+    const uint32_t version = 3u, u32 = 4u, f32 = 6u, str = 8u, arr = 9u;
+    const float eps = 1e-6f, base = 1e6f;
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    fwrite("GGUF", 1, 4, f); fwrite(&version, 4, 1, f); fwrite(&nt, 8, 1, f);
+    { const uint64_t n = nkv + 4u; fwrite(&n, 8, 1, f); }
+    st_str(f, "general.architecture"); fwrite(&str, 4, 1, f); st_str(f, "qwen3next");
+    for (size_t i = 0; i < nkv; ++i) { char key[96]; snprintf(key, sizeof(key), "qwen3next.%s", kv[i].key); st_kv(f, key, u32, &kv[i].v); }
+    st_kv(f, "qwen3next.attention.layer_norm_rms_epsilon", f32, &eps); st_kv(f, "qwen3next.rope.freq_base", f32, &base);
+    st_str(f, "tokenizer.ggml.tokens"); fwrite(&arr, 4, 1, f); fwrite(&str, 4, 1, f); fwrite(&vocab, 8, 1, f);
+    for (int i = 0; i < VOCAB; ++i) { const char tok[2] = {(char)('a' + i), 0}; st_str(f, tok); }
+    uint64_t at = 0;
+    for (size_t i = 0; i < nt; ++i) {
+        const uint32_t dims = t[i].d[2] ? 3u : t[i].d[1] ? 2u : 1u;
+        st_str(f, t[i].name); fwrite(&dims, 4, 1, f); fwrite(t[i].d, 8, dims, f); fwrite(&t[i].type, 4, 1, f); fwrite(&at, 8, 1, f);
+        const uint64_t rows = (dims > 1u ? t[i].d[1] : 1u) * (dims > 2u ? t[i].d[2] : 1u);
+        at += (rows * (t[i].type == 17u ? t[i].d[0] / 256u * 74u : t[i].d[0] * 4u) + 31u) & ~31ull;
+    }
+    const off_t data = (ftello(f) + 31) & ~(off_t)31;
+    const int ok = fflush(f) == 0 && ftruncate(fileno(f), data + (off_t)at) == 0;
+    return fclose(f) == 0 && ok;
+}
+
+/* dev88: a prefill chunk whose (expert, token) pairs one expert plan cannot hold is refused at the open; the largest one opens */
+static int st_batch_limit(char *error, size_t cap) {
+    static const struct { uint32_t top_k, batch; const char *want; } cases[] = {
+        {0u, 3277u, "--batch 3277: at most 3276 (32768 / top-k)"}, {0u, 3276u, NULL},
+        {0u, UINT32_MAX, "--batch 4294967295: at most 3276 (32768 / top-k)"},
+        {8u, 4097u, "--batch 4097: at most 4096 (32768 / top-k)"}, {8u, 4096u, NULL} };
+    char path[512];
+    snprintf(path, sizeof(path), "%s/redlite-engine-selftest-%d.gguf", NSTemporaryDirectory().UTF8String ?: "/tmp", (int)getpid());
+    int ok = st_write_model(path);
+    if (!ok) snprintf(error, cap, "batch limit: cannot write %s", path);
+    for (size_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        rl_engine_config cfg;
+        rl_engine_config_default(&cfg);
+        cfg.enable_cpu = 0; cfg.enable_gpu = 1; cfg.cache_mib = 4u; cfg.context = 64u;
+        cfg.top_k = cases[i].top_k; cfg.prefill_batch = cases[i].batch;
+        char got[512] = {0};
+        rl_engine *e = rl_engine_open(path, &cfg, got, sizeof(got));
+        ok = cases[i].want ? !e && strcmp(got, cases[i].want) == 0 : e != NULL;
+        if (!ok) snprintf(error, cap, "prefill batch %u: %s, expected %s", cases[i].batch, e ? "the engine opened" : got, cases[i].want ? cases[i].want : "an open engine");
+        if (e) rl_engine_close(e);
+    }
+    unlink(path);
+    return ok;
+}
+
 int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_t cap) {
+    setenv("RL_METAL_MEMO", "1", 0);   /* dev89: the pools of the expert cases keep what they compile (redmetal_memo.h) */
     @autoreleasepool {
         rl_metal_engine *m = (rl_metal_engine *)calloc(1, sizeof(*m));
         if (!m) { snprintf(error, cap, "self-test allocation failed"); return 0; }
@@ -605,6 +677,7 @@ int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_
             if (!st_route(m, &route_cases, error, cap)) goto out;
             if (!st_attention(m, &attn_cases, &attn_worst, error, cap)) goto out;
             if (!st_experts(&expert_cases, &expert_worst, error, cap)) goto out;
+            if (!st_batch_limit(error, cap)) goto out;
             snprintf(report, report_cap,
                 "rows/rows2 vs CPU row dot: %u shapes x 2 kernels OK (worst relative error F32 %.2e Q4_K %.2e Q6_K %.2e IQ2_XXS %.2e\n"
                 "                           IQ3_XXS %.2e IQ3_S %.2e IQ2_S %.2e IQ4_XS %.2e Q5_K %.2e)\n"
@@ -612,7 +685,8 @@ int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_
                 "rl_copy_f32           : OK\n"
                 "rl_route vs CPU router: %u cases OK (ids, weights, slots, ties, miss -> early-out flag)\n"
                 "decode attention      : %u lengths x 4 kernels OK vs double GQA (split-K + merge, single group; worst abs %.2e)\n"
-                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS; worst relative %.2e)",
+                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS; worst relative %.2e)\n"
+                "prefill chunk limit   : OK (one expert plan holds 32768 / top-k tokens; a larger --batch is refused at the open)",
                 shapes, worst[0], worst[1], worst[2], worst[3], worst[4], worst[5], worst[6], worst[7], worst[8], route_cases, attn_cases, attn_worst,
                 expert_cases, expert_worst);
         }
