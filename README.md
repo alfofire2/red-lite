@@ -679,7 +679,9 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 
 ## Problems?
 
-Open an [issue](https://github.com/alfofire2/red-lite/issues) and include:
+Open an [issue](https://github.com/alfofire2/red-lite/issues), or a
+[hardware report](https://github.com/alfofire2/red-lite/issues/new?template=hardware-report.yml) for a Mac the project
+has not tested. Security problems: [SECURITY.md](SECURITY.md). Include:
 
 - the output of `redlite doctor`: Mac model, chip, RAM, macOS version, GPU limit and which binaries were found;
 - the command you ran and its full output;
