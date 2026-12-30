@@ -14,9 +14,9 @@
 - Branch from `main`.
 - One topic per pull request.
 - No new dependency in `redlite/`.
-- For the native runtime llama.cpp is an oracle only: its code is never copied or linked into a Red Lite binary. The
-  launcher runs it as a separate program. Some of its data tables are copied. Third-party attribution is in
-  [NOTICE.md](NOTICE.md).
+- For the native runtime llama.cpp is an oracle only: it is never linked into a runtime binary (the development tools
+  in `scripts/dev/ref_llama/` do link it), and none of its engine code is copied. The launcher runs it as a separate
+  program. Some of its data tables are copied or adapted. Third-party attribution is in [NOTICE.md](NOTICE.md).
 
 ## The honesty rule
 
