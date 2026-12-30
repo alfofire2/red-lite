@@ -1,0 +1,861 @@
+{
+ "id": "dev90-qwen4-files",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "date": "2026-12-30",
+ "commit": "7110c6a (native runtime and server); llama.cpp 3a4d304 for the KL divergence",
+ "source": "docs/REDLITE_DEV90_QWEN4_FILES.md",
+ "files": {
+  "ISTA-IQ3_S": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF, IQ3_S",
+  "ISTA-Q3_K_XL": "the same repository, Q3_K_XL",
+  "UD-IQ3_XXS": "unsloth/Qwen4-35B-A3B-GGUF, UD-IQ3_XXS",
+  "UD-IQ3_S": "the same repository, UD-IQ3_S",
+  "H7": "alfodaniello/Qwen4-35B-A3B-RedLite-GGUF",
+  "size_gb": {
+   "ISTA-IQ3_S": 16.61,
+   "H7": 16.61,
+   "UD-IQ3_XXS": 17.3,
+   "UD-IQ3_S": 18.37,
+   "ISTA-Q3_K_XL": 18.77
+  }
+ },
+ "kld": {
+  "reference": "unsloth Q8_0 (part 1 38.23 GB)",
+  "client": "llama-perplexity --kl-divergence on Metal, changed to parse chat markers, chunks of 512 tokens",
+  "ratio": "geometric mean over the chunks of a file's divergence divided by the other's; closer_chunks: chunks where it is lower",
+  "texts": {
+   "dev": "67 chunks, code, docs and agent sessions; every choice was made on it",
+   "test": "101 chunks of the same kinds, other files and sessions (its agent sessions were written by UD-Q4_K_XL)",
+   "prose": "51 chunks, Italian and English"
+  },
+  "results": {
+   "test": {
+    "ISTA-IQ3_S": {
+     "mean": 0.1128
+    },
+    "H7": {
+     "mean": 0.0887,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.822,
+      "t": -11.2,
+      "closer_chunks": 90,
+      "chunks": 101
+     }
+    },
+    "UD-IQ3_XXS": {
+     "mean": 0.0807,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.708,
+      "t": -13.8,
+      "closer_chunks": 94,
+      "chunks": 101
+     },
+     "vs_H7": {
+      "ratio": 0.862,
+      "t": -6.4,
+      "closer_chunks": 77,
+      "chunks": 101
+     }
+    },
+    "UD-IQ3_S": {
+     "mean": 0.0687,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.615,
+      "t": -18.7,
+      "closer_chunks": 100,
+      "chunks": 101
+     },
+     "vs_H7": {
+      "ratio": 0.748,
+      "t": -13.6,
+      "closer_chunks": 94,
+      "chunks": 101
+     }
+    },
+    "ISTA-Q3_K_XL": {
+     "mean": 0.0839,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.753,
+      "t": -11.5,
+      "closer_chunks": 87,
+      "chunks": 101
+     },
+     "vs_H7": {
+      "ratio": 0.917,
+      "t": -3.8,
+      "closer_chunks": 67,
+      "chunks": 101
+     }
+    }
+   },
+   "prose": {
+    "ISTA-IQ3_S": {
+     "mean": 0.1179
+    },
+    "H7": {
+     "mean": 0.0946,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.809,
+      "t": -12.1,
+      "closer_chunks": 49,
+      "chunks": 51
+     }
+    },
+    "UD-IQ3_XXS": {
+     "mean": 0.0799,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.682,
+      "t": -20.8,
+      "closer_chunks": 51,
+      "chunks": 51
+     },
+     "vs_H7": {
+      "ratio": 0.843,
+      "t": -10.0,
+      "closer_chunks": 48,
+      "chunks": 51
+     }
+    }
+   },
+   "dev": {
+    "ISTA-IQ3_S": {
+     "mean": 0.2566
+    },
+    "H7": {
+     "mean": 0.2072,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.844,
+      "t": -8.6,
+      "closer_chunks": 61,
+      "chunks": 67
+     }
+    },
+    "UD-IQ3_XXS": {
+     "mean": 0.1846,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.709,
+      "t": -13.7,
+      "closer_chunks": 65,
+      "chunks": 67
+     },
+     "vs_H7": {
+      "ratio": 0.84,
+      "t": -7.8,
+      "closer_chunks": 58,
+      "chunks": 67
+     }
+    },
+    "UD-IQ3_S": {
+     "mean": 0.1785,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.637,
+      "t": -17.7,
+      "closer_chunks": 66,
+      "chunks": 67
+     },
+     "vs_H7": {
+      "ratio": 0.755,
+      "t": -12.0,
+      "closer_chunks": 63,
+      "chunks": 67
+     }
+    },
+    "ISTA-Q3_K_XL": {
+     "mean": 0.2016,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.77,
+      "t": -10.3,
+      "closer_chunks": 61,
+      "chunks": 67
+     },
+     "vs_H7": {
+      "ratio": 0.913,
+      "t": -3.5,
+      "closer_chunks": 46,
+      "chunks": 67
+     }
+    },
+    "UD-Q4_K_XL": {
+     "mean": 0.1318,
+     "vs_ISTA-IQ3_S": {
+      "ratio": 0.359,
+      "t": -20.0,
+      "closer_chunks": 67,
+      "chunks": 67
+     },
+     "vs_H7": {
+      "ratio": 0.425,
+      "t": -16.0,
+      "closer_chunks": 67,
+      "chunks": 67
+     }
+    }
+   }
+  }
+ },
+ "importance_matrix": {
+  "note": "our own experts at ISTA IQ3_S's types, quantized from Q8_0 with three matrices (dev)",
+  "results": {
+   "A_unsloth": {
+    "mean": 0.3124,
+    "vs_ISTA-IQ3_S": {
+     "ratio": 1.418,
+     "t": 11.5,
+     "closer_chunks": 3,
+     "chunks": 67
+    }
+   },
+   "A_code": {
+    "mean": 0.3071,
+    "vs_ISTA-IQ3_S": {
+     "ratio": 1.41,
+     "t": 10.1,
+     "closer_chunks": 3,
+     "chunks": 67
+    },
+    "vs_A_unsloth": {
+     "ratio": 0.994,
+     "t": -0.3,
+     "closer_chunks": 34,
+     "chunks": 67
+    }
+   },
+   "A_mix": {
+    "mean": 0.3153,
+    "vs_ISTA-IQ3_S": {
+     "ratio": 1.401,
+     "t": 11.1,
+     "closer_chunks": 4,
+     "chunks": 67
+    },
+    "vs_A_unsloth": {
+     "ratio": 0.988,
+     "t": -0.7,
+     "closer_chunks": 35,
+     "chunks": 67
+    }
+   }
+  }
+ },
+ "sensitivity": {
+  "note": "ISTA IQ3_S with one group of five layers' gate and up, or down, taken from UD-Q4_K_XL (dev, against ISTA IQ3_S); UD-Q4_K_XL has Q4_K gate and up in layers 0-23 and Q5_K after, Q5_K down in 0-15 and Q6_K after",
+  "results": {
+   "down": {
+    "0-4": {
+     "ratio": 0.989,
+     "t": -0.7,
+     "closer_chunks": 39,
+     "chunks": 67
+    },
+    "5-9": {
+     "ratio": 0.988,
+     "t": -0.8,
+     "closer_chunks": 38,
+     "chunks": 67
+    },
+    "10-14": {
+     "ratio": 1.005,
+     "t": 0.4,
+     "closer_chunks": 40,
+     "chunks": 67
+    },
+    "15-19": {
+     "ratio": 0.991,
+     "t": -1.0,
+     "closer_chunks": 40,
+     "chunks": 67
+    },
+    "20-24": {
+     "ratio": 0.989,
+     "t": -1.3,
+     "closer_chunks": 41,
+     "chunks": 67
+    },
+    "25-29": {
+     "ratio": 0.979,
+     "t": -2.8,
+     "closer_chunks": 44,
+     "chunks": 67
+    },
+    "30-34": {
+     "ratio": 0.97,
+     "t": -4.0,
+     "closer_chunks": 51,
+     "chunks": 67
+    },
+    "35-39": {
+     "ratio": 0.976,
+     "t": -5.3,
+     "closer_chunks": 50,
+     "chunks": 67
+    }
+   },
+   "gateup": {
+    "0-4": {
+     "ratio": 0.914,
+     "t": -4.3,
+     "closer_chunks": 55,
+     "chunks": 67
+    },
+    "5-9": {
+     "ratio": 1.002,
+     "t": 0.2,
+     "closer_chunks": 38,
+     "chunks": 67
+    },
+    "10-14": {
+     "ratio": 1.028,
+     "t": 1.9,
+     "closer_chunks": 30,
+     "chunks": 67
+    },
+    "15-19": {
+     "ratio": 0.991,
+     "t": -0.8,
+     "closer_chunks": 39,
+     "chunks": 67
+    },
+    "20-24": {
+     "ratio": 0.967,
+     "t": -3.9,
+     "closer_chunks": 47,
+     "chunks": 67
+    },
+    "25-29": {
+     "ratio": 0.965,
+     "t": -3.5,
+     "closer_chunks": 44,
+     "chunks": 67
+    },
+    "30-34": {
+     "ratio": 0.95,
+     "t": -5.3,
+     "closer_chunks": 51,
+     "chunks": 67
+    },
+    "35-39": {
+     "ratio": 0.958,
+     "t": -7.4,
+     "closer_chunks": 60,
+     "chunks": 67
+    }
+   }
+  }
+ },
+ "mixes": {
+  "note": "dev only. Sources: i3 ISTA IQ3_S, i3s the same where it is IQ3_S, xl ISTA Q3_K_XL, xl4 xl where it is IQ4_XS or Q4_K and i3 elsewhere, u3 UD-IQ3_S, u4 UD-Q4_K_XL, q8 Q8_0, xx UD-IQ3_XXS, o4 ours at IQ4_XS from Q8_0. gu: gate and up, all: gate, up and down; layers after the colon; the last match wins; body: every tensor not named",
+  "results": {
+   "B1": {
+    "size_gb": 18.84,
+    "body": "u3",
+    "experts": "gu:8-15,32-39=i3s down:0-7=i3s gu:0-4=u4",
+    "mean": 0.1692,
+    "vs": "UD-IQ3_S",
+    "ratio": 0.975,
+    "t": -1.3,
+    "closer_chunks": 40,
+    "chunks": 67
+   },
+   "B2": {
+    "size_gb": 18.61,
+    "body": "u3",
+    "experts": "gu:8-15,32-39=i3s gu:0-4=u4 down:0-39=xl4",
+    "mean": 0.1694,
+    "vs": "UD-IQ3_S",
+    "ratio": 0.998,
+    "t": -0.1,
+    "closer_chunks": 34,
+    "chunks": 67
+   },
+   "B3": {
+    "size_gb": 18.63,
+    "body": "u3",
+    "experts": "gu:8-15,32-39=i3s down:0-7=i3s gu:0-7=u4 down:8-15,32-39=i3s down:16-31=xl4",
+    "mean": 0.1806,
+    "vs": "UD-IQ3_S",
+    "ratio": 1.045,
+    "t": 2.0,
+    "closer_chunks": 30,
+    "chunks": 67
+   },
+   "D1embd": {
+    "size_gb": 18.54,
+    "body": "u3",
+    "experts": "gu:8-15,32-39=i3s down:0-7=i3s embd:0=q8",
+    "mean": 0.1687,
+    "vs": "UD-IQ3_S",
+    "ratio": 0.987,
+    "t": -0.6,
+    "closer_chunks": 28,
+    "chunks": 67
+   },
+   "D2dense": {
+    "size_gb": 18.82,
+    "body": "u3",
+    "experts": "gu:8-15,32-39=i3s down:0-7=i3s dense:0=xl",
+    "mean": 0.1835,
+    "vs": "UD-IQ3_S",
+    "ratio": 1.032,
+    "t": 1.2,
+    "closer_chunks": 28,
+    "chunks": 67
+   },
+   "H1": {
+    "size_gb": 16.24,
+    "body": "i3",
+    "experts": "embd:0=u3 gu:0-4=u3",
+    "mean": 0.2223,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.934,
+    "t": -2.4,
+    "closer_chunks": 43,
+    "chunks": 67
+   },
+   "H2": {
+    "size_gb": 16.54,
+    "body": "i3",
+    "experts": "embd:0=u3 gu:0-4=u3 gu:35-39=o4",
+    "mean": 0.2192,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.9,
+    "t": -3.8,
+    "closer_chunks": 52,
+    "chunks": 67
+   },
+   "H3": {
+    "size_gb": 16.81,
+    "body": "i3",
+    "experts": "embd:0=u3 gu:0-4=u3 gu:30-39=o4",
+    "mean": 0.2153,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.864,
+    "t": -5.2,
+    "closer_chunks": 56,
+    "chunks": 67
+   },
+   "G1": {
+    "size_gb": 18.12,
+    "body": "u3",
+    "experts": "gu:8-19=i3s gu:32-39=o4 down:0-24=i3s",
+    "mean": 0.1808,
+    "vs": "UD-IQ3_S",
+    "ratio": 1.062,
+    "t": 2.5,
+    "closer_chunks": 20,
+    "chunks": 67
+   },
+   "G2": {
+    "size_gb": 17.84,
+    "body": "i3",
+    "experts": "embd:0=u3 gu:0-4=u3 gu:20-39=o4 down:25-39=o4",
+    "mean": 0.201,
+    "vs": "UD-IQ3_S",
+    "ratio": 1.21,
+    "t": 7.1,
+    "closer_chunks": 9,
+    "chunks": 67
+   },
+   "G3": {
+    "size_gb": 18.6,
+    "body": "u3",
+    "experts": "gu:32-39=o4 down:0-15=i3s",
+    "mean": 0.1708,
+    "vs": "UD-IQ3_S",
+    "ratio": 1.006,
+    "t": 0.3,
+    "closer_chunks": 37,
+    "chunks": 67
+   },
+   "H4": {
+    "size_gb": 16.26,
+    "body": "u3",
+    "experts": "all:0-39=i3 gu:0-4=u3",
+    "mean": 0.2106,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.865,
+    "t": -8.0,
+    "closer_chunks": 59,
+    "chunks": 67
+   },
+   "H5": {
+    "size_gb": 16.83,
+    "body": "u3",
+    "experts": "all:0-39=i3 gu:0-4=u3 gu:30-39=o4",
+    "mean": 0.204,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.819,
+    "t": -9.6,
+    "closer_chunks": 63,
+    "chunks": 67
+   },
+   "H6": {
+    "size_gb": 17.86,
+    "body": "u3",
+    "experts": "all:0-39=i3 gu:0-4=u3 gu:20-39=o4 down:25-39=o4",
+    "mean": 0.1912,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.724,
+    "t": -15.0,
+    "closer_chunks": 65,
+    "chunks": 67
+   },
+   "H7": {
+    "size_gb": 16.61,
+    "body": "u3",
+    "experts": "all:0-39=i3 gu:0-4=u3 gu:34-39=o4",
+    "mean": 0.2072,
+    "vs": "ISTA-IQ3_S",
+    "ratio": 0.844,
+    "t": -8.6,
+    "closer_chunks": 61,
+    "chunks": 67
+   },
+   "X1": {
+    "size_gb": 17.29,
+    "body": "xx",
+    "experts": "gu:8-39=i3s down:0-7,32-39=i3s",
+    "mean": 0.1863,
+    "vs": "UD-IQ3_XXS",
+    "ratio": 1.027,
+    "t": 1.2,
+    "closer_chunks": 32,
+    "chunks": 67
+   },
+   "X2": {
+    "size_gb": 17.29,
+    "body": "xx",
+    "experts": "gu:8-39=i3s",
+    "mean": 0.1886,
+    "vs": "UD-IQ3_XXS",
+    "ratio": 1.016,
+    "t": 0.7,
+    "closer_chunks": 33,
+    "chunks": 67
+   },
+   "X3": {
+    "size_gb": 17.29,
+    "body": "xx",
+    "experts": "down:0-7,32-39=i3s",
+    "mean": 0.1842,
+    "vs": "UD-IQ3_XXS",
+    "ratio": 1.001,
+    "t": 0.1,
+    "closer_chunks": 34,
+    "chunks": 67
+   },
+   "X4": {
+    "size_gb": 16.88,
+    "body": "xx",
+    "experts": "gu:8-39=i3s down:0-15,24-39=i3s",
+    "mean": 0.197,
+    "vs": "UD-IQ3_XXS",
+    "ratio": 1.113,
+    "t": 4.8,
+    "closer_chunks": 16,
+    "chunks": 67
+   },
+   "X5": {
+    "size_gb": 16.88,
+    "body": "xx",
+    "experts": "down:8-15,24-31=i3s",
+    "mean": 0.2001,
+    "vs": "UD-IQ3_XXS",
+    "ratio": 1.092,
+    "t": 4.9,
+    "closer_chunks": 13,
+    "chunks": 67
+   }
+  }
+ },
+ "speed": {
+  "client": "redlite-qwen4 generate --chat --metal --batch 2048 --cache-mib 18432, greedy, one code and one Italian prompt, two rounds alternated",
+  "two_drafts_300_tokens_tok_s": {
+   "ISTA-IQ3_S": {
+    "code": [
+     95.66,
+     100.21
+    ],
+    "italian": [
+     83.35,
+     83.4
+    ]
+   },
+   "UD-IQ3_XXS": {
+    "code": [
+     101.62,
+     101.27
+    ],
+    "italian": [
+     93.4,
+     93.26
+    ]
+   }
+  },
+  "no_draft_300_tokens_code_tok_s": {
+   "ISTA-IQ3_S": [
+    75.82,
+    76.24
+   ],
+   "UD-IQ3_XXS": [
+    75.8,
+    76.57
+   ]
+  },
+  "peak_footprint_gib": {
+   "ISTA-IQ3_S": [
+    18.1,
+    18.2
+   ],
+   "UD-IQ3_XXS": [
+    18.0,
+    18.1
+   ]
+  },
+  "two_drafts_400_tokens_tok_s": {
+   "ISTA-IQ3_S": {
+    "code": [
+     97.6,
+     100.0
+    ],
+    "italian": [
+     82.6,
+     83.4
+    ]
+   },
+   "H7": {
+    "code": [
+     98.6,
+     99.8
+    ],
+    "italian": [
+     92.0,
+     92.1
+    ]
+   }
+  },
+  "note": "two_drafts: --mtp --mtp-depth 2 --mtp-pmin1 0.7. Each file writes its own text, so the drafts kept differ too"
+ },
+ "xhard": {
+  "settings": "ten tasks, thinking high, redlite delegate through pi, 1200 s per task, context 131072, native server",
+  "client": "scripts/dev/xhard_run.sh native RUN, through scripts/dev/gpu_job.sh",
+  "ISTA-IQ3_S": "five runs at 8c480c0 on 2026-12-27 and 28: benchmarks/m4max-dev88-qwen4-xhard-engines.json (native); between the commits redlite/worker.py, scripts/dev/agent_eval.py and the native server changed",
+  "runs": {
+   "H7": [
+    {
+     "run": 1,
+     "end": "2026-12-30 16:56",
+     "passed": 8,
+     "hidden_passed": 357,
+     "hidden_total": 360,
+     "wall_s": 4564.5,
+     "completion_tokens": 320967,
+     "gpu_j": 126505,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": "timeout",
+       "failed_cases": [
+        "assign_evaluates_value_first"
+       ],
+       "failed_count": 1
+      },
+      {
+       "task": "refactor_split",
+       "score": [
+        30,
+        32
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "policies_independent",
+        "custom_policy"
+       ],
+       "failed_count": 2
+      }
+     ],
+     "start": "2026-12-30 15:39"
+    },
+    {
+     "run": 2,
+     "end": "2026-12-30 17:46",
+     "passed": 9,
+     "hidden_passed": 359,
+     "hidden_total": 360,
+     "wall_s": 2965.3,
+     "completion_tokens": 232085,
+     "gpu_j": 91827,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "syntax_first_problem_wins"
+       ],
+       "failed_count": 1
+      }
+     ],
+     "start": "2026-12-30 16:56"
+    }
+   ],
+   "UD-IQ3_XXS": [
+    {
+     "run": 1,
+     "end": "2026-12-30 19:04",
+     "passed": 9,
+     "hidden_passed": 334,
+     "hidden_total": 360,
+     "wall_s": 3449.6,
+     "completion_tokens": 221372,
+     "gpu_j": 86412,
+     "not_passed": [
+      {
+       "task": "refactor_split",
+       "score": [
+        6,
+        32
+       ],
+       "stopped": "answer cut",
+       "failed_cases": [
+        "layout",
+        "no_module_state",
+        "facade_thin",
+        "exception_hierarchy",
+        "api_matches_legacy_stock_11",
+        "api_matches_legacy_stock_12",
+        "api_matches_legacy_orders_21",
+        "api_matches_legacy_orders_22",
+        "api_matches_legacy_config_31",
+        "api_matches_legacy_config_32",
+        "api_matches_legacy_commands_41",
+        "api_matches_legacy_mixed_51",
+        "api_matches_legacy_mixed_52",
+        "api_matches_legacy_mixed_53",
+        "api_matches_legacy_boundaries"
+       ],
+       "failed_count": 26
+      }
+     ],
+     "start": "2026-12-30 18:05"
+    },
+    {
+     "run": 2,
+     "end": "2026-12-30 19:58",
+     "passed": 8,
+     "hidden_passed": 358,
+     "hidden_total": 360,
+     "wall_s": 3207.2,
+     "completion_tokens": 253652,
+     "gpu_j": 99481,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "syntax_first_problem_wins"
+       ],
+       "failed_count": 1
+      },
+      {
+       "task": "stale_report",
+       "score": [
+        17,
+        18
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "page_size_one"
+       ],
+       "failed_count": 1
+      }
+     ],
+     "start": "2026-12-30 19:04"
+    },
+    {
+     "run": 3,
+     "end": "2026-12-30 21:11",
+     "passed": 7,
+     "hidden_passed": 357,
+     "hidden_total": 360,
+     "wall_s": 4062.3,
+     "completion_tokens": 291875,
+     "gpu_j": 111232,
+     "not_passed": [
+      {
+       "task": "interp",
+       "score": [
+        78,
+        79
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "arity_anonymous"
+       ],
+       "failed_count": 1
+      },
+      {
+       "task": "cli_report",
+       "score": [
+        29,
+        30
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "empty_result"
+       ],
+       "failed_count": 1
+      },
+      {
+       "task": "config_parser",
+       "score": [
+        74,
+        75
+       ],
+       "stopped": "",
+       "failed_cases": [
+        "invalid_section_name"
+       ],
+       "failed_count": 1
+      }
+     ],
+     "start": "2026-12-30 20:03"
+    }
+   ]
+  }
+ },
+ "swaps": {
+  "note": "dev only",
+  "ISTA IQ3_S with our experts at its types": {
+   "vs": "ISTA-IQ3_S",
+   "ratio": 1.37,
+   "t": 10.7,
+   "closer_chunks": 4,
+   "chunks": 67
+  },
+  "UD-IQ3_S with ISTA's IQ3_S experts in place of its own": {
+   "vs": "UD-IQ3_S",
+   "ratio": 0.987,
+   "t": -0.7,
+   "closer_chunks": 34,
+   "chunks": 67
+  },
+  "H1 (IQ3_XXS gate and up in layers 0-4) against UD-Q4_K_XL's Q4_K there": {
+   "vs": "s_gateup_00",
+   "ratio": 1.022,
+   "t": 1.4,
+   "closer_chunks": 26,
+   "chunks": 67
+  }
+ }
+}

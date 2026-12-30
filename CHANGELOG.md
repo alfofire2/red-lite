@@ -11,6 +11,11 @@ said there was none. macOS 14 keeps the build from the formula, with the Command
 **Community files.** `SECURITY.md`, `CONTRIBUTING.md` and a hardware report form; `NOTICE.md` lists the IQ2_XXS grid
 copied from ggml. Security problems go through GitHub's private vulnerability reporting, turned on on 2026-12-30.
 
+**Qwen4 files compared, the recommended one stays (dev90).** On the M4 Max 48 GiB, a mix of our own at the size of
+ISTA-DASLab's IQ3_S and Unsloth's UD-IQ3_XXS (0.7 GB larger) are both closer to the full model, and neither passed
+measurably more agent tasks: means of 8.5 and 8.0 of 10 against 8.4, with two, three and five runs. The mix is on
+Hugging Face as `alfodaniello/Qwen4-35B-A3B-RedLite-GGUF` (`docs/REDLITE_DEV90_QWEN4_FILES.md`).
+
 **The DFlash2 drafter for Qwen4 was measured and not adopted (dev89).** On the M4 Max 48 GiB, through llama.cpp, the
 MTP block Red Lite already uses is faster on average over eight kinds of request, and twice as fast on an agent turn
 (`docs/WHAT_DID_NOT_WORK.md`).
