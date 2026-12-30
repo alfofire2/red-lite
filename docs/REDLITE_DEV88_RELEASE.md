@@ -133,7 +133,9 @@ Measured on GitHub's hosted runners on 2026-12-25, after the track was merged. N
   `mdfind` finds nothing): the build and the three pours passed (`macos-15`, `macos-26`, and the `xcode-27` image with
   macOS 27.0.1): `brew install` poured the bottle with no Command Line Tools and no Xcode, `redlite --version`,
   `redlite doctor`, `redlite-generate --help` and `redlite-qwen4-server --help` ran. The publish job was skipped.
-- Still not done: the publish job has never run and no bottle exists; publishing one is the owner's step.
+- Still not done when this was written: the publish job had never run and no bottle existed.
+- **Bottle, first publication** (run 52440151383, version 0.12.0, 2026-12-29): the build, the three pours and the
+  publish job passed. The release is `bottles-0.12.0`; its block came into `main` with pull request 150.
 
 ## Entries for shared files
 

@@ -203,8 +203,9 @@ restart):
     rm ~/Library/LaunchAgents/com.redlite.server.plist
 
 Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
-The formula has no bottle, so Homebrew wants Command Line Tools that support your macOS: if it says they are too old,
-update them from Software Update (or \`xcode-select --install\`), or use this tarball.
+On macOS 15 or later it installs from the release's bottle once that is published. Without one, and on macOS 14, Homebrew
+wants Command Line Tools that support your macOS: update them from Software Update (or \`xcode-select --install\`),
+or use this tarball.
 EOF
 
 COPYFILE_DISABLE=1 tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"

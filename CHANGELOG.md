@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Homebrew installs a bottle on macOS 15 or later.** The one of 0.12.0 was published on 2026-12-29; the README still
+said there was none. macOS 14 keeps the build from the formula, with the Command Line Tools.
+
 **The DFlash2 drafter for Qwen4 was measured and not adopted (dev89).** On the M4 Max 48 GiB, through llama.cpp, the
 MTP block Red Lite already uses is faster on average over eight kinds of request, and twice as fast on an agent turn
 (`docs/WHAT_DID_NOT_WORK.md`).
