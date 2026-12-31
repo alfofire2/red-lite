@@ -238,6 +238,19 @@ them.
   GGUF (all 81 tensors read back equal) or in llama.cpp's graph is not excluded. No native implementation
   (`benchmarks/m4max-dev89-qwen4-dflash2.json`).
 
+- **A Qwen4 file of our own for the agent tasks (dev90): closer to the full model, no better at the tasks.** M4 Max 48
+  GiB, 2026-12-30, KL divergence from Unsloth's Q8_0 with llama.cpp 3a4d304, compared chunk by chunk
+  ([DEV90](REDLITE_DEV90_QWEN4_FILES.md), `benchmarks/m4max-dev90-qwen4-files.json`):
+  - An importance matrix made from code and agent sessions gave nothing over Unsloth's: ratio 0.994, 34 chunks of 67.
+  - Our own experts at ISTA IQ3_S's types, put into ISTA's file, made it 37 % worse (ratio 1.37).
+  - Nine mixes of 17.8 to 18.8 GB did not beat UD-IQ3_S by more than the noise (0.975 to 1.210). Of five on
+    UD-IQ3_XXS's layout, three tied it at 17.29 GB and two lost at 16.88.
+  - Measuring one group of five layers at a time did not point to the best layout. It favored `gate` and `up` of the
+    last layers; UD-IQ3_XXS spends its bits on `down` and is closer than our mix (0.862 on held-out code).
+  - A lower divergence did not bring more tasks: UD-IQ3_XXS, 29 % below ISTA IQ3_S on code, passed 9, 8 and 7 of 10,
+    ISTA IQ3_S 8, 8, 10, 7 and 9, our mix 8 and 9. ISTA IQ3_S stays the recommended file.
+  - Trap: the mean over the chunks called an early mix 5 % better than UD-IQ3_S, but it was closer in 34 chunks of 67.
+
 ## Correctness traps (found, fixed or guarded)
 
 - **macOS tools print numbers in the user's locale (dev89, trap).** `sysctl vm.swapusage` writes `2116,50M` under a

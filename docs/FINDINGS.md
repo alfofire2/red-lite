@@ -675,6 +675,13 @@ The first pair's gap of two is within that spread. The same two tasks account fo
 ([REDLITE_DEV88_EVIDENCE.md](REDLITE_DEV88_EVIDENCE.md), section E5; records
 `benchmarks/m4max-dev88-qwen4-xhard-0.11.0.json` and `benchmarks/m4max-dev88-qwen4-xhard-engines.json`).
 
+**A file closer to the full model did not pass more tasks (dev90, 2026-12-30).** Unsloth's UD-IQ3_XXS (17.30 GB) has a
+KL divergence from the 8-bit file 29 % below that of ISTA-DASLab's IQ3_S (16.61 GB) on code and agent text, and a mix
+of our own at 16.61 GB is 18 % below (compared chunk by chunk). On the ten xhard tasks through the native server they
+passed 9, 8 and 7, and 8 and 9, against 8, 8, 10, 7 and 9 for ISTA IQ3_S two and three days earlier, with an earlier
+version of the worker and the server. The recommended file stays ISTA IQ3_S
+([REDLITE_DEV90_QWEN4_FILES.md](REDLITE_DEV90_QWEN4_FILES.md); record `benchmarks/m4max-dev90-qwen4-files.json`).
+
 **What dev88 set out to measure and did not:**
 - **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
   the local worker. The tools exist and were tested with a fake planner only.
