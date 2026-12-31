@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**`make test` says what failed again at the end.** The hosted CI shows only the end of a log: on 2026-12-30 a failure
+of `test_worker.py` there could not be read, because two more files had written after it.
+
 **The README opens with both uses.** Qwen3-Next-80B on a 24 GB Mac and Qwen4 as a local coding agent on 48 GB, with a
 table of which Mac runs what and where it was tested.
 
