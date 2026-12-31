@@ -113,7 +113,7 @@ jobs:
           # each open of the Metal backend says what it cost, on a line "[redlite open]" (the step after the silences)
           RL_METAL_OPEN_TIMES: "1"
         run: |
-          bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
+          bash scripts/dev/local_ci.sh ${{ matrix.step == 'test' && 'ruff compileall test' || matrix.step }} || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -200 "$f"; echo "::endgroup::"; done; exit 1; }
 
       # make test runs before anything is built, so there these tests skip; here they run against the built tools
       - name: The option tests against the built tools

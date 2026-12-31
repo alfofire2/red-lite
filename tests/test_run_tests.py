@@ -79,6 +79,18 @@ class RunTestsTests(unittest.TestCase):
                      b"AssertionError: 1 != 2 : bad news", b"Ran 1 test in", b"FAILED (failures=1)"):
             self.assertIn(part, block)
 
+    def test_what_failed_is_said_again_at_the_end(self):
+        # the hosted CI shows only the end of the log, and the serial files run last
+        self.three_files()
+        self.case("test_gpu_job.py", "print('noise\\n' * 300, file=sys.stderr)\n")
+        rc, out, _ = self.run_tests()
+        self.assertEqual(rc, 1, out)
+        end = out[out.rindex(b"noise"):]
+        for part in (b"run_tests: test_bad.py failed:", b"FAIL: test_it (test_bad.T", b"AssertionError: 1 != 2 : bad news",
+                     b"run_tests: test_none.py failed:"):
+            self.assertIn(part, end)
+        self.assertNotIn(b"test_ok.py", end)
+
     def test_no_file_matches(self):
         self.three_files()
         rc, out, last = self.run_tests("test_zzz*.py")

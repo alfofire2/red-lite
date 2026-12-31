@@ -2,9 +2,10 @@
 """dev89: the test files side by side, one process each: run_tests.py [-j N] [--dir DIR] [PATTERN].
 
 The tests wait more than they compute. Each file is `python -m unittest discover -s DIR -p FILE -v`, and its output
-comes out whole when it ends, after a line "== FILE (S s)". The last line counts them all. Exit 0, 1 (a file failed
-or ran no test), 2 (no file matches), 130 / 143 / 129 (Ctrl-C / TERM / HUP: every child is ended first, and what the
-running files had written is printed).
+comes out whole when it ends, after a line "== FILE (S s)". What failed is said again at the end, for a reader who
+sees only the end of the log (the hosted CI). The last line counts them all. Exit 0, 1 (a file failed or ran no
+test), 2 (no file matches), 130 / 143 / 129 (Ctrl-C / TERM / HUP: every child is ended first, and what the running
+files had written is printed).
 """
 import argparse
 import os
@@ -120,7 +121,7 @@ def main() -> int:
         signal.signal(sig, lambda signum, _frame: got.append(signum))
 
     tests = skipped = 0
-    failed, running = [], {}
+    failed, running = {}, {}
     for waiting, jobs in (([n for n in files if n not in SERIAL], max(1, args.j)),
                           ([n for n in files if n in SERIAL], 1)):
         while (waiting or running) and not got:
@@ -135,16 +136,21 @@ def main() -> int:
             for p in [p for p in running if p.poll() is not None]:
                 signal_group(p.pid, signal.SIGKILL)   # what the file left behind
                 name, started, out = running.pop(p)
-                ran, skips = counts(show(name, started, out))
+                data = show(name, started, out)
+                ran, skips = counts(data)
                 tests += ran
                 skipped += skips
                 if p.returncode or not ran:
-                    failed.append(name)
+                    first = data.find(b"\n" + b"=" * 70 + b"\n")   # unittest's list of failures
+                    failed[name] = data[first + 1:] if first >= 0 else b"\n".join(data.splitlines()[-20:])
                     say(f"run_tests: {name}: exit {p.returncode}, {ran} tests".encode())
     if got:
         stop(running)
         say(f"run_tests: stopped by {signal.Signals(got[0]).name}".encode())
         return 128 + got[0]
+    for name, data in sorted(failed.items()):
+        say(f"run_tests: {name} failed:".encode())
+        say(data)
     result = "FAILED: " + " ".join(sorted(failed)) if failed else "OK"
     say(f"run_tests: {len(files)} files, {tests} tests, {skipped} skipped, {result}".encode())
     return 1 if failed else 0
