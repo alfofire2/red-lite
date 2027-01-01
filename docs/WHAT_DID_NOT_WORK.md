@@ -251,6 +251,13 @@ them.
     ISTA IQ3_S 8, 8, 10, 7 and 9, our mix 8 and 9. ISTA IQ3_S stays the recommended file.
   - Trap: the mean over the chunks called an early mix 5 % better than UD-IQ3_S, but it was closer in 34 chunks of 67.
 
+- **Thinking to find a known security bug (dev91): no gain within 8192 tokens.** M4 Max 48 GiB, 2026-12-31, 138
+  questions on C and C++ functions, three Qwen4 files ([DEV91](REDLITE_DEV91_SECURITY_TEST.md),
+  `benchmarks/m4max-dev91-qwen4-security.json`). Low effort got 58, 57 and 54 right against 63, 64 and 70 without
+  thinking, and took about a minute per question instead of 5 s: each file left 53 to 63 questions without an answer.
+  Trap: the line labels of the data set (VulSpot) can point away from the bug, as in 12 of the 69 pairs kept, so the
+  lines were read again.
+
 ## Correctness traps (found, fixed or guarded)
 
 - **macOS tools print numbers in the user's locale (dev89, trap).** `sysctl vm.swapusage` writes `2116,50M` under a

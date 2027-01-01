@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Qwen4 files asked for known security bugs (dev91).** On the M4 Max 48 GiB, 138 questions on C and C++ functions from
+published vulnerabilities, half of them already corrected. ISTA IQ3_S, UD-IQ3_XXS and UD-Q4_K_XL show no proven
+difference. Without thinking they find 47 to 49 of 69 bugs and also report one in 48 to 54 of the 69 corrected
+functions; with low effort 38 to 46 % of the questions end at 8192 tokens without an answer
+(`docs/REDLITE_DEV91_SECURITY_TEST.md`).
+
 **`make test` says what failed again at the end.** The hosted CI shows only the end of a log: on 2026-12-30 a failure
 of `test_worker.py` there could not be read, because two more files had written after it.
 
