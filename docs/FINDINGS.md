@@ -682,6 +682,13 @@ passed 9, 8 and 7, and 8 and 9, against 8, 8, 10, 7 and 9 for ISTA IQ3_S two and
 version of the worker and the server. The recommended file stays ISTA IQ3_S
 ([REDLITE_DEV90_QWEN4_FILES.md](REDLITE_DEV90_QWEN4_FILES.md); record `benchmarks/m4max-dev90-qwen4-files.json`).
 
+**As a reader of security bugs the local model over-reports (dev91, 2026-12-31).** Asked for the line of a known bug
+in 69 C and C++ functions and in their corrected versions, ISTA IQ3_S without thinking finds 48 of the 69 bugs and
+reports one in 54 of the 69 corrected functions. With low effort it raises fewer false alarms when it answers (9 of
+37, against 26 of the same 37) but gives no answer to 53 of the 138 questions within 8192 tokens. UD-IQ3_XXS and
+UD-Q4_K_XL show no proven difference from it ([REDLITE_DEV91_SECURITY_TEST.md](REDLITE_DEV91_SECURITY_TEST.md);
+record `benchmarks/m4max-dev91-qwen4-security.json`).
+
 **What dev88 set out to measure and did not:**
 - **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
   the local worker. The tools exist and were tested with a fake planner only.

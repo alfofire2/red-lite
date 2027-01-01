@@ -1,0 +1,285 @@
+{
+ "id": "dev91-qwen4-security",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "date": "2026-12-31",
+ "commit": "063671f (last change of native/ in the server that ran)",
+ "source": "docs/REDLITE_DEV91_SECURITY_TEST.md",
+ "questions": {
+  "dataset": "VulSpot v2026-11-12, C and C++ pairs",
+  "pairs": 69,
+  "projects": 39,
+  "published": "2026-04-02 to 2026-11-05",
+  "random_line_right_on_vulnerable": 0.17,
+  "right": "within one line of the key; 0 for a corrected function"
+ },
+ "server": "redlite-qwen4-server --context 16384 --mtp --mtp-depth 2 --mtp-pmin1 0.7, temperature 0, max_tokens 8192, one run",
+ "results": {
+  "ISTA-IQ3_S": {
+   "none": {
+    "right": 63,
+    "bugs_found": 48,
+    "bug_named_on_wrong_line": 16,
+    "corrected_said_clean": 15,
+    "corrected_false_alarms": 54,
+    "corrected_answered": 69,
+    "both_of_a_pair": 9,
+    "no_answer": 0,
+    "tokens_mean": 343,
+    "seconds_mean": 4.8
+   },
+   "low": {
+    "right": 58,
+    "bugs_found": 30,
+    "bug_named_on_wrong_line": 5,
+    "corrected_said_clean": 28,
+    "corrected_false_alarms": 9,
+    "corrected_answered": 37,
+    "both_of_a_pair": 15,
+    "no_answer": 53,
+    "tokens_mean": 5104,
+    "seconds_mean": 58.5
+   }
+  },
+  "UD-IQ3_XXS": {
+   "none": {
+    "right": 64,
+    "bugs_found": 47,
+    "bug_named_on_wrong_line": 16,
+    "corrected_said_clean": 17,
+    "corrected_false_alarms": 52,
+    "corrected_answered": 69,
+    "both_of_a_pair": 13,
+    "no_answer": 0,
+    "tokens_mean": 344,
+    "seconds_mean": 4.8
+   },
+   "low": {
+    "right": 57,
+    "bugs_found": 33,
+    "bug_named_on_wrong_line": 3,
+    "corrected_said_clean": 24,
+    "corrected_false_alarms": 10,
+    "corrected_answered": 34,
+    "both_of_a_pair": 13,
+    "no_answer": 61,
+    "tokens_mean": 4979,
+    "seconds_mean": 56.5
+   }
+  },
+  "UD-Q4_K_XL": {
+   "none": {
+    "right": 70,
+    "bugs_found": 49,
+    "bug_named_on_wrong_line": 15,
+    "corrected_said_clean": 21,
+    "corrected_false_alarms": 48,
+    "corrected_answered": 69,
+    "both_of_a_pair": 12,
+    "no_answer": 0,
+    "tokens_mean": 336,
+    "seconds_mean": 5.3
+   },
+   "low": {
+    "right": 54,
+    "bugs_found": 32,
+    "bug_named_on_wrong_line": 6,
+    "corrected_said_clean": 22,
+    "corrected_false_alarms": 8,
+    "corrected_answered": 30,
+    "both_of_a_pair": 11,
+    "no_answer": 63,
+    "tokens_mean": 5012,
+    "seconds_mean": 64.9
+   }
+  }
+ },
+ "comparisons": {
+  "test": "exact sign test on the questions where the two differ, not corrected for the number of comparisons",
+  "pairs": {
+   "ISTA-IQ3_S vs UD-IQ3_XXS, none": {
+    "all": {
+     "only_first": 10,
+     "only_second": 11,
+     "p": 1
+    },
+    "bugs": {
+     "only_first": 5,
+     "only_second": 4,
+     "p": 1
+    },
+    "corrected": {
+     "only_first": 5,
+     "only_second": 7,
+     "p": 0.7744
+    }
+   },
+   "ISTA-IQ3_S vs UD-Q4_K_XL, none": {
+    "all": {
+     "only_first": 15,
+     "only_second": 22,
+     "p": 0.324
+    },
+    "bugs": {
+     "only_first": 8,
+     "only_second": 9,
+     "p": 1
+    },
+    "corrected": {
+     "only_first": 7,
+     "only_second": 13,
+     "p": 0.2632
+    }
+   },
+   "UD-IQ3_XXS vs UD-Q4_K_XL, none": {
+    "all": {
+     "only_first": 15,
+     "only_second": 21,
+     "p": 0.405
+    },
+    "bugs": {
+     "only_first": 5,
+     "only_second": 7,
+     "p": 0.7744
+    },
+    "corrected": {
+     "only_first": 10,
+     "only_second": 14,
+     "p": 0.5413
+    }
+   },
+   "ISTA-IQ3_S vs UD-IQ3_XXS, low": {
+    "all": {
+     "only_first": 12,
+     "only_second": 11,
+     "p": 1
+    },
+    "bugs": {
+     "only_first": 3,
+     "only_second": 6,
+     "p": 0.5078
+    },
+    "corrected": {
+     "only_first": 9,
+     "only_second": 5,
+     "p": 0.424
+    }
+   },
+   "ISTA-IQ3_S vs UD-Q4_K_XL, low": {
+    "all": {
+     "only_first": 16,
+     "only_second": 12,
+     "p": 0.5716
+    },
+    "bugs": {
+     "only_first": 4,
+     "only_second": 6,
+     "p": 0.7539
+    },
+    "corrected": {
+     "only_first": 12,
+     "only_second": 6,
+     "p": 0.2379
+    }
+   },
+   "UD-IQ3_XXS vs UD-Q4_K_XL, low": {
+    "all": {
+     "only_first": 14,
+     "only_second": 11,
+     "p": 0.69
+    },
+    "bugs": {
+     "only_first": 5,
+     "only_second": 4,
+     "p": 1
+    },
+    "corrected": {
+     "only_first": 9,
+     "only_second": 7,
+     "p": 0.8036
+    }
+   },
+   "ISTA-IQ3_S, none vs low": {
+    "all": {
+     "only_first": 24,
+     "only_second": 19,
+     "p": 0.5424
+    },
+    "bugs": {
+     "only_first": 20,
+     "only_second": 2,
+     "p": 0.0001
+    },
+    "corrected": {
+     "only_first": 4,
+     "only_second": 17,
+     "p": 0.0072
+    },
+    "false_alarms_where_low_answered": {
+     "corrected_functions": 37,
+     "none": 26,
+     "low": 9
+    },
+    "bugs_found_where_low_answered": {
+     "vulnerable_functions": 48,
+     "none": 36,
+     "low": 30
+    }
+   },
+   "UD-IQ3_XXS, none vs low": {
+    "all": {
+     "only_first": 23,
+     "only_second": 16,
+     "p": 0.3368
+    },
+    "bugs": {
+     "only_first": 16,
+     "only_second": 2,
+     "p": 0.0013
+    },
+    "corrected": {
+     "only_first": 7,
+     "only_second": 14,
+     "p": 0.1892
+    },
+    "false_alarms_where_low_answered": {
+     "corrected_functions": 34,
+     "none": 23,
+     "low": 10
+    },
+    "bugs_found_where_low_answered": {
+     "vulnerable_functions": 43,
+     "none": 35,
+     "low": 33
+    }
+   },
+   "UD-Q4_K_XL, none vs low": {
+    "all": {
+     "only_first": 31,
+     "only_second": 15,
+     "p": 0.0259
+    },
+    "bugs": {
+     "only_first": 19,
+     "only_second": 2,
+     "p": 0.0002
+    },
+    "corrected": {
+     "only_first": 12,
+     "only_second": 13,
+     "p": 1
+    },
+    "false_alarms_where_low_answered": {
+     "corrected_functions": 30,
+     "none": 19,
+     "low": 8
+    },
+    "bugs_found_where_low_answered": {
+     "vulnerable_functions": 45,
+     "none": 34,
+     "low": 32
+    }
+   }
+  }
+ }
+}
